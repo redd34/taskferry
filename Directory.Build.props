@@ -1,0 +1,21 @@
+<Project>
+  <!--
+    Shared by every .NET project in the repository.
+    The single source of the NuGet package version: keep it equal to [workspace.package] version in
+    Cargo.toml (the release workflow checks tag == Cargo version == this value).
+  -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Authors>redd34</Authors>
+    <Copyright>Copyright (c) taskferry contributors</Copyright>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/redd34/taskferry</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/redd34/taskferry</PackageProjectUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- Deterministic paths in CI builds (GitHub Actions sets GITHUB_ACTIONS=true). -->
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>

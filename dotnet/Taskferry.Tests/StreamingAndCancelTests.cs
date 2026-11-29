@@ -2,11 +2,14 @@ using System.Diagnostics;
 using Taskferry.Runtime;
 using TaskferryExample;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Taskferry.Tests;
 
-public class StreamingAndCancelTests
+public class StreamingAndCancelTests(ITestOutputHelper output)
 {
+    private readonly ITestOutputHelper _output = output;
+
     [Fact]
     public async Task Stream_Yields10kItemsInOrder_ThenDropsRustStream()
     {
@@ -21,13 +24,16 @@ public class StreamingAndCancelTests
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
-    /// <summary>Phase 3 gate.</summary>
+    /// <summary>
+    /// Phase 3 gate. Items 0..5 are immediate, item 6 would take an hour of upstream Rust
+    /// work: breaking at item 5 must drop the Rust stream within 50 ms instead.
+    /// </summary>
     [Fact]
     public async Task EarlyBreak_DropsRustStreamWithin50ms()
     {
         using var ops = StressOps.Create();
         var sinceBreak = new Stopwatch();
-        await foreach (uint item in ops.CountStream(10_000))
+        await foreach (uint item in ops.SlowStream(fast: 6, slowMs: 3_600_000))
         {
             if (item == 5)
             {
@@ -35,11 +41,13 @@ public class StreamingAndCancelTests
                 break;
             }
         }
-        ulong drops = ops.StreamDrops();
+        bool dropped = SpinWait.SpinUntil(() => ops.StreamDrops() == 1, TimeSpan.FromMilliseconds(50));
         sinceBreak.Stop();
 
-        Assert.Equal(1ul, drops);
-        Assert.True(sinceBreak.ElapsedMilliseconds < 50, $"drop took {sinceBreak.ElapsedMilliseconds}ms");
+        _output.WriteLine($"Rust stream dropped {sinceBreak.Elapsed.TotalMilliseconds:F3} ms after break");
+        Assert.True(dropped, $"Rust stream not dropped within 50 ms ({ops.StreamDrops()} drops)");
+        Assert.Equal(0ul, ops.StreamWaiting());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
     [Fact]
@@ -64,23 +72,41 @@ public class StreamingAndCancelTests
         Assert.Equal(new uint[] { 0, 1 }, items);
     }
 
+    /// <summary>
+    /// The token is cancelled while a pull is provably pending inside Rust (the stream is
+    /// sleeping for an hour-long item): the pending <c>MoveNextAsync</c> must throw and the
+    /// Rust stream must be dropped within 100 ms.
+    /// </summary>
     [Fact]
-    public async Task StreamCancellation_ThrowsAndDropsRustStream()
+    public async Task StreamCancellation_DuringPendingPull_ThrowsAndDropsRustStream()
     {
         using var ops = StressOps.Create();
         using var cts = new CancellationTokenSource();
+        var sinceCancel = new Stopwatch();
+        Task canceller = Task.Run(async () =>
+        {
+            Assert.True(await Poll.Until(() => ops.StreamWaiting() == 1, TimeSpan.FromSeconds(5)), "pull never reached Rust");
+            sinceCancel.Start();
+            cts.Cancel();
+        });
+
         int seen = 0;
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
         {
-            // One item per hour after the third: only cancellation can end the pending pull.
-            await foreach (ulong tick in ops.TickStream(5, cts.Token))
-            {
-                if (++seen == 3) cts.Cancel();
-            }
+            // Items 0..3 are immediate; the 4th pull sleeps an hour, so only cancellation ends it.
+            await foreach (uint item in ops.SlowStream(fast: 3, slowMs: 3_600_000, cts.Token)) seen++;
         });
+        double toThrowMs = sinceCancel.Elapsed.TotalMilliseconds;
+        await canceller;
+        bool dropped = SpinWait.SpinUntil(() => ops.StreamDrops() == 1, TimeSpan.FromMilliseconds(Math.Max(0, 100 - sinceCancel.Elapsed.TotalMilliseconds)));
+        double toDropMs = sinceCancel.Elapsed.TotalMilliseconds;
+
+        _output.WriteLine($"cancel -> OperationCanceledException {toThrowMs:F3} ms, cancel -> Rust drop {toDropMs:F3} ms");
         Assert.Equal(cts.Token, error.CancellationToken);
         Assert.Equal(3, seen);
-        Assert.Equal(1ul, ops.StreamDrops());
+        Assert.True(toThrowMs < 100, $"pending pull took {toThrowMs:F1} ms to observe cancellation");
+        Assert.True(dropped, $"Rust stream not dropped within 100 ms of cancel ({ops.StreamDrops()} drops)");
+        Assert.Equal(0ul, ops.StreamWaiting()); // the sleeping upstream future itself was dropped
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
@@ -90,13 +116,15 @@ public class StreamingAndCancelTests
         using var ops = StressOps.Create();
         using var cts = new CancellationTokenSource();
         Task<ulong> task = ops.DelayAsync(60_000, cts.Token);
-        await Task.Delay(50);
+        Assert.True(await Poll.Until(() => ops.StartedCount() == 1, TimeSpan.FromSeconds(5)), "Rust future never started");
         Assert.False(task.IsCompleted);
 
         var elapsed = Stopwatch.StartNew();
         cts.Cancel();
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
-        Assert.True(elapsed.ElapsedMilliseconds < 2_000, $"cancellation took {elapsed.ElapsedMilliseconds}ms");
+        double toCancelMs = elapsed.Elapsed.TotalMilliseconds;
+        _output.WriteLine($"cancel -> task cancelled {toCancelMs:F3} ms");
+        Assert.True(toCancelMs < 100, $"cancellation took {toCancelMs:F1} ms");
         Assert.Equal(cts.Token, error.CancellationToken);
         Assert.True(task.IsCanceled);
         // The Rust future was dropped mid-sleep (before the callback fired), not left running.
@@ -108,7 +136,13 @@ public class StreamingAndCancelTests
     public async Task PreCancelledToken_CancelsWithoutRunning()
     {
         using var ops = StressOps.Create();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.DelayAsync(60_000, new CancellationToken(canceled: true)));
+        long handlesBefore = RustTaskBridge.LiveHandles;
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.DelayAsync(60_000, new CancellationToken(canceled: true)));
+        Assert.True(error.CancellationToken.IsCancellationRequested);
+        await Task.Delay(20); // time for a wrongly started body to show up
+        Assert.Equal(0ul, ops.StartedCount());
+        Assert.Equal(0ul, ops.AbortedCount());
+        Assert.Equal(handlesBefore, RustTaskBridge.LiveHandles);
     }
 
     [Fact]

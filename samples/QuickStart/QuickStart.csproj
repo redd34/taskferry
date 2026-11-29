@@ -5,6 +5,11 @@
         dotnet run on this project
     The single TaskferryCargoTargetDir property wires up the bindings manifest and
     copies the native library next to the app.
+
+    By default this uses the in-repo projects. With TaskferryUsePackages=true it consumes the
+    Taskferry.Runtime NuGet package instead (which brings Taskferry.Generator), exactly as an
+    outside project would; CI packs both into a local feed and passes
+    RestoreAdditionalProjectSources=<feed> (see .github/workflows/ci.yml, job "packages").
   -->
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
@@ -12,11 +17,15 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TaskferryCargoTargetDir>../../target</TaskferryCargoTargetDir>
+    <!-- Package version to consume; Version comes from ../../Directory.Build.props. -->
+    <TaskferryPackageVersion Condition="'$(TaskferryPackageVersion)' == ''">$(Version)</TaskferryPackageVersion>
   </PropertyGroup>
-  <ItemGroup>
-    <!-- With the NuGet packages these two lines become PackageReferences and the Import goes away. -->
+  <ItemGroup Condition="'$(TaskferryUsePackages)' == 'true'">
+    <PackageReference Include="Taskferry.Runtime" Version="$(TaskferryPackageVersion)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TaskferryUsePackages)' != 'true'">
     <ProjectReference Include="../../dotnet/Taskferry.Runtime/Taskferry.Runtime.csproj" />
     <ProjectReference Include="../../dotnet/Taskferry.Generator/Taskferry.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
-  <Import Project="../../dotnet/Taskferry.Generator/build/Taskferry.Generator.targets" />
+  <Import Project="../../dotnet/Taskferry.Generator/build/Taskferry.Generator.targets" Condition="'$(TaskferryUsePackages)' != 'true'" />
 </Project>
