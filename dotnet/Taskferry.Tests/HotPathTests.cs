@@ -203,7 +203,7 @@ public class HotPathTests
     {
         string prefix = "__s_tfy_taskferry_example__StressOps__tick_stream_";
         var field = typeof(StressOps).Assembly.GetTypes()
-            .Single(t => t.Name == "__TaskferryNative")
+            .Single(t => t.Name.StartsWith("__TaskferryNative", StringComparison.Ordinal))
             .GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
             .Single(f => f.Name.StartsWith(prefix, StringComparison.Ordinal));
         var open = (delegate* unmanaged[Cdecl]<nint, ulong, FfiOutcome<nint>*, void>)NativeMethods.Library.GetExport(field.Name["__s_".Length..]);
