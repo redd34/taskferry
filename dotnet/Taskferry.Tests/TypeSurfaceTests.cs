@@ -91,7 +91,7 @@ public class TypeSurfaceTests
         var bad = Assert.Throws<RustFfiException>(() => ops.Sides((Shape)2));
         Assert.Equal(RustErrorCode.Error, bad.Code);
         Assert.Contains("2 is not a valid `Shape` value", bad.Message);
-        var badAsync = await Assert.ThrowsAsync<RustFfiException>(() => ops.LevelValueAsync((Level)7));
+        var badAsync = await Assert.ThrowsAsync<RustFfiException>(() => ops.LevelValueAsync((Level)7).AsTask());
         Assert.Contains("not a valid `Level` value", badAsync.Message);
         Assert.Throws<RustFfiException>(() => ops.MaybeShape((Shape)0));
         Assert.Equal(4u, ops.Sides(Shape.Square)); // still usable after the errors

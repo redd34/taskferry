@@ -35,14 +35,14 @@ public class ZeroCopyMemoryTests
         using IMemoryOwner<byte> owner = await Start(input);
         Assert.Equal(new byte[] { 0xFF, 0xF0, 0x0F, 0x00 }, owner.Memory.ToArray());
 
-        static unsafe Task<IMemoryOwner<byte>> Start(byte[] input)
+        static unsafe ValueTask<IMemoryOwner<byte>> Start(byte[] input)
         {
-            var context = new RustTaskContext<FfiOwnedSlice, IMemoryOwner<byte>, OwnedSliceConverter<byte>>(NativeMethods.Library, default);
-            var transform = (delegate* unmanaged[Cdecl]<FfiReadOnlySlice, nint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, void>)
+            var context = RustTaskContext<FfiOwnedSlice, IMemoryOwner<byte>, OwnedSliceConverter<byte>>.Rent(NativeMethods.Library, default);
+            var transform = (delegate* unmanaged[Cdecl]<FfiReadOnlySlice, nint*, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, void>)
                 NativeMethods.Library.GetExport("taskferry_example_transform_async");
             // SAFETY: the context keeps `input` pinned until the completion callback.
-            transform(context.Pin<byte>(input), context.CancelToken, context.AllocState(), RustTaskBridge.Callback);
-            return context.Task;
+            transform(context.Pin<byte>(input), null, context.BeginCall(), RustTaskBridge.Callback);
+            return new ValueTask<IMemoryOwner<byte>>(context, context.Start(0));
         }
     }
 
@@ -69,7 +69,7 @@ public class ZeroCopyMemoryTests
         // Garbage allocated before the input: compaction would slide an unpinned input down.
         object?[]? garbage = Enumerable.Range(0, 1000).Select(i => new byte[64 + i]).ToArray<object?>();
         byte[] data = new byte[4096];
-        Task<ulong> task = gate.AddrWhenOpenAsync(data);
+        ValueTask<ulong> task = gate.AddrWhenOpenAsync(data);
         Assert.True(await Poll.Until(() => gate.InFlight() == 1, TimeSpan.FromSeconds(5)));
 
         garbage = null;

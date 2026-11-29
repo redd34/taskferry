@@ -97,10 +97,10 @@ public class CallOverheadBenchmarks
     public Task TaskRun_RawLibraryImport() => Task.Run(RawNative.Noop);
 
     [Benchmark]
-    public Task Taskferry_Async() => _ops.NoopAsync();
+    public ValueTask Taskferry_Async() => _ops.NoopAsync();
 
     [Benchmark]
-    public Task Taskferry_Async_WithToken() => _ops.NoopAsync(_cts.Token);
+    public ValueTask Taskferry_Async_WithToken() => _ops.NoopAsync(_cts.Token);
 }
 
 /// <summary>

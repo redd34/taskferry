@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures::Stream;
 use taskferry_core::memory::{CODE_CANCELLED, CODE_END_OF_STREAM, CODE_ERROR};
-use taskferry_core::runtime::CancellationToken;
+use taskferry_core::runtime::{taskferry_cancel_cell_cancel, taskferry_cancel_cell_release};
 use taskferry_core::stream_bridge::{taskferry_stream_next, FfiStreamCursor};
 use taskferry_core::{FfiOutcome, FfiReadOnlySlice, RustResult};
 use taskferry_macros::dotnet_export;
@@ -111,9 +111,9 @@ fn main() {
         assert!(msg.contains("misaligned"), "{msg}");
 
         let (tx, rx) = mpsc::channel::<Seen>();
-        __tfy_Probe__sum_async(this, aligned, std::ptr::null(), state(&tx), record);
+        __tfy_Probe__sum_async(this, aligned, std::ptr::null_mut(), state(&tx), record);
         assert_eq!(rx.recv().unwrap().2, 6);
-        __tfy_Probe__sum_async(this, misaligned, std::ptr::null(), state(&tx), record);
+        __tfy_Probe__sum_async(this, misaligned, std::ptr::null_mut(), state(&tx), record);
         let (ok, code, _, msg) = rx.recv().unwrap();
         assert_eq!((ok, code), (0, CODE_ERROR));
         assert!(msg.contains("misaligned"), "{msg}");
@@ -134,15 +134,17 @@ fn main() {
         taskferry_stream_next(cursor, state(&tx), record);
         assert_eq!(rx.recv().unwrap().1, CODE_END_OF_STREAM);
 
-        __tfy_Probe__crunch(this, aligned, 1, std::ptr::null(), state(&tx), record);
+        __tfy_Probe__crunch(this, aligned, 1, std::ptr::null_mut(), state(&tx), record);
         assert_eq!(rx.recv().unwrap().2, 6);
 
         // Cancellation resolves promptly although the blocking body keeps running.
-        let token = CancellationToken::new();
+        let mut cell = std::ptr::null();
         let start = Instant::now();
-        __tfy_Probe__crunch(this, aligned, 3_000, &token, state(&tx), record);
-        token.cancel();
+        __tfy_Probe__crunch(this, aligned, 3_000, &mut cell, state(&tx), record);
+        assert!(!cell.is_null(), "shim did not hand out a cancel cell");
+        taskferry_cancel_cell_cancel(cell);
         assert_eq!(rx.recv().unwrap().1, CODE_CANCELLED);
         assert!(start.elapsed() < Duration::from_secs(1));
+        taskferry_cancel_cell_release(cell);
     }
 }

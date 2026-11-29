@@ -31,7 +31,7 @@ public class RuntimeHardeningTests
         ulong expected = input.Aggregate(0UL, (sum, b) => sum + (ulong)(b ^ 0xFF));
         long live = NativeMethods.Library.LiveBuffers;
 
-        Task<ulong> sum = ops.SumAfterDelayAsync(owner.Memory, 200);
+        ValueTask<ulong> sum = ops.SumAfterDelayAsync(owner.Memory, 200);
         owner.Dispose();
 
         Assert.Equal(live, NativeMethods.Library.LiveBuffers); // still pinned by the call
@@ -95,7 +95,7 @@ public class RuntimeHardeningTests
         long live = NativeMethods.Library.LiveBuffers;
         using var cts = new CancellationTokenSource();
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.TransformAsync(input.Memory, cts.Token));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.TransformAsync(input.Memory, cts.Token).AsTask());
 
         Assert.Equal("unpin boom", error.Message);
         Assert.Equal(live, NativeMethods.Library.LiveBuffers);
@@ -129,7 +129,7 @@ public class RuntimeHardeningTests
         using var ops = StressOps.Create();
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.DelayAsync(10_000, cts.Token));
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.DelayAsync(10_000, cts.Token).AsTask());
         Assert.Equal(cts.Token, error.CancellationToken);
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }

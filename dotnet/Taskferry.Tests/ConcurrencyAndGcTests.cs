@@ -63,7 +63,7 @@ public class ConcurrencyAndGcTests
 
         try
         {
-            var calls = new (Task<IMemoryOwner<uint>> Task, uint[] Expected)[10_000];
+            var calls = new (ValueTask<IMemoryOwner<uint>> Task, uint[] Expected)[10_000];
             for (int i = 0; i < calls.Length; i++)
             {
                 // Fresh, unpinned heap arrays: the GC is free to move them unless the bridge pins correctly.
@@ -101,7 +101,7 @@ public class ConcurrencyAndGcTests
         long handlesBefore = RustTaskBridge.LiveHandles;
         var random = new Random(1234);
 
-        var calls = new (Task<ulong> Task, ulong Expected)[Calls];
+        var calls = new (ValueTask<ulong> Task, ulong Expected)[Calls];
         long totalBytes = 0, largeCalls = 0;
         for (int i = 0; i < calls.Length; i++)
         {
@@ -174,7 +174,7 @@ public class ConcurrencyAndGcTests
         ulong dropsBefore = Gate.Drops();
         var gate = Gate.Create();
         var random = new Random(99);
-        var calls = new (Task<ulong> Task, ulong Expected)[500];
+        var calls = new (ValueTask<ulong> Task, ulong Expected)[500];
         for (int i = 0; i < calls.Length; i++)
         {
             byte[] data = new byte[random.Next(0, 8192)];
@@ -205,7 +205,7 @@ public class ConcurrencyAndGcTests
     public async Task Continuations_DoNotRunOnTokioWorkers()
     {
         using var gate = Gate.Create();
-        Task<ulong> task = gate.ChecksumWhenOpenAsync(new byte[16]);
+        ValueTask<ulong> task = gate.ChecksumWhenOpenAsync(new byte[16]);
         Assert.True(await Poll.Until(() => gate.InFlight() == 1, TimeSpan.FromSeconds(5)));
         // The task is provably still pending when we start awaiting it, so the continuation
         // must be scheduled by the Rust callback (on a Tokio worker), not run inline here.

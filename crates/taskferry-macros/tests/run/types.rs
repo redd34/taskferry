@@ -210,11 +210,11 @@ fn main() {
         assert_eq!((o.is_ok, o.value.assume_init().has_value), (1, 0));
 
         let (tx, rx) = mpsc::channel::<Seen<Option<i16>>>();
-        __tfy_Probe__level_async(this, 1, 10, std::ptr::null(), state(&tx), record_level);
+        __tfy_Probe__level_async(this, 1, 10, std::ptr::null_mut(), state(&tx), record_level);
         assert_eq!(rx.recv().unwrap(), (1, 0, Some(10)));
-        __tfy_Probe__level_async(this, 0, 99, std::ptr::null(), state(&tx), record_level);
+        __tfy_Probe__level_async(this, 0, 99, std::ptr::null_mut(), state(&tx), record_level);
         assert_eq!(rx.recv().unwrap(), (1, 0, None));
-        __tfy_Probe__level_async(this, 1, 99, std::ptr::null(), state(&tx), record_level);
+        __tfy_Probe__level_async(this, 1, 99, std::ptr::null_mut(), state(&tx), record_level);
         assert_eq!(rx.recv().unwrap().1, CODE_ERROR);
 
         let mut out = MaybeUninit::<FfiOutcome<FfiOwnedSlice<FfiString>>>::uninit();
@@ -241,7 +241,7 @@ fn main() {
         let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
         __tfy_fn__answer(out.as_mut_ptr());
         assert_eq!(out.assume_init().value.assume_init(), 42);
-        __tfy_fn__add_async(2, 3, std::ptr::null(), state(&tx), record_u32);
+        __tfy_fn__add_async(2, 3, std::ptr::null_mut(), state(&tx), record_u32);
         assert_eq!(rx.recv().unwrap(), (1, 0, 5));
     }
 }

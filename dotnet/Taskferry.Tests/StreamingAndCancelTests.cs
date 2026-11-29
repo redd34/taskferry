@@ -115,7 +115,7 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
     {
         using var ops = StressOps.Create();
         using var cts = new CancellationTokenSource();
-        Task<ulong> task = ops.DelayAsync(60_000, cts.Token);
+        Task<ulong> task = ops.DelayAsync(60_000, cts.Token).AsTask();
         Assert.True(await Poll.Until(() => ops.StartedCount() == 1, TimeSpan.FromSeconds(5)), "Rust future never started");
         Assert.False(task.IsCompleted);
 
@@ -137,7 +137,7 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
     {
         using var ops = StressOps.Create();
         long handlesBefore = RustTaskBridge.LiveHandles;
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.DelayAsync(60_000, new CancellationToken(canceled: true)));
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.DelayAsync(60_000, new CancellationToken(canceled: true)).AsTask());
         Assert.True(error.CancellationToken.IsCancellationRequested);
         await Task.Delay(20); // time for a wrongly started body to show up
         Assert.Equal(0ul, ops.StartedCount());
