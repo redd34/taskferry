@@ -369,6 +369,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
                 {{doc}}    public {{mod}}unsafe {{task}} {{member}}({{string.Join(", ", decls.Concat(new[] { $"{Token} {ct} = default" }))}})
                     {
+                        // Already cancelled: no encoding, no Rust token, no spawn.
+                        if ({{ct}}.IsCancellationRequested) return global::System.Threading.Tasks.Task.FromCanceled<{{r.Managed}}>({{ct}});
                 {{pre}}        var __tfy_ctx = new {{Rt}}RustTaskContext<{{r.Native}}, {{r.Managed}}, {{r.Conv}}>({{Native}}.Library, {{ct}});
                         {{addRef}}try
                         {{{enter}}
@@ -414,6 +416,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
                 {{doc}}    public {{mod}}async global::System.Collections.Generic.IAsyncEnumerable<{{r.Managed}}> {{member}}({{string.Join(", ", decls.Concat(new[] { $"[global::System.Runtime.CompilerServices.EnumeratorCancellation] {Token} {ct} = default" }))}})
                     {
+                        {{ct}}.ThrowIfCancellationRequested();
                         await using var __tfy_e = new {{Rt}}RustAsyncEnumerator<{{r.Native}}, {{r.Managed}}, {{r.Conv}}>({{Native}}.Library, {{member}}Open({{argNames}}), {{ct}});
                         while (await __tfy_e.MoveNextAsync().ConfigureAwait(false)) yield return __tfy_e.Current;
                     }
