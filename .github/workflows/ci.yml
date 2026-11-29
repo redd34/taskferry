@@ -46,7 +46,8 @@ jobs:
           toolchain: "1.85"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The published crates only; the example crate's tokenizers dependency has its own MSRV.
-      - run: cargo check --locked --all-targets -p taskferry-core -p taskferry-macros -p taskferry
+      # Libraries only: dev-dependencies (e.g. trybuild) are not part of the MSRV promise.
+      - run: cargo check --locked -p taskferry-core -p taskferry-macros -p taskferry
       - run: cargo test --locked -p taskferry-core
 
   verify:
