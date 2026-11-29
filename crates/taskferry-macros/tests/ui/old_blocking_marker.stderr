@@ -1,0 +1,5 @@
+error: `-> Blocking<..>` was replaced by the `#[taskferry(blocking)]` attribute: put it on the `async fn` and return the inner type
+  --> tests/ui/old_blocking_marker.rs:11:40
+   |
+11 |     pub async fn add(&self, x: i32) -> Blocking<RustResult<i32>> {
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^

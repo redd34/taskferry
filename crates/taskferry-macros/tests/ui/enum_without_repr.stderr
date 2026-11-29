@@ -1,0 +1,5 @@
+error: #[dotnet_export] enums need an explicit integer representation such as #[repr(i32)] or #[repr(u8)] (one of u8, i8, u16, i16, u32, i32, u64, i64): it fixes the C# enum's underlying type
+ --> tests/ui/enum_without_repr.rs:4:10
+  |
+4 | pub enum Color {
+  |          ^^^^^

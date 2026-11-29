@@ -21,12 +21,15 @@ Status of the four phases and the deliberate deviations from the original spec a
 
 ## Features
 
-- **F1 — More types.** `Option<T>`, user `#[repr(C)]` structs, nested exported structs as
-  parameters/returns, `Vec<String>`, `&mut self` (via a lock), async constructors.
-- **F2 — Free functions.** `#[dotnet_export]` only accepts structs and inherent impl blocks.
+- **F1 — More types.** Done: `Option<T>`, `#[repr(C)]` records, fieldless enums, `Vec<String>`
+  returns. Open: opaque exported structs as parameters / returns of other methods, `Vec<String>` /
+  `&[&str]` parameters, `Option` of borrowed types, enums inside records, `&mut self` (via a lock),
+  async constructors.
+- **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Capture the panic location and backtrace into `RustFfiException` (see B4).
-- **F4 — Configurable namespace and runtime.** The C# namespace is derived from the cdylib name;
-  the Tokio runtime is a fixed global multi-thread runtime with default settings.
+- **F4 — Configurable runtime.** The C# namespace is configurable (`namespace = ..`,
+  `TaskferryNamespace`); the Tokio runtime is still a fixed global multi-thread runtime with
+  default settings.
 - **F5 — Batched stream pulls.** One native round trip per item keeps backpressure simple but
   costs a task hop per element; a `next_batch(n)` pull would cut that for fast streams.
 - **F6 — Stream item ownership.** Streams of `Vec<T>` hand the consumer one `IMemoryOwner<T>` per

@@ -184,13 +184,13 @@ public class RuntimeHardeningTests
     /// <summary>
     /// Resolves a generated export by its stable prefix: symbols are
     /// <c>tfy_&lt;crate&gt;__&lt;Struct&gt;__&lt;fn&gt;_&lt;sighash&gt;</c> and the generator keeps one
-    /// cache field per symbol in <c>__TaskferryNative</c>.
+    /// cache field per symbol in <c>__TaskferryNative_&lt;Library&gt;</c>.
     /// </summary>
     private static nint Export(string type, string method)
     {
         string prefix = $"__s_tfy_taskferry_example__{type}__{method}_";
         FieldInfo field = typeof(StressOps).Assembly.GetTypes()
-            .Single(t => t.Name == "__TaskferryNative")
+            .Single(t => t.Name.StartsWith("__TaskferryNative", StringComparison.Ordinal))
             .GetFields(BindingFlags.NonPublic | BindingFlags.Static)
             .Single(f => f.Name.StartsWith(prefix, StringComparison.Ordinal) && f.Name.Length == prefix.Length + 8);
         return NativeMethods.Library.GetExport(field.Name["__s_".Length..]);
