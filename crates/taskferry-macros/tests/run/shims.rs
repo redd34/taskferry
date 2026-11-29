@@ -1,5 +1,5 @@
 //! Runtime behaviour of generated shims, called the way .NET calls them.
-//! (Symbol names follow `codegen_rust::method_symbol`.)
+//! (Shims are called through the macro's hash-free `__tfy_<Struct>__<fn>` aliases.)
 
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -90,7 +90,7 @@ fn main() {
     // out-pointers to local storage, and callbacks whose state outlives them.
     unsafe {
         let mut out = MaybeUninit::<FfiOutcome<*const c_void>>::uninit();
-        Probe_new(out.as_mut_ptr());
+        __tfy_Probe__new(out.as_mut_ptr());
         let this = out.assume_init().value.assume_init();
 
         let words = [1u32, 2, 3, 4];
@@ -101,7 +101,7 @@ fn main() {
 
         let sync = |s: FfiReadOnlySlice<u32>| {
             let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
-            Probe_sum(this, s, out.as_mut_ptr());
+            __tfy_Probe__sum(this, s, out.as_mut_ptr());
             seen(&out.assume_init())
         };
         assert_eq!(sync(aligned).2, 6);
@@ -111,19 +111,19 @@ fn main() {
         assert!(msg.contains("misaligned"), "{msg}");
 
         let (tx, rx) = mpsc::channel::<Seen>();
-        Probe_sum_async(this, aligned, std::ptr::null(), state(&tx), record);
+        __tfy_Probe__sum_async(this, aligned, std::ptr::null(), state(&tx), record);
         assert_eq!(rx.recv().unwrap().2, 6);
-        Probe_sum_async(this, misaligned, std::ptr::null(), state(&tx), record);
+        __tfy_Probe__sum_async(this, misaligned, std::ptr::null(), state(&tx), record);
         let (ok, code, _, msg) = rx.recv().unwrap();
         assert_eq!((ok, code), (0, CODE_ERROR));
         assert!(msg.contains("misaligned"), "{msg}");
 
         let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
-        Probe_spawned(this, out.as_mut_ptr());
+        __tfy_Probe__spawned(this, out.as_mut_ptr());
         assert_eq!(seen(&out.assume_init()), (1, 0, 5, String::new()));
 
         let mut out = MaybeUninit::<FfiOutcome<*const c_void>>::uninit();
-        Probe_produce(this, 3, out.as_mut_ptr());
+        __tfy_Probe__produce(this, 3, out.as_mut_ptr());
         let out = out.assume_init();
         assert_eq!(out.is_ok, 1, "stream open failed");
         let cursor = out.value.assume_init() as *const FfiStreamCursor;
@@ -134,13 +134,13 @@ fn main() {
         taskferry_stream_next(cursor, state(&tx), record);
         assert_eq!(rx.recv().unwrap().1, CODE_END_OF_STREAM);
 
-        Probe_crunch(this, aligned, 1, std::ptr::null(), state(&tx), record);
+        __tfy_Probe__crunch(this, aligned, 1, std::ptr::null(), state(&tx), record);
         assert_eq!(rx.recv().unwrap().2, 6);
 
         // Cancellation resolves promptly although the blocking body keeps running.
         let token = CancellationToken::new();
         let start = Instant::now();
-        Probe_crunch(this, aligned, 3_000, &token, state(&tx), record);
+        __tfy_Probe__crunch(this, aligned, 3_000, &token, state(&tx), record);
         token.cancel();
         assert_eq!(rx.recv().unwrap().1, CODE_CANCELLED);
         assert!(start.elapsed() < Duration::from_secs(1));

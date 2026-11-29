@@ -166,7 +166,16 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
         #[allow(non_snake_case, clippy::missing_safety_doc)]
     };
 
-    if is_async {
+    // Stable, hash-free Rust path to the shim for Rust-side tests and tools
+    // (the exported C symbol keeps its signature hash).
+    let alias = format_ident!("__tfy_{}__{}", ty.unraw(), m.name.unraw());
+    let alias = quote! {
+        #[doc(hidden)]
+        #[allow(unused_imports, non_snake_case)]
+        pub use self::#symbol as #alias;
+    };
+
+    let shim = if is_async {
         let work = if m.blocking {
             quote!(#core::task_bridge::run_blocking(async move { #body }))
         } else {
@@ -213,5 +222,6 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
                 unsafe { __out.write(__outcome) };
             }
         }
-    }
+    };
+    quote!(#shim #alias)
 }
