@@ -2,7 +2,8 @@
 //!
 //! * `tfy_<crate>__<Struct>__free(this)`
 //! * sync / ctor / stream-open: `<method symbol>([this,] args.., out: *mut FfiOutcome<T>)`
-//! * async: `<method symbol>([this,] args.., cancel, state, callback)`
+//! * async: `<method symbol>([this,] args.., cancel_out, state, callback)`; `cancel_out` is null or
+//!   receives a `CancelCell` reference that .NET releases (see `taskferry_core::runtime::CancelCell`)
 //!
 //! Method symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>` (see `method_symbol`).
 //!
@@ -196,17 +197,20 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
             pub unsafe extern "C" fn #symbol(
                 #this_param
                 #(#ffi_params,)*
-                __cancel: *const #core::runtime::CancellationToken,
+                __cancel: *mut *const #core::runtime::CancelCell,
                 __state: *mut #void,
                 __callback: #core::CompletionCallback,
             ) {
-                // SAFETY: .NET passes a fresh GCHandle and its static completion callback.
+                // SAFETY: .NET passes its call context's GCHandle and its static completion callback.
                 let __guard = unsafe { #core::CompletionGuard::<#ffi_ret>::new(__state, __callback) };
                 #this_clone
                 let __copy_scope = ();
                 #(#pre)*
-                // SAFETY: `__cancel` is null or a token kept alive by .NET during this call.
-                unsafe { #core::spawn_task::<#r_ty, _>(__guard, __cancel, #work) };
+                // SAFETY: `__cancel` is null or points to .NET stack storage for one pointer;
+                // .NET releases the cell it receives (see `CancelCell`).
+                let __cancel = unsafe { #core::runtime::CancelCell::export(__cancel) };
+                // May complete inline: the callback can fire before this shim returns.
+                #core::spawn_task::<#r_ty, _>(__guard, __cancel, #work);
             }
         }
     } else {

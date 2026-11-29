@@ -297,16 +297,17 @@ public sealed class BindingGenerator : IIncrementalGenerator
             else if (type is "str" or "string")
             {
                 decls.Add($"string {n}");
-                pres.Add($"byte[] {local} = global::System.Text.Encoding.UTF8.GetBytes({n});");
                 if (type == "str" && isAsync)
                 {
-                    // Borrowed by the Rust future: pinned until completion.
-                    args.Add($"__tfy_ctx.Pin<byte>({local})");
+                    // Borrowed by the Rust future: native UTF-8 copy owned by the call context.
+                    args.Add($"__tfy_ctx.PinUtf8({n})");
                 }
                 else
                 {
-                    // Used (or copied by Rust) before the native call returns.
-                    fixeds.Add($"fixed (byte* {local}_ptr = {local})");
+                    // Used (or copied by Rust) before the native call returns: stack or pooled buffer.
+                    pres.Add($"global::System.Span<byte> {local}_stack = stackalloc byte[{Rt}Utf8Arg.StackBytes({n})];");
+                    pres.Add($"using var {local} = new {Rt}Utf8Arg({n}, {local}_stack);");
+                    fixeds.Add($"fixed (byte* {local}_ptr = {local}.Bytes)");
                     args.Add($"new {Rt}FfiReadOnlySlice({local}_ptr, {local}.Length)");
                 }
                 nativeParams.Add($"{Rt}FfiReadOnlySlice");
@@ -362,19 +363,24 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
         if (isAsync)
         {
-            NativeField(native, symbol, nativeParams.Concat(new[] { "nint", "nint", Callback }));
-            string task = ret == "unit" ? "global::System.Threading.Tasks.Task" : $"global::System.Threading.Tasks.Task<{r.Managed}>";
-            string callArgs = string.Join(", ", args.Concat(new[] { "__tfy_ctx.CancelToken", "__tfy_ctx.AllocState()", $"{Rt}RustTaskBridge.Callback" }));
+            NativeField(native, symbol, nativeParams.Concat(new[] { "nint*", "nint", Callback }));
+            const string Vt = "global::System.Threading.Tasks.ValueTask";
+            (string task, string canceled) = ret == "unit"
+                ? (Vt, $"{Vt}.FromCanceled({ct})")
+                : ($"{Vt}<{r.Managed}>", $"{Vt}.FromCanceled<{r.Managed}>({ct})");
+            // Rust writes a cancel cell into `__tfy_cell` only when it is offered a slot.
+            string callArgs = string.Join(", ", args.Concat(new[] { $"{ct}.CanBeCanceled ? &__tfy_cell : null", "__tfy_ctx.BeginCall()", $"{Rt}RustTaskBridge.Callback" }));
             sb.Append($$"""
 
                 {{doc}}    public {{mod}}unsafe {{task}} {{member}}({{string.Join(", ", decls.Concat(new[] { $"{Token} {ct} = default" }))}})
                     {
-                        // Already cancelled: no encoding, no Rust token, no spawn.
-                        if ({{ct}}.IsCancellationRequested) return global::System.Threading.Tasks.Task.FromCanceled<{{r.Managed}}>({{ct}});
-                {{pre}}        var __tfy_ctx = new {{Rt}}RustTaskContext<{{r.Native}}, {{r.Managed}}, {{r.Conv}}>({{Native}}.Library, {{ct}});
+                        // Already cancelled: no encoding, no Rust cancel cell, no native call.
+                        if ({{ct}}.IsCancellationRequested) return {{canceled}};
+                {{pre}}        var __tfy_ctx = {{Rt}}RustTaskContext<{{r.Native}}, {{r.Managed}}, {{r.Conv}}>.Rent({{Native}}.Library, {{ct}});
+                        nint __tfy_cell = 0;
                         {{addRef}}try
                         {{{enter}}
-                            // Resolved before AllocState: a missing export must not strand a GCHandle.
+                            // Resolved before BeginCall: a missing export must not strand the call.
                             var __tfy_fn = {{Native}}.{{symbol}};
                 {{fix}}            __tfy_fn({{callArgs}});
                         }
@@ -388,7 +394,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
                         {
                             {{release}}
                         }
-                        return __tfy_ctx.Task;
+                        // The call may already have completed inline; Start only wires up cancellation.
+                        return new {{task}}(__tfy_ctx, __tfy_ctx.Start(__tfy_cell));
                     }
 
                 """);

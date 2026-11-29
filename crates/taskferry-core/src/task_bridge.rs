@@ -4,14 +4,16 @@ use std::ffi::c_void;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use pin_project_lite::pin_project;
 
 use crate::memory::{FfiOutcome, IntoFfi, RustError, RustResult};
-use crate::panic::{catch_async, panic_message};
-use crate::runtime::{runtime, CancellationToken};
+use crate::panic::{catch_async, guarded_drop, panic_message};
+use crate::runtime::{runtime, CancelCell};
 
 /// `.NET [UnmanagedCallersOnly]` callback: `(GCHandle state, FfiOutcome<T>* outcome)`.
 /// The outcome is type-erased so one non-generic C# callback serves every `T`;
@@ -101,32 +103,59 @@ where
     }
 }
 
-/// Spawns `fut` on the global runtime and resolves `guard` with its result.
+/// Runs `fut` on the global runtime and resolves `guard` with its result.
 /// Panics become `RustError::panic`; cancelling `cancel` drops the future
 /// immediately and resolves with a cancelled outcome.
 ///
-/// # Safety
-/// `cancel` must be null or a live token pointer for the duration of this call
-/// (it is cloned synchronously, not retained).
-pub unsafe fn spawn_task<R, F>(guard: CompletionGuard<R::Ffi>, cancel: *const CancellationToken, fut: F)
+/// Fast path: the future is polled once right here, on the calling (.NET) thread inside the
+/// runtime context. If it is already ready (no-op bodies, cache hits, sync-ish work) the
+/// callback fires before this returns and nothing is spawned, which avoids the Tokio wake-up
+/// and the .NET ThreadPool hop. Only a pending future is handed to a Tokio worker. The body
+/// therefore runs on the caller's thread until its first `.await` that is not ready;
+/// CPU-bound bodies should use [`Blocking`] (which is pending at once).
+pub fn spawn_task<R, F>(guard: CompletionGuard<R::Ffi>, cancel: Option<Arc<CancelCell>>, fut: F)
 where
     R: IntoFfi + Send + 'static,
     F: Future<Output = RustResult<R>> + Send + 'static,
 {
-    // SAFETY: caller contract.
-    let cancel = unsafe { cancel.as_ref() }.cloned();
+    spawn_task_with(guard, cancel, fut, true);
+}
+
+/// [`spawn_task`], optionally without the inline first poll.
+pub(crate) fn spawn_task_with<R, F>(guard: CompletionGuard<R::Ffi>, cancel: Option<Arc<CancelCell>>, fut: F, inline: bool)
+where
+    R: IntoFfi + Send + 'static,
+    F: Future<Output = RustResult<R>> + Send + 'static,
+{
     let fut = async move {
         let work = catch_async(fut);
         match cancel {
-            Some(token) => tokio::select! {
+            Some(cell) => tokio::select! {
                 biased;
-                _ = token.cancelled() => Err(RustError::cancelled()),
+                _ = cell.cancelled() => Err(RustError::cancelled()),
                 r = work => r,
             },
             None => work.await,
         }
     };
-    runtime().spawn(Bridged { fut: Some(fut), guard: Some(guard) });
+    run_bridged(Box::pin(Bridged { fut: Some(fut), guard: Some(guard) }), inline);
+}
+
+/// Polls `task` once inline (if `inline`), then spawns it if it is still pending.
+pub(crate) fn run_bridged<F: Future<Output = ()> + Send + 'static>(mut task: Pin<Box<F>>, inline: bool) {
+    let _context = runtime().enter();
+    if inline {
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+        // The user future is wrapped in `catch_async`, so only a panicking `Drop` of it can
+        // unwind here. Dropping `task` then fires the guard's cancelled outcome, exactly as
+        // when Tokio drops a panicked task.
+        match catch_unwind(AssertUnwindSafe(|| task.as_mut().poll(&mut cx))) {
+            Ok(Poll::Pending) => {}
+            Ok(Poll::Ready(())) | Err(_) => return guarded_drop(move || drop(task)),
+        }
+    }
+    // Re-polled by a worker with a real waker; futures must tolerate that extra poll.
+    runtime().spawn(task);
 }
 
 /// Opt-in marker for CPU-bound `async fn` exports: writing
@@ -189,17 +218,35 @@ mod tests {
     #[test]
     fn spawn_resolves_ok_panic_and_cancel() {
         let (tx, rx) = mpsc::channel();
-        unsafe { spawn_task::<u32, _>(guard(&tx), std::ptr::null(), async { Ok(7) }) };
+        spawn_task::<u32, _>(guard(&tx), None, async { Ok(7) });
         assert_eq!(rx.recv().unwrap(), (1, 0, 7));
 
-        unsafe { spawn_task::<u32, _>(guard(&tx), std::ptr::null(), async { panic!("boom") }) };
+        spawn_task::<u32, _>(guard(&tx), None, async { panic!("boom") });
         assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_PANIC, 0));
 
-        let token = CancellationToken::new();
-        unsafe { spawn_task::<u32, _>(guard(&tx), &token, std::future::pending()) };
+        let token = Arc::new(CancelCell::default());
+        spawn_task::<u32, _>(guard(&tx), Some(token.clone()), std::future::pending());
         token.cancel();
         assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_CANCELLED, 0));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn ready_future_completes_inline_and_pending_one_on_a_worker() {
+        let (tx, rx) = mpsc::channel();
+        spawn_task::<u32, _>(guard(&tx), None, async { Ok(3) });
+        // Already delivered: the callback ran on this thread before spawn_task returned.
+        assert_eq!(rx.try_recv().unwrap(), (1, 0, 3));
+
+        let caller = std::thread::current().id();
+        let (thread_tx, thread_rx) = mpsc::channel();
+        spawn_task::<u32, _>(guard(&tx), None, async move {
+            tokio::task::yield_now().await;
+            thread_tx.send(std::thread::current().id()).unwrap();
+            Ok(4)
+        });
+        assert_eq!(rx.recv().unwrap(), (1, 0, 4));
+        assert_ne!(thread_rx.recv().unwrap(), caller, "pending future was not handed to Tokio");
     }
 
     #[test]
@@ -258,22 +305,22 @@ mod tests {
     fn run_blocking_returns_results_and_catches_panics() {
         let (tx, rx) = mpsc::channel();
         let work = async { Ok(tokio::task::spawn_blocking(|| 3u32).await.unwrap() + 1) };
-        unsafe { spawn_task::<u32, _>(guard(&tx), std::ptr::null(), run_blocking(work)) };
+        spawn_task::<u32, _>(guard(&tx), None, run_blocking(work));
         assert_eq!(rx.recv().unwrap(), (1, 0, 4));
 
-        unsafe { spawn_task::<u32, _>(guard(&tx), std::ptr::null(), run_blocking(async { panic!("boom") })) };
+        spawn_task::<u32, _>(guard(&tx), None, run_blocking(async { panic!("boom") }));
         assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_PANIC, 0));
     }
 
     #[test]
     fn cancelling_a_blocking_call_resolves_promptly() {
         let (tx, rx) = mpsc::channel();
-        let token = CancellationToken::new();
+        let token = Arc::new(CancelCell::default());
         let slow = async {
             std::thread::sleep(std::time::Duration::from_secs(2));
             Ok(0u32)
         };
-        unsafe { spawn_task::<u32, _>(guard(&tx), &token, run_blocking(slow)) };
+        spawn_task::<u32, _>(guard(&tx), Some(token.clone()), run_blocking(slow));
         let start = std::time::Instant::now();
         token.cancel();
         assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_CANCELLED, 0));

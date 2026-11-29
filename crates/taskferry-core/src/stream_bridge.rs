@@ -5,17 +5,18 @@
 //! `CODE_CANCELLED` = cancelled, anything else = stream error.
 
 use std::ffi::c_void;
-use std::panic::AssertUnwindSafe;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use futures::{FutureExt, Stream, StreamExt};
 use tokio::sync::Mutex;
 
-use crate::memory::{IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_PANIC};
+use crate::memory::{FfiOutcome, IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_PANIC};
 use crate::panic::{guarded_drop, panic_message};
-use crate::runtime::CancellationToken;
-use crate::task_bridge::{spawn_task, CompletionCallback, CompletionGuard};
+use crate::runtime::{runtime, CancellationToken};
+use crate::task_bridge::{spawn_task_with, CompletionCallback, CompletionGuard};
 
 type BoxStream<T> = Pin<Box<dyn Stream<Item = RustResult<T>> + Send>>;
 
@@ -31,10 +32,64 @@ struct TypedCursor<T> {
     token: CancellationToken,
 }
 
+impl<T> TypedCursor<T> {
+    /// Turns a polled item into the pull's result, dropping the stream once it is done.
+    fn settle(slot: &mut Option<BoxStream<T>>, item: Option<RustResult<T>>) -> RustResult<T> {
+        match item {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(e)) => {
+                // Cancelled or panicked: drop the stream, later pulls end. `take` first, so
+                // a panicking `Drop` still leaves the slot empty.
+                if e.code == CODE_CANCELLED || e.code == CODE_PANIC {
+                    drop(slot.take());
+                }
+                Err(e)
+            }
+            None => {
+                drop(slot.take());
+                Err(RustError::end_of_stream())
+            }
+        }
+    }
+
+    /// Fast path: one non-blocking poll on the calling thread. `None` when the cursor is busy
+    /// or the stream is pending (the caller then spawns the slow path, which polls again with
+    /// a real waker). Must run inside the runtime context.
+    fn try_ready(&self) -> Option<RustResult<T>> {
+        let mut slot = self.stream.try_lock().ok()?;
+        let item = match slot.as_mut() {
+            // Dropped by `cancel` (not by reaching the end): report cancellation.
+            None if self.token.is_cancelled() => Some(Err(RustError::cancelled())),
+            None => None,
+            Some(_) if self.token.is_cancelled() => Some(Err(RustError::cancelled())),
+            Some(stream) => {
+                let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+                match catch_unwind(AssertUnwindSafe(|| stream.as_mut().poll_next(&mut cx))) {
+                    Ok(Poll::Pending) => return None,
+                    Ok(Poll::Ready(item)) => item,
+                    Err(p) => Some(Err(RustError::panic(panic_message(p)))),
+                }
+            }
+        };
+        Some(Self::settle(&mut slot, item))
+    }
+}
+
 impl<T: IntoFfi + Send + 'static> Cursor for TypedCursor<T> {
     fn spawn_next(self: Arc<Self>, state: *mut c_void, callback: CompletionCallback) {
-        // SAFETY: .NET passes a fresh GCHandle and its static callback per pull.
+        // SAFETY: .NET passes its enumerator's GCHandle and static callback per pull.
         let guard = unsafe { CompletionGuard::<T::Ffi>::new(state, callback) };
+        let fast = {
+            let _context = runtime().enter();
+            // Catches a panicking `Drop` in `settle` (the poll itself is caught inside).
+            catch_unwind(AssertUnwindSafe(|| self.try_ready()))
+        };
+        match fast {
+            // Ready: resolve inline, on the calling .NET thread. No task, no allocation.
+            Ok(Some(result)) => return guard.complete(FfiOutcome::from_result(result)),
+            Err(p) => return guard.complete(FfiOutcome::err(RustError::panic(panic_message(p)))),
+            Ok(None) => {}
+        }
         let work = async move {
             let mut slot = self.stream.lock().await;
             let item = match slot.as_mut() {
@@ -52,23 +107,11 @@ impl<T: IntoFfi + Send + 'static> Cursor for TypedCursor<T> {
                     },
                 },
             };
-            match item {
-                Some(Ok(value)) => Ok(value),
-                Some(Err(e)) => {
-                    // Cancelled or panicked: drop the stream, later pulls end.
-                    if e.code == CODE_CANCELLED || e.code == CODE_PANIC {
-                        *slot = None;
-                    }
-                    Err(e)
-                }
-                None => {
-                    *slot = None;
-                    Err(RustError::end_of_stream())
-                }
-            }
+            Self::settle(&mut slot, item)
         };
-        // SAFETY: null token; cancellation is handled by the cursor's own token above.
-        unsafe { spawn_task::<T, _>(guard, std::ptr::null(), work) };
+        // Not polled inline again: the fast path just saw it pending. Cancellation is
+        // handled by the cursor's own token above.
+        spawn_task_with::<T, _>(guard, None, work, false);
     }
 
     fn cancel(&self) {
@@ -179,5 +222,48 @@ mod tests {
         assert_eq!(POLLS.load(Ordering::SeqCst), 2, "poisoned stream was polled again");
         // SAFETY: not used afterwards.
         unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
+    }
+
+    #[test]
+    fn ready_items_resolve_inline_and_pending_ones_on_tokio() {
+        let stream = futures::stream::unfold(0u32, |i| async move {
+            if i == 1 {
+                tokio::task::yield_now().await; // pending once: slow path
+            }
+            (i < 3).then_some((Ok::<u32, RustError>(i), i + 1))
+        });
+        let cursor = FfiStreamCursor::new(stream) as *const FfiStreamCursor;
+        let (tx, rx) = mpsc::channel::<(u8, i32)>();
+        let next = || {
+            let state = Box::into_raw(Box::new(tx.clone())) as *mut c_void;
+            // SAFETY: live cursor; `record` takes ownership of `state`.
+            unsafe { taskferry_stream_next(cursor, state, record) };
+        };
+        next();
+        assert_eq!(rx.try_recv().unwrap(), (1, 0), "ready item was not delivered inline");
+        next();
+        assert_eq!(rx.recv().unwrap(), (1, 0));
+        next();
+        assert_eq!(rx.try_recv().unwrap(), (1, 0));
+        next();
+        assert_eq!(rx.try_recv().unwrap(), (0, CODE_END_OF_STREAM));
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(cursor) };
+    }
+
+    #[test]
+    fn cancel_resolves_a_pending_pull_and_later_pulls() {
+        let cursor = FfiStreamCursor::new(futures::stream::pending::<RustResult<u32>>()) as *const FfiStreamCursor;
+        let (tx, rx) = mpsc::channel::<(u8, i32)>();
+        let state = Box::into_raw(Box::new(tx)) as *mut c_void;
+        // SAFETY: live cursor; `record` takes ownership of `state`.
+        unsafe { taskferry_stream_next(cursor, state, record) };
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(20)).is_err());
+        // SAFETY: live cursor.
+        unsafe { taskferry_stream_cancel(cursor) };
+        assert_eq!(rx.recv().unwrap(), (0, CODE_CANCELLED));
+        assert_eq!(pull(cursor as *const c_void), (0, CODE_CANCELLED));
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(cursor) };
     }
 }

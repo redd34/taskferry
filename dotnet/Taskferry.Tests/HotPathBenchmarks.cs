@@ -3,7 +3,7 @@ using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Toolchains.InProcess.Emit;
 using TaskferryExample;
-using NoopTask = System.Threading.Tasks.Task<uint>;
+using NoopTask = System.Threading.Tasks.ValueTask<uint>;
 
 namespace Taskferry.Tests;
 

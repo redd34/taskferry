@@ -160,8 +160,8 @@ public class BindingGeneratorTests
             M("work", "async", ret: "unit", ps: [("x", "u8")]))));
         AssertClean(r);
         Assert.Contains("public static unsafe uint Version()", r.Source);
-        Assert.Contains("public static unsafe global::System.Threading.Tasks.Task PingAsync(", r.Source);
-        Assert.Contains("public unsafe global::System.Threading.Tasks.Task WorkAsync(", r.Source);
+        Assert.Contains("public static unsafe global::System.Threading.Tasks.ValueTask PingAsync(", r.Source);
+        Assert.Contains("public unsafe global::System.Threading.Tasks.ValueTask WorkAsync(", r.Source);
     }
 
     [Fact]
