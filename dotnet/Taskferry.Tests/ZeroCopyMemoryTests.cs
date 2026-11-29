@@ -57,6 +57,33 @@ public class ZeroCopyMemoryTests
         }
     }
 
+    /// <summary>
+    /// Async input: Rust reads the address only after compacting GCs ran while the call was
+    /// pending. It must still equal the array's address, i.e. the array was pinned, not copied
+    /// and not moved.
+    /// </summary>
+    [Fact]
+    public async Task AsyncInput_IsPinnedWithoutCopy_AcrossCompactingGcs()
+    {
+        using var gate = Gate.Create();
+        // Garbage allocated before the input: compaction would slide an unpinned input down.
+        object?[]? garbage = Enumerable.Range(0, 1000).Select(i => new byte[64 + i]).ToArray<object?>();
+        byte[] data = new byte[4096];
+        Task<ulong> task = gate.AddrWhenOpenAsync(data);
+        Assert.True(await Poll.Until(() => gate.InFlight() == 1, TimeSpan.FromSeconds(5)));
+
+        garbage = null;
+        for (int i = 0; i < 3; i++) GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        Assert.False(task.IsCompleted);
+        gate.Open();
+        ulong rustAddress = await task;
+
+        unsafe
+        {
+            fixed (byte* p = data) Assert.Equal((ulong)p, rustAddress);
+        }
+    }
+
     [Fact]
     public async Task Output_IsTheRustBuffer_AndDisposeFreesIt()
     {
