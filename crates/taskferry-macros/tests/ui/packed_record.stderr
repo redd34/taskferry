@@ -1,0 +1,5 @@
+error: #[dotnet_export] records must be plain #[repr(C)] (no packed / align): the C# mirror uses natural C layout
+ --> tests/ui/packed_record.rs:4:11
+  |
+4 | #[repr(C, packed)]
+  |           ^^^^^^

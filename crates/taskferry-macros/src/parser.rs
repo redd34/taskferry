@@ -1,16 +1,51 @@
 //! Parses `#[dotnet_export]` items into a small, purely syntactic model.
+//!
+//! The macro cannot see other items, so a plain path type it does not know (`Point`)
+//! is taken to be a `#[dotnet_export]` record or enum (`Ty::Named`); the generated shim
+//! then requires `FfiValue` / `FfiPrimitive` of it, which only those exports implement.
 
+use proc_macro2::Span;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Error, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl,
-    ItemStruct, Lit, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Type,
-    TypeParamBound, Visibility,
+    Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg, GenericArgument, Ident, ImplItem,
+    ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit, LitStr, Meta, Pat, PathArguments, PathSegment,
+    Result, ReturnType, Signature, Token, Type, TypeParamBound, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] =
     &["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "f32", "f64"];
 
-#[derive(Clone, PartialEq)]
+/// Integer representations a C# enum can have (C# enums cannot be `nint` / `nuint`).
+const ENUM_REPRS: &[&str] = &["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64"];
+
+/// `#[dotnet_export(..)]` arguments.
+#[derive(Default)]
+pub struct ExportArgs {
+    /// Native library .NET loads for the item (structs, records, enums, functions).
+    pub library: Option<LitStr>,
+    /// C# namespace of the generated type (structs, records, enums, functions).
+    pub namespace: Option<LitStr>,
+    /// C# static class holding a free function.
+    pub class: Option<LitStr>,
+}
+
+/// Slice / `Vec` element: a primitive or a `#[dotnet_export]` record.
+#[derive(Clone)]
+pub enum Elem {
+    Prim(String),
+    Named(String, Box<Type>),
+}
+
+impl Elem {
+    pub fn schema(&self) -> String {
+        match self {
+            Elem::Prim(p) | Elem::Named(p, _) => p.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub enum Ty {
     Prim(String),
     Bool,
@@ -19,9 +54,15 @@ pub enum Ty {
     Str,
     String,
     /// `&[T]` (borrowed from .NET-pinned memory)
-    Slice(String),
-    Vec(String),
+    Slice(Elem),
+    Vec(Elem),
+    /// `Vec<String>` (returns only)
+    VecString,
     Handle,
+    /// A `#[dotnet_export]` record or enum, passed by value.
+    Named(String, Box<Type>),
+    /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type.
+    Option(Box<Ty>),
 }
 
 impl Ty {
@@ -33,9 +74,12 @@ impl Ty {
             Ty::Unit => "unit".into(),
             Ty::Str => "str".into(),
             Ty::String => "string".into(),
-            Ty::Slice(p) => format!("slice<{p}>"),
-            Ty::Vec(p) => format!("vec<{p}>"),
+            Ty::Slice(e) => format!("slice<{}>", e.schema()),
+            Ty::Vec(e) => format!("vec<{}>", e.schema()),
+            Ty::VecString => "vec<string>".into(),
             Ty::Handle => "self".into(),
+            Ty::Named(n, _) => n.clone(),
+            Ty::Option(t) => format!("option<{}>", t.schema()),
         }
     }
 }
@@ -57,13 +101,15 @@ pub struct Method {
     pub name: Ident,
     pub kind: Kind,
     pub has_self: bool,
+    /// `self: Arc<Self>`: the method receives its own strong reference.
+    pub arc_self: bool,
     pub params: Vec<Param>,
     pub ret: Ty,
     /// The success type as written (inner `T` of `RustResult<T>` / stream item).
     pub ret_syn: Type,
     /// Whether the method (or stream item) is a `Result`.
     pub fallible: bool,
-    /// Returns `Blocking<..>`: run the async body on Tokio's blocking pool.
+    /// `#[taskferry(blocking)]`: run the async body on Tokio's blocking pool.
     pub blocking: bool,
     pub doc: String,
 }
@@ -73,16 +119,189 @@ pub struct StructExport {
     pub doc: String,
 }
 
+pub struct Field {
+    pub name: Ident,
+    pub ty: Elem,
+    pub span: Span,
+    pub doc: String,
+}
+
+/// `#[repr(C)]` plain-data struct passed by value.
+pub struct RecordExport {
+    pub name: Ident,
+    pub fields: Vec<Field>,
+    pub doc: String,
+}
+
+pub struct Variant {
+    pub name: Ident,
+    pub value: i128,
+    pub doc: String,
+}
+
+/// Fieldless enum with an explicit integer `#[repr]`.
+pub struct EnumExport {
+    pub name: Ident,
+    pub repr: Ident,
+    pub variants: Vec<Variant>,
+    pub doc: String,
+}
+
 pub struct ImplExport {
     pub name: Ident,
     pub methods: Vec<Method>,
 }
 
+// ---------------------------------------------------------------- helper attributes
+
+/// `#[taskferry(..)]` options on a method or function.
+#[derive(Default)]
+pub struct Helpers {
+    pub skip: bool,
+    pub blocking: Option<Span>,
+}
+
+pub fn helpers(attrs: &[Attribute]) -> Result<Helpers> {
+    let mut h = Helpers::default();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("taskferry")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("skip") {
+                h.skip = true;
+            } else if meta.path.is_ident("blocking") {
+                h.blocking = Some(meta.path.span());
+            } else {
+                return Err(meta.error("unknown #[taskferry(..)] option; expected `skip` or `blocking`"));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(h)
+}
+
+/// Removes `#[taskferry(..)]` helper attributes, which rustc itself does not know.
+pub fn strip_helpers(attrs: &mut Vec<Attribute>) {
+    attrs.retain(|a| !a.path().is_ident("taskferry"));
+}
+
+fn no_helpers(attrs: &[Attribute], what: &str) -> Result<()> {
+    match attrs.iter().find(|a| a.path().is_ident("taskferry")) {
+        Some(a) => Err(Error::new_spanned(a, format!("#[taskferry(..)] does not apply to {what}"))),
+        None => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------- items
+
+/// `#[repr(..)]` items, flattened (`#[repr(C, align(8))]` -> `C`, `align`).
+fn reprs(attrs: &[Attribute]) -> Result<Vec<(String, Span)>> {
+    let mut out = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("repr")) {
+        for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+            let name = meta.path().get_ident().map(ToString::to_string).unwrap_or_default();
+            out.push((name, meta.span()));
+        }
+    }
+    Ok(out)
+}
+
+/// `#[repr(C)]` structs are records (plain data by value); all others are opaque handles.
+pub fn is_record(item: &ItemStruct) -> Result<bool> {
+    let reprs = reprs(&item.attrs)?;
+    if !reprs.iter().any(|(r, _)| r == "C") {
+        return Ok(false);
+    }
+    if let Some((_, span)) = reprs.iter().find(|(r, _)| r != "C") {
+        return Err(Error::new(
+            *span,
+            "#[dotnet_export] records must be plain #[repr(C)] (no packed / align): the C# mirror uses natural C layout",
+        ));
+    }
+    Ok(true)
+}
+
 pub fn parse_struct(item: &ItemStruct) -> Result<StructExport> {
+    no_helpers(&item.attrs, "structs")?;
     if !item.generics.params.is_empty() {
         return Err(Error::new_spanned(&item.generics, "#[dotnet_export] structs cannot be generic"));
     }
     Ok(StructExport { name: item.ident.clone(), doc: doc(&item.attrs) })
+}
+
+pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
+    no_helpers(&item.attrs, "structs")?;
+    if !item.generics.params.is_empty() {
+        return Err(Error::new_spanned(&item.generics, "#[dotnet_export] records cannot be generic"));
+    }
+    let Fields::Named(named) = &item.fields else {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "#[dotnet_export] #[repr(C)] records need named fields (`struct Point { x: f64, y: f64 }`)",
+        ));
+    };
+    let mut fields = Vec::new();
+    for f in &named.named {
+        let ty = &f.ty;
+        if last_segment(ty).is_some_and(|s| s.ident == "bool") {
+            return Err(Error::new_spanned(
+                ty,
+                "`bool` record fields are not FFI-safe (a C# bool may hold any byte); use `u8` (0 / 1)",
+            ));
+        }
+        let elem = elem_ty(ty).ok_or_else(|| {
+            Error::new_spanned(ty, "record fields must be integer / float primitives or other #[dotnet_export] records")
+        })?;
+        fields.push(Field { name: f.ident.clone().expect("named field"), ty: elem, span: ty.span(), doc: doc(&f.attrs) });
+    }
+    if fields.is_empty() {
+        return Err(Error::new_spanned(&item.ident, "#[dotnet_export] records need at least one field"));
+    }
+    Ok(RecordExport { name: item.ident.clone(), fields, doc: doc(&item.attrs) })
+}
+
+pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {
+    no_helpers(&item.attrs, "enums")?;
+    if !item.generics.params.is_empty() {
+        return Err(Error::new_spanned(&item.generics, "#[dotnet_export] enums cannot be generic"));
+    }
+    let reprs = reprs(&item.attrs)?;
+    let repr = match &reprs[..] {
+        [(r, span)] if ENUM_REPRS.contains(&r.as_str()) => Ident::new(r, *span),
+        _ => {
+            return Err(Error::new_spanned(
+                &item.ident,
+                "#[dotnet_export] enums need an explicit integer representation such as #[repr(i32)] or #[repr(u8)] (one of u8, i8, u16, i16, u32, i32, u64, i64): it fixes the C# enum's underlying type",
+            ))
+        }
+    };
+    let mut variants = Vec::new();
+    let mut next: i128 = 0;
+    for v in &item.variants {
+        if !matches!(v.fields, Fields::Unit) {
+            return Err(Error::new_spanned(v, "#[dotnet_export] enums must be fieldless (C-like)"));
+        }
+        let value = match &v.discriminant {
+            None => next,
+            Some((_, expr)) => int_literal(expr).ok_or_else(|| {
+                Error::new_spanned(expr, "enum discriminants must be integer literals (the value is copied into the C# enum)")
+            })?,
+        };
+        next = value + 1;
+        variants.push(Variant { name: v.ident.clone(), value, doc: doc(&v.attrs) });
+    }
+    if variants.is_empty() {
+        return Err(Error::new_spanned(&item.ident, "#[dotnet_export] enums need at least one variant"));
+    }
+    Ok(EnumExport { name: item.ident.clone(), repr, variants, doc: doc(&item.attrs) })
+}
+
+fn int_literal(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) => i.base10_parse().ok(),
+        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr, .. }) => int_literal(expr).map(|v| -v),
+        Expr::Group(g) => int_literal(&g.expr),
+        Expr::Paren(p) => int_literal(&p.expr),
+        _ => None,
+    }
 }
 
 pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
@@ -96,16 +315,26 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     let mut methods = Vec::new();
     for it in &item.items {
         if let ImplItem::Fn(f) = it {
-            if matches!(f.vis, Visibility::Public(_)) {
-                methods.push(parse_method(f, &name)?);
+            let h = helpers(&f.attrs)?;
+            if matches!(f.vis, Visibility::Public(_)) && !h.skip {
+                methods.push(parse_sig(&f.sig, &f.attrs, h, Some(&name))?);
             }
         }
     }
     Ok(ImplExport { name, methods })
 }
 
-fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
-    let sig = &f.sig;
+/// A module-level `#[dotnet_export] fn`, bound as a static C# method.
+pub fn parse_fn(item: &ItemFn) -> Result<Method> {
+    let h = helpers(&item.attrs)?;
+    if h.skip {
+        return Err(Error::new_spanned(&item.sig.ident, "`#[taskferry(skip)]` on a free function: remove #[dotnet_export] instead"));
+    }
+    parse_sig(&item.sig, &item.attrs, h, None)
+}
+
+/// `self_name`: the impl's struct (None for a free function).
+fn parse_sig(sig: &Signature, attrs: &[Attribute], h: Helpers, self_name: Option<&Ident>) -> Result<Method> {
     if !sig.generics.params.is_empty() {
         return Err(Error::new_spanned(
             &sig.generics,
@@ -114,14 +343,20 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
     }
 
     let mut has_self = false;
+    let mut arc_self = false;
     let mut params = Vec::new();
     for arg in &sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
-                if r.reference.is_none() || r.mutability.is_some() {
+                if self_name.is_none() {
+                    return Err(Error::new_spanned(r, "free functions cannot take `self`"));
+                }
+                if r.colon_token.is_some() && r.reference.is_none() && is_arc_self(&r.ty, self_name) {
+                    arc_self = true;
+                } else if r.colon_token.is_some() || r.reference.is_none() || r.mutability.is_some() {
                     return Err(Error::new_spanned(
                         r,
-                        "exported methods must take `&self` (state is shared through an Arc; use interior mutability)",
+                        "exported methods must take `&self` or `self: Arc<Self>` (state is shared through an Arc; use interior mutability)",
                     ));
                 }
                 if let Some((_, Some(lt))) = &r.reference {
@@ -139,7 +374,7 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
                 if id.ident.to_string().starts_with("__") {
                     return Err(Error::new_spanned(&id.ident, "parameter names starting with `__` are reserved for the generated shim"));
                 }
-                params.push(Param { name: id.ident.clone(), ty: param_ty(&p.ty)? });
+                params.push(Param { name: id.ident.clone(), ty: param_ty(&p.ty, self_name)? });
             }
         }
     }
@@ -148,8 +383,13 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
         ReturnType::Default => None,
         ReturnType::Type(_, t) => Some(&**t),
     };
-    let blocking = output.and_then(blocking_inner);
-    let (mut kind, out) = match blocking.or(output) {
+    if let Some(t) = output.filter(|t| last_segment(t).is_some_and(|s| s.ident == "Blocking")) {
+        return Err(Error::new_spanned(
+            t,
+            "`-> Blocking<..>` was replaced by the `#[taskferry(blocking)]` attribute: put it on the `async fn` and return the inner type",
+        ));
+    }
+    let (mut kind, out) = match output {
         None => (Kind::Sync, None),
         Some(t) => match stream_item(t) {
             Some(item) => (Kind::Stream, Some(item)),
@@ -173,11 +413,12 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
         }
         kind = Kind::Async;
     }
-    let blocking = blocking.is_some();
-    if blocking && kind != Kind::Async {
-        return Err(Error::new_spanned(&sig.output, "`Blocking<..>` only applies to `async fn` methods"));
+    if let Some(span) = h.blocking {
+        if kind != Kind::Async {
+            return Err(Error::new(span, "`#[taskferry(blocking)]` only applies to `async fn` methods"));
+        }
     }
-    if ret == Ty::Handle {
+    if matches!(ret, Ty::Handle) {
         if has_self || kind != Kind::Sync {
             return Err(Error::new_spanned(&sig.output, "only synchronous constructors may return Self"));
         }
@@ -195,17 +436,36 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
         }
     }
 
-    Ok(Method { name: sig.ident.clone(), kind, has_self, params, ret, ret_syn, fallible, blocking, doc: doc(&f.attrs) })
+    Ok(Method {
+        name: sig.ident.clone(),
+        kind,
+        has_self,
+        arc_self,
+        params,
+        ret,
+        ret_syn,
+        fallible,
+        blocking: h.blocking.is_some(),
+        doc: doc(attrs),
+    })
 }
 
-/// `Blocking<T>` (the `taskferry_core::task_bridge::Blocking` marker alias) -> `T`
-fn blocking_inner(ty: &Type) -> Option<&Type> {
-    last_segment(ty).filter(|s| s.ident == "Blocking").and_then(first_type_arg)
+/// `Arc<Self>` / `Arc<Struct>` (any path ending in `Arc`).
+fn is_arc_self(ty: &Type, self_name: Option<&Ident>) -> bool {
+    last_segment(ty)
+        .filter(|s| s.ident == "Arc")
+        .and_then(first_type_arg)
+        .is_some_and(|t| is_self(t, self_name))
+}
+
+fn is_self(ty: &Type, self_name: Option<&Ident>) -> bool {
+    last_segment(ty).is_some_and(|s| s.ident == "Self" || self_name.is_some_and(|n| s.ident == *n))
 }
 
 fn last_segment(ty: &Type) -> Option<&PathSegment> {
     match ty {
         Type::Path(p) if p.qself.is_none() => p.path.segments.last(),
+        Type::Group(g) => last_segment(&g.elem),
         _ => None,
     }
 }
@@ -224,21 +484,75 @@ fn prim(ty: &Type) -> Option<String> {
     (seg.arguments.is_none() && PRIMITIVES.contains(&name.as_str())).then_some(name)
 }
 
-/// Types valid both as owned parameters and as return values.
-fn owned_ty(ty: &Type) -> Option<Ty> {
-    if let Some(p) = prim(ty) {
-        return Some(Ty::Prim(p));
-    }
+/// Names that are never user records / enums.
+const NOT_NAMED: &[&str] = &["bool", "str", "String", "Vec", "Option", "Self", "Box", "Arc", "Rc", "Result", "RustResult"];
+
+/// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
+fn named(ty: &Type) -> Option<String> {
     let seg = last_segment(ty)?;
-    match seg.ident.to_string().as_str() {
-        "bool" => Some(Ty::Bool),
-        "String" => Some(Ty::String),
-        "Vec" => prim(first_type_arg(seg)?).map(Ty::Vec),
-        _ => None,
-    }
+    let name = seg.ident.to_string();
+    (seg.arguments.is_none() && !NOT_NAMED.contains(&name.as_str()) && !PRIMITIVES.contains(&name.as_str()))
+        .then(|| syn::ext::IdentExt::unraw(&seg.ident).to_string())
 }
 
-fn param_ty(ty: &Type) -> Result<Ty> {
+/// Slice / `Vec` / record-field element.
+fn elem_ty(ty: &Type) -> Option<Elem> {
+    if let Some(p) = prim(ty) {
+        return Some(Elem::Prim(p));
+    }
+    named(ty).map(|n| Elem::Named(n, Box::new(ty.clone())))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pos {
+    Param,
+    Ret,
+}
+
+/// Types valid both as owned parameters and as return values.
+fn owned_ty(ty: &Type, pos: Pos) -> Result<Option<Ty>> {
+    if let Some(p) = prim(ty) {
+        return Ok(Some(Ty::Prim(p)));
+    }
+    let Some(seg) = last_segment(ty) else { return Ok(None) };
+    let arg = first_type_arg(seg);
+    Ok(match (seg.ident.to_string().as_str(), arg) {
+        ("bool", None) => Some(Ty::Bool),
+        ("String", None) => Some(Ty::String),
+        ("Vec", Some(e)) if last_segment(e).is_some_and(|s| s.ident == "String") => {
+            if pos == Pos::Param {
+                return Err(Error::new_spanned(ty, "`Vec<String>` parameters are not supported yet (only returns); pass one `String` with a separator"));
+            }
+            Some(Ty::VecString)
+        }
+        ("Vec", Some(e)) => match elem_ty(e) {
+            Some(e) => Some(Ty::Vec(e)),
+            None => {
+                return Err(Error::new_spanned(e, "`Vec` elements must be integer / float primitives or #[dotnet_export] records"))
+            }
+        },
+        ("Option", Some(inner)) => {
+            if let Type::Reference(_) = inner {
+                return Err(Error::new_spanned(
+                    inner,
+                    "`Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`",
+                ));
+            }
+            match owned_ty(inner, pos)? {
+                Some(t @ (Ty::Prim(_) | Ty::Bool | Ty::String | Ty::Vec(_) | Ty::Named(..))) => Some(Ty::Option(Box::new(t))),
+                _ => {
+                    return Err(Error::new_spanned(
+                        inner,
+                        "unsupported `Option` payload (expected a primitive, bool, String, Vec<T> or a #[dotnet_export] record / enum)",
+                    ))
+                }
+            }
+        }
+        _ => named(ty).map(|n| Ty::Named(n, Box::new(ty.clone()))),
+    })
+}
+
+fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     // A named lifetime (`&'static [u8]`) would let safe code keep .NET-pinned
     // memory after the call unpins it.
     if let Type::Reference(r) = ty {
@@ -249,32 +563,38 @@ fn param_ty(ty: &Type) -> Result<Ty> {
             ));
         }
     }
+    if is_self(ty, self_name) {
+        return Err(Error::new_spanned(ty, "exported structs cannot be passed as parameters (only `&self`)"));
+    }
     let parsed = match ty {
         Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
-            Type::Slice(s) => prim(&s.elem).map(Ty::Slice),
+            Type::Slice(s) => elem_ty(&s.elem).map(Ty::Slice),
             elem => last_segment(elem).filter(|s| s.ident == "str").map(|_| Ty::Str),
         },
-        _ => owned_ty(ty),
+        _ => owned_ty(ty, Pos::Param)?,
     };
     parsed.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported parameter type (expected a primitive, bool, &[T], &str, String or Vec<T>)",
+            "unsupported parameter type (expected a primitive, bool, &[T], &str, String, Vec<T>, Option<T> or a #[dotnet_export] record / enum)",
         )
     })
 }
 
-fn ret_ty(ty: &Type, self_name: &Ident) -> Result<Ty> {
+fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
         return Ok(Ty::Unit);
     }
-    if last_segment(ty).is_some_and(|s| s.ident == "Self" || s.ident == *self_name) {
+    if last_segment(ty).is_some_and(|s| s.ident == "Self" || self_name.is_some_and(|n| s.ident == *n)) {
+        if self_name.is_none() {
+            return Err(Error::new_spanned(ty, "free functions cannot return `Self`"));
+        }
         return Ok(Ty::Handle);
     }
-    owned_ty(ty).ok_or_else(|| {
+    owned_ty(ty, Pos::Ret)?.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported return type (expected a primitive, bool, (), String, Vec<T> or Self)",
+            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self or a #[dotnet_export] record / enum)",
         )
     })
 }

@@ -8,7 +8,8 @@ pub mod stream_bridge;
 pub mod task_bridge;
 
 pub use memory::{
-    FfiBytes, FfiError, FfiOutcome, FfiOwnedSlice, FfiReadOnlySlice, FfiSlice, FfiString, IntoFfi,
+    FfiBytes, FfiError, FfiOption, FfiOutcome, FfiOwnedSlice, FfiPrimitive, FfiReadOnlySlice, FfiSlice, FfiString,
+    FfiValue, IntoFfi,
     RustError, RustResult,
 };
 pub use task_bridge::{spawn_task, CompletionCallback, CompletionGuard};

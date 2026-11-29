@@ -10,7 +10,6 @@ use futures::Stream;
 use taskferry_core::memory::{CODE_CANCELLED, CODE_END_OF_STREAM, CODE_ERROR};
 use taskferry_core::runtime::CancellationToken;
 use taskferry_core::stream_bridge::{taskferry_stream_next, FfiStreamCursor};
-use taskferry_core::task_bridge::Blocking;
 use taskferry_core::{FfiOutcome, FfiReadOnlySlice, RustResult};
 use taskferry_macros::dotnet_export;
 
@@ -52,7 +51,8 @@ impl Probe {
     }
 
     /// CPU-bound body on the blocking pool.
-    pub async fn crunch(&self, xs: &[u32], millis: u64) -> Blocking<RustResult<u32>> {
+    #[taskferry(blocking)]
+    pub async fn crunch(&self, xs: &[u32], millis: u64) -> RustResult<u32> {
         std::thread::sleep(Duration::from_millis(millis));
         Ok(xs.iter().sum())
     }

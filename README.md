@@ -142,11 +142,19 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `String`, `Vec<T>` parameters | `string`, `ReadOnlySpan<T>` | `string`, `ReadOnlyMemory<T>` |
 | `Vec<T>` return | `IMemoryOwner<T>` | `Task<IMemoryOwner<T>>` |
 | `String` return | `string` | `Task<string>` |
+| `Vec<String>` return | `string[]` | `Task<string[]>` |
+| `Option<T>` (`T`: primitive, `bool`, `String`, `Vec<T>`, record, enum) | `T?` (`int?`, `string?`, `ReadOnlyMemory<T>?` / `IMemoryOwner<T>?`, …) | same |
+| `#[repr(C)] #[derive(Clone, Copy)]` record | `struct` with the same layout (by value; in `&[T]` / `Vec<T>`) | same |
+| fieldless enum with `#[repr(u8 / i32 / …)]` | `enum` with the same underlying type and values (out-of-range values are an error) | same |
 | `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `Task` |
 | `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | — |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
 
-Methods take `&self` or no receiver. `T` in slices and vectors is a numeric primitive.
+Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
+receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
+`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive or a record.
+`#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
+Tokio's blocking pool.
 
 ## Building and verifying
 
@@ -220,7 +228,9 @@ plus references to `Taskferry.Runtime` and `Taskferry.Generator` (as an analyzer
 import of `dotnet/Taskferry.Generator/build/Taskferry.Generator.targets`. That one property
 adds the bindings manifest to the build and copies the native library next to your output,
 including for `dotnet publish -p:PublishAot=true`. [`samples/QuickStart`](samples/QuickStart) is a
-working template. The generated namespace is the cdylib name in PascalCase.
+working template. The generated namespace is the cdylib name in PascalCase; set
+`<TaskferryNamespace>` (or `#[dotnet_export(namespace = "..")]` per item) to change it, e.g. when
+a type is named like its crate (`tokenizer::Tokenizer`, reported as warning TFY005).
 
 ## License
 

@@ -129,14 +129,9 @@ where
     runtime().spawn(Bridged { fut: Some(fut), guard: Some(guard) });
 }
 
-/// Opt-in marker for CPU-bound `async fn` exports: writing
-/// `-> Blocking<RustResult<T>>` makes `#[dotnet_export]` run the body through
-/// [`run_blocking`]. A transparent alias, so the method body is unchanged and the
-/// .NET side still sees an ordinary async method.
-pub type Blocking<T> = T;
-
-/// Runs `fut` to completion on Tokio's blocking pool (methods returning
-/// [`Blocking`]), so CPU-bound bodies do not starve the async workers. Panics are caught.
+/// Runs `fut` to completion on Tokio's blocking pool (`async fn` exports marked
+/// `#[taskferry(blocking)]`), so CPU-bound bodies do not starve the async workers.
+/// The .NET side still sees an ordinary async method. Panics are caught.
 ///
 /// The blocking thread cannot be interrupted: if the surrounding task is
 /// cancelled, the .NET task resolves as cancelled right away while `fut` keeps
