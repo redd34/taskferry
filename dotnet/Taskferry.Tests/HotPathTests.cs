@@ -167,6 +167,52 @@ public class HotPathTests
     }
 
     [Fact]
+    public async Task BatchedStream_LongRun_EarlyBreak_NoLeak()
+    {
+        using var ops = PerfOps.Create();
+        ulong sum = 0;
+        await foreach (uint item in ops.Range(100_000)) sum += item;
+        Assert.Equal(99_999ul * 100_000 / 2, sum);
+
+        uint last = 0;
+        await foreach (uint item in ops.Range(1_000_000))
+        {
+            last = item;
+            if (item == 100) break; // mid-batch
+        }
+        Assert.Equal(100u, last);
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task BatchedEnumerator_DisposedWhilePulling_CompletesTheLatePullWithoutLeaking()
+    {
+        using var ops = StressOps.Create();
+        var e = new RustBatchAsyncEnumerator<ulong>(NativeMethods.Library, TickStream(ops, 3_600_000), default);
+        ValueTask<bool> pending = e.MoveNextAsync();
+        Assert.False(pending.IsCompleted);
+        Assert.Equal(1, RustTaskBridge.LiveHandles);
+        await e.DisposeAsync(); // drops the stream: the pending pull resolves (cancelled) and frees the buffer
+        Assert.False(await pending);
+        Assert.Throws<ObjectDisposedException>(() => e.MoveNextAsync());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+        Assert.Equal(1ul, ops.StreamDrops());
+    }
+
+    private static unsafe nint TickStream(StressOps ops, ulong intervalMs)
+    {
+        string prefix = "__s_tfy_taskferry_example__StressOps__tick_stream_";
+        var field = typeof(StressOps).Assembly.GetTypes()
+            .Single(t => t.Name == "__TaskferryNative")
+            .GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .Single(f => f.Name.StartsWith(prefix, StringComparison.Ordinal));
+        var open = (delegate* unmanaged[Cdecl]<nint, ulong, FfiOutcome<nint>*, void>)NativeMethods.Library.GetExport(field.Name["__s_".Length..]);
+        FfiOutcome<nint> outcome = default;
+        open(ops.DangerousGetHandle(), intervalMs, &outcome);
+        return outcome.Unwrap();
+    }
+
+    [Fact]
     public async Task StringArguments_SmallLargeAndManyPins_RoundTrip()
     {
         using var ops = PerfOps.Create();

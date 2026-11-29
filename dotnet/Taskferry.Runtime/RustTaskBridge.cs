@@ -324,6 +324,7 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
     {
         Cleanup();
         _core.Reset();
+        _cancellationToken = default;
         Return(this);
     }
 
