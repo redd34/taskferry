@@ -1,0 +1,5 @@
+error: `#[taskferry(blocking)]` only applies to `async fn` methods
+ --> tests/ui/blocking_sync.rs:9:17
+  |
+9 |     #[taskferry(blocking)]
+  |                 ^^^^^^^^

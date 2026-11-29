@@ -2,19 +2,23 @@
 
 [![CI](https://github.com/redd34/taskferry/actions/workflows/ci.yml/badge.svg)](https://github.com/redd34/taskferry/actions/workflows/ci.yml)
 
-**Call async Rust from C#.** A zero-copy, NativeAOT-compatible Rust/.NET interop bridge that turns
-Tokio futures into `Task<T>` and a Rust `Stream` into `IAsyncEnumerable<T>`, with
-`CancellationToken` support and `Memory<T>` buffers that are never copied.
+**Call async Rust from C#.** A NativeAOT-compatible Rust/.NET interop bridge that turns Tokio
+futures into `ValueTask<T>` and a Rust `Stream` into `IAsyncEnumerable<T>`, with `CancellationToken`
+support. Slice inputs (`&[T]`) are pinned rather than copied, and `Vec<T>` results are handed to
+.NET as an `IMemoryOwner<T>` over Rust's own buffer.
 
 Annotate Rust with `#[dotnet_export]`; a Roslyn source generator emits the C# bindings at
 compile time. No hand-written P/Invoke, no serialization, no runtime reflection.
 
-> **Status:** experimental. CI runs the full suite on Linux x64, macOS arm64 and Windows x64.
-> See [docs/BUGS.md](docs/BUGS.md) and [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md).
+> **Status:** experimental (0.x). CI is set up to run the full suite on .NET 8 and .NET 9, on Linux x64 and
+> arm64, macOS arm64 and x64, and Windows x64, and to build the sample from the packed NuGet packages; that
+> workflow has so far been verified locally on macOS arm64 only (the last GitHub run, on Linux x64, macOS arm64
+> and Windows x64, predates the audit fixes). See [docs/BUGS.md](docs/BUGS.md) and
+> [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md).
 
 ## Quick start
 
-Requires Rust (stable) and the .NET 9 SDK.
+Requires Rust 1.85 or newer and the .NET 9 SDK (the libraries also support .NET 8).
 
 ```sh
 git clone https://github.com/redd34/taskferry && cd taskferry
@@ -44,10 +48,12 @@ pub struct TokenizerEngine { /* state owned on the Rust heap */ }
 impl TokenizerEngine {
     pub fn new(vocab_json: &[u8]) -> RustResult<Self> { /* ... */ }
 
-    /// Runs on Tokio. `text` is pinned .NET memory; the result is handed over without a copy.
+    /// Tokenizing is CPU-bound, so it runs on Tokio's blocking pool (and `text` is copied once).
+    /// Without `blocking`, `text` would be pinned .NET memory, not copied. The Vec is handed over without a copy.
+    #[taskferry(blocking)]
     pub async fn encode_async(&self, text: &[u8]) -> RustResult<Vec<u32>> { /* ... */ }
 
-    /// Pulled one item at a time by `await foreach`.
+    /// Pulled one item at a time by `await foreach`. (`prompt` is copied: owned parameters always are.)
     pub fn stream_tokens(&self, prompt: String) -> impl Stream<Item = RustResult<u32>> { /* ... */ }
 }
 ```
@@ -71,7 +77,7 @@ flowchart LR
     subgraph Rust
         A["#[dotnet_export]<br/>struct + impl"] --> B["taskferry-macros"]
         B --> C["extern C shims<br/>in your cdylib"]
-        B --> D["target/taskferry-bindings.json"]
+        B --> D["bindings manifest<br/>taskferry-bindings.json"]
         C --> E["taskferry-core<br/>runtime, task + stream bridges"]
     end
     subgraph .NET
@@ -91,27 +97,52 @@ sequenceDiagram
     participant Shim as Rust shim
     participant Tokio as Tokio worker
 
-    CS->>RT: EncodeAsync(memory, ct)
-    RT->>RT: pin memory, alloc GCHandle, register ct
-    RT->>Shim: shim(this, slice, cancel, state, callback)
+    CS->>RT: TransformAsync(memory, ct)
+    RT->>RT: rent pooled context, pin memory
+    RT->>Shim: shim(this, slice, cancel slot, state, callback)
     Shim->>Shim: clone Arc of the object
-    Shim->>Tokio: spawn future
-    Shim-->>CS: returns Task immediately
-    Tokio->>Tokio: run future (or abort on cancel)
-    Tokio->>Tokio: drop future
-    Tokio->>RT: callback(state, outcome) exactly once
-    RT->>RT: unpin, free GCHandle
-    RT-->>CS: Task completes on the thread pool
+    Shim->>Shim: poll future once, on the caller's thread
+    alt already ready
+        Shim->>RT: callback(state, outcome)
+        RT-->>CS: ValueTask already completed
+    else pending
+        Shim->>Tokio: spawn future
+        Shim-->>CS: returns pending ValueTask
+        Tokio->>Tokio: run future (or abort on cancel)
+        Tokio->>Tokio: drop future
+        Tokio->>RT: callback(state, outcome) exactly once
+        RT->>RT: unpin, return context to pool
+        RT-->>CS: continuation runs on the thread pool
+    end
 ```
 
-Key guarantees, each covered by a test below:
+Key guarantees, each with the test that covers it (details in [docs/TESTING.md](docs/TESTING.md)):
 
-- **Zero copy** in both directions: inputs are pinned, outputs are Rust buffers wrapped in `MemoryManager<T>`.
-- **No use-after-free on early dispose:** every async call holds its own `Arc` of the Rust object.
-- **Exactly one completion callback**, even if the Rust task is dropped.
-- **Panics never cross the boundary:** they become `RustFfiException`.
-- **Cancellation aborts the Rust future** rather than just abandoning the `Task`.
-- **Backpressure:** streams are pulled one item per `MoveNextAsync`.
+- **No copy for slices and vectors:** `&[T]` parameters are pinned .NET memory that Rust reads in place
+  (`ZeroCopyMemoryTests.Input_IsPassedWithoutCopy`), and `Vec<T>` returns are Rust's buffer wrapped in a
+  `MemoryManager<T>` and freed on `Dispose` (`ZeroCopyMemoryTests.Output_IsTheRustBuffer_AndDisposeFreesIt`).
+  `String` and `Vec<T>` *parameters* and `String` *returns* are copied.
+- **Pinned input survives compacting GCs:** 10,000 calls are held pending in Rust while at least 25 compacting
+  gen-2 collections run; every checksum is verified afterwards
+  (`ConcurrencyAndGcTests.GcCompactionTorture_10kCallsPendingAtOnce`).
+- **No use-after-free on early dispose:** every async call holds its own `Arc` of the Rust object
+  (`ConcurrencyAndGcTests.MidFlightDispose_500PendingCalls_KeepRustStateAlive`).
+- **Exactly one completion callback**, even if the Rust task is dropped or cancellation races completion
+  (`task_bridge::tests::dropped_guard_fires_cancelled_once`, `HotPathTests.CancellationRacingCompletion_10k_NoCrashNoLeak`).
+- **Panics never cross the boundary:** they become `RustFfiException`
+  (`PanicSafetyTests.AsyncPanic_BecomesRustFfiException_AndRuntimeSurvives`, `SyncPanic_BecomesRustFfiException`).
+- **Cancellation aborts the Rust future** rather than just abandoning the `Task`
+  (`StreamingAndCancelTests.TaskCancellation_AbortsRustFutureImmediately`).
+- **Backpressure:** streams are pulled by `MoveNextAsync`, and leaving `await foreach` drops the Rust stream
+  (`StreamingAndCancelTests.EarlyBreak_DropsRustStreamWithin50ms`, measured about 0.1 ms). Streams of primitives
+  and records read ahead only items that are already ready, up to 64 per native call
+  ([BUGS.md](docs/BUGS.md), B10).
+
+Where the code runs: an async body is polled once on the calling thread before anything is spawned, so a future
+that is already complete returns a completed `ValueTask` without touching Tokio. Everything before the first
+pending `.await` therefore runs on the caller's thread, like a C# `async` method before its first `await`. Mark
+CPU-heavy methods `#[taskferry(blocking)]` to run them on Tokio's blocking pool ([BUGS.md](docs/BUGS.md), B8, B9).
+Returned `ValueTask`s are backed by pooled contexts and must be awaited once.
 
 ## How it compares
 
@@ -139,14 +170,24 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `bool` | `bool` | same |
 | `&[T]` | `ReadOnlySpan<T>` | `ReadOnlyMemory<T>` (pinned until completion; not allowed on streams) |
 | `&str` | `string` | `string` (not allowed on streams) |
-| `String`, `Vec<T>` parameters | `string`, `ReadOnlySpan<T>` | `string`, `ReadOnlyMemory<T>` |
-| `Vec<T>` return | `IMemoryOwner<T>` | `Task<IMemoryOwner<T>>` |
-| `String` return | `string` | `Task<string>` |
-| `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `Task` |
+| `String`, `Vec<T>` parameters (copied into Rust) | `string`, `ReadOnlySpan<T>` | `string`, `ReadOnlyMemory<T>` |
+| `Vec<T>` return (not copied) | `IMemoryOwner<T>` | `ValueTask<IMemoryOwner<T>>` |
+| `String` return (copied into a .NET string) | `string` | `ValueTask<string>` |
+| `Vec<String>` return (copied) | `string[]` | `ValueTask<string[]>` |
+| `Option<T>` (`T`: primitive, `bool`, `String`, `Vec<T>`, record, enum) | `T?` (`int?`, `string?`, `ReadOnlyMemory<T>?` / `IMemoryOwner<T>?`, …) | same |
+| `#[repr(C)] #[derive(Clone, Copy)]` record | `struct` with the same layout (by value; in `&[T]` / `Vec<T>`) | same |
+| fieldless enum with `#[repr(u8 / i32 / …)]` | `enum` with the same underlying type and values (out-of-range values are an error) | same |
+| `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `ValueTask` |
 | `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | — |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
 
-Methods take `&self` or no receiver. `T` in slices and vectors is a numeric primitive.
+Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
+receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
+`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive or a record.
+`#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
+Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
+methods cannot take borrowed parameters. Not supported yet: `Option` of borrowed types, `Vec<String>`
+parameters, enums inside records or slices, `bool` record fields, `&mut self`, overloads (TFY002).
 
 ## Building and verifying
 
@@ -157,43 +198,80 @@ Methods take `&self` or no receiver. `T` in slices and vectors is a numeric prim
 
 ```mermaid
 flowchart LR
-    A["cargo build --release<br/>(emits bindings manifest)"] --> B["cargo test"]
+    A["cargo build --release<br/>(emits bindings manifest)"] --> B["cargo test<br/>(unit + trybuild)"]
     B --> C["dotnet build<br/>(runs the generator)"]
     C --> D["copy cdylib<br/>next to tests"]
-    D --> E["dotnet test<br/>22 xUnit tests"]
-    E --> F["dotnet publish<br/>PublishAot=true"]
+    D --> E["dotnet test<br/>runtime net8.0 + net9.0,<br/>generator tests"]
+    E --> F["dotnet publish<br/>PublishAot=true<br/>net8.0 + net9.0"]
     F --> G["run AOT smoke binary"]
 ```
 
 ## Test results
 
-Last full run: 2026-11-26, macOS arm64. Details for every test are in
-[docs/TESTING.md](docs/TESTING.md).
+Last full run: 2026-11-29, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
+every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (`taskferry-core`) | 3 | 3 | 0 |
-| .NET `ZeroCopyMemoryTests` | 5 | 5 | 0 |
-| .NET `ConcurrencyAndGcTests` | 4 | 4 | 0 |
-| .NET `StreamingAndCancelTests` | 8 | 8 | 0 |
-| .NET `PanicSafetyTests` | 5 | 5 | 0 |
-| NativeAOT smoke test (publish + run) | 1 | 1 | 0 |
-| **Total** | **26** | **26** | **0** |
+| Rust unit tests (core, macros, example) | 28 | 28 | 0 |
+| Macro `trybuild` harness (22 compile-fail + 2 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 53 | 53 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 53 | 53 | 0 |
+| .NET `Taskferry.Generator.Tests` | 41 | 41 | 0 |
+| NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
-Benchmark, 1 MB buffer round trip (BenchmarkDotNet short run, in-process):
+### Benchmarks
 
-| Method | Mean | Ratio | Allocated |
+Run on 2026-11-29 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process), Apple M1 Pro
+(8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `audit-fixes`.
+"Native Allocated" is what the Rust library allocated per operation (its counting allocator).
+Full tables, including `HotPathBenchmarks`, are in [docs/TESTING.md](docs/TESTING.md#benchmarks).
+
+Baselines are hand-written `[LibraryImport]` calls to plain `extern "C"` functions in the same library:
+`RawLibraryImport_Sync` (a no-op), `TaskRun_RawLibraryImport` (the same no-op inside `Task.Run`, the usual way to make
+a blocking native call awaitable), `PinnedSpanIn_CallerSpanOut` (input pinned, output written into a caller-provided
+span: no copies, no allocation; the fastest shape a hand-written binding can have) and
+`MarshalledByteArray_Copying` (a real marshalled `byte[]` parameter; the native result is copied into a new
+`byte[]`).
+
+| Method | Mean | Managed allocated | Native allocated |
 |---|---:|---:|---:|
-| Copy-in / copy-out baseline | 165.0 µs | 1.00 | 1,049,740 B |
-| Zero-copy, sync | 28.8 µs | 0.17 | 56 B |
-| Zero-copy, async (Tokio hop) | 46.4 µs | 0.28 | 460 B |
+| `RawLibraryImport_Sync` (baseline) | 3.08 ns | 0 B | 0 B |
+| `Taskferry_Sync` (no-op) | 22.07 ns | 0 B | 0 B |
+| `TaskRun_RawLibraryImport` | 1,120 ns | 64 B | 0 B |
+| `Taskferry_Async` (no-op, completes inline) | 104.4 ns | 0 B | 200 B |
+| `Taskferry_Async_WithToken` (cancellable token) | 170.9 ns | 0 B | 248 B |
 
-The baseline simulates classic `byte[]` marshalling (copy to native, call, copy back).
+| Size | `PinnedSpanIn_CallerSpanOut` (baseline) | `MarshalledByteArray_Copying` | `Taskferry_Sync` | `Taskferry_Async` (pending, Tokio hop) |
+|---:|---:|---:|---:|---:|
+| 64 B | 5.50 ns | 37.5 ns (88 B) | 54.0 ns (56 B) | 12,485 ns (177 B) |
+| 4 KB | 82.7 ns | 334 ns (4,120 B) | 151 ns (56 B) | 12,409 ns (177 B) |
+| 64 KB | 967 ns | 4,287 ns (65,560 B) | 1,067 ns (56 B) | 13,909 ns (178 B) |
+| 1 MB | 19.1 µs | 114.6 µs (1,049,084 B) | 22.8 µs (56 B) | 48.5 µs (227 B) |
+
+Values in parentheses are managed bytes allocated per call. Every taskferry row also allocates the output buffer
+in Rust (`Size` bytes, plus about 540 B of task state for the async rows); the copying baseline's output buffer is
+managed. The output is XOR of the input. `transform_async` does `tokio::task::yield_now().await` before the work, so
+it is always genuinely pending: these rows include the Tokio wake-up and the .NET thread-pool hop (about 12 µs here),
+which an async call whose future is already ready avoids (see the no-op row above).
+
+Streams: `Taskferry_StreamU32` yields 10,000 ready `u32` items at 30.6 ns per item with no managed allocation
+(batched pulls).
+
+How to read this: the synchronous bridge costs about 19 ns over a raw P/Invoke for a no-op. An async call whose
+Rust future is already complete costs about 100 ns and no managed allocation, because it is polled inline and
+never reaches Tokio. An async call that is genuinely pending costs about 12–18 µs, almost all of it the Tokio
+wake-up and the .NET thread-pool hop; that is the case to plan for with real async work. For large buffers the
+synchronous zero-copy path is close to the hand-written pinned-span baseline (22.8 vs 19.1 µs at 1 MB), and both
+are well ahead of a marshalled `byte[]` that copies its result (114.6 µs and a 1 MB managed allocation).
+
+Run it yourself with `./scripts/bench.sh`.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
+| `crates/taskferry` | Facade re-exporting `taskferry-core` and `#[dotnet_export]` |
 | `crates/taskferry-core` | C-ABI types, global Tokio runtime, task and stream bridges, panic containment |
 | `crates/taskferry-macros` | `#[dotnet_export]`: shim generation and the bindings manifest |
 | `crates/taskferry-example` | Reference cdylib: stress operations and a Hugging Face `tokenizers` wrapper |
@@ -202,25 +280,34 @@ The baseline simulates classic `byte[]` marshalling (copy to native, call, copy 
 | `dotnet/Taskferry.Tests` | xUnit tests and BenchmarkDotNet benchmarks |
 | `dotnet/Taskferry.AotSmoke` | Console app published with NativeAOT by `verify.sh` |
 | `samples/QuickStart` | Minimal console app calling the Rust tokenizer |
-| `docs/` | Test report, open work items, known bugs |
+| `docs/` | Getting started, packaging, troubleshooting, test report, open work items, known bugs |
 
 ## Using it in your own project
 
-Packages are not published yet (see [docs/PROMOTION.md](docs/PROMOTION.md)). Until then, depend
-on the two crates by path or git, build your crate as a `cdylib`, and in your `.csproj`:
+- [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md): a new crate and a new .NET app, from `cargo new` to
+  `dotnet run`. In short: depend on `taskferry` (or `taskferry-core` and `taskferry-macros`), build the crate as a `cdylib`,
+  add a `PackageReference` to `Taskferry.Runtime` (it brings `Taskferry.Generator`), and set
+  `<TaskferryCargoTargetDir>` to the cargo target directory. That one property adds the bindings manifest
+  to the build and copies the native library next to your output, including for
+  `dotnet publish -p:PublishAot=true`. The generated namespace is the cdylib name in PascalCase.
+- [docs/PACKAGING.md](docs/PACKAGING.md): ship your library as a NuGet package with the native library for
+  each platform, so its users need no Rust toolchain.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): build warnings (TASKFERRY001/002/003, TFY001–TFY007),
+  `DllNotFoundException`, `EntryPointNotFoundException`, ABI mismatches, stale bindings.
 
-```xml
-<PropertyGroup>
-  <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-  <TaskferryCargoTargetDir>path/to/your/cargo/target</TaskferryCargoTargetDir>
-</PropertyGroup>
-```
+Versions: the crates and the NuGet packages share one version number; use the same version of each.
+Changes are listed in [CHANGELOG.md](CHANGELOG.md). [`samples/QuickStart`](samples/QuickStart) is a working
+template (it uses project references inside this repository; `-p:TaskferryUsePackages=true` switches it to
+the packages).
 
-plus references to `Taskferry.Runtime` and `Taskferry.Generator` (as an analyzer) and an
-import of `dotnet/Taskferry.Generator/build/Taskferry.Generator.targets`. That one property
-adds the bindings manifest to the build and copies the native library next to your output,
-including for `dotnet publish -p:PublishAot=true`. [`samples/QuickStart`](samples/QuickStart) is a
-working template. The generated namespace is the cdylib name in PascalCase.
+The generated namespace is the cdylib name in PascalCase; set `<TaskferryNamespace>` (or
+`#[dotnet_export(namespace = "..")]` per item) to change it, e.g. when a type is named like its crate
+(`tokenizer::Tokenizer`, reported as warning TFY005).
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) (building, tests, benchmarks, releasing) and
+[SECURITY.md](SECURITY.md) (report vulnerabilities privately).
 
 ## License
 

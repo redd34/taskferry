@@ -5,26 +5,130 @@ on:
     branches: [main]
   pull_request:
 
+# Every action is pinned to a full commit SHA (the comment names the release it was taken from).
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
 jobs:
+  lint:
+    name: rustfmt + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  msrv:
+    name: MSRV (rust-version in Cargo.toml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.85"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The published crates only; the example crate's tokenizers dependency has its own MSRV.
+      # Libraries only: dev-dependencies (e.g. trybuild) are not part of the MSRV promise.
+      - run: cargo check --locked -p taskferry-core -p taskferry-macros -p taskferry
+      - run: cargo test --locked -p taskferry-core
+
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # linux-x64, linux-arm64, osx-arm64, osx-x64, win-x64
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             8.0.x
             9.0.x
-      # Rust build + tests, .NET build + tests, NativeAOT publish + run.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
+      # Rust build + tests, .NET build + tests (net8.0 and net9.0), sample, NativeAOT publish + run (net8.0 and net9.0).
       - run: ./scripts/verify.sh
         shell: bash
+
+  packages:
+    # Consumes the packed NuGet packages the way an outside project would: PackageReference only, no
+    # ProjectReference or Import into this repository's MSBuild files.
+    name: package consumer (${{ matrix.rid }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: macos-latest, rid: osx-arm64 }
+          - { os: windows-latest, rid: win-x64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      FEED: ${{ github.workspace }}/artifacts/nuget
+      # A private package folder, so a cached or earlier Taskferry.* package of the same version is never used.
+      PKGS: ${{ github.workspace }}/artifacts/packages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - name: cargo build (bindings manifest + native library)
+        run: cargo build --release --locked -p taskferry-example
+      - name: Pack Taskferry.Generator and Taskferry.Runtime
+        run: |
+          dotnet pack dotnet/Taskferry.Generator -c Release -o "$FEED"
+          dotnet pack dotnet/Taskferry.Runtime -c Release -o "$FEED"
+          ls -l "$FEED"
+      - name: Check Taskferry.Runtime depends on Taskferry.Generator
+        if: runner.os == 'Linux'
+        run: unzip -p "$FEED"/Taskferry.Runtime.*.nupkg Taskferry.Runtime.nuspec | grep -q 'dependency id="Taskferry.Generator"'
+      - name: Build and run samples/QuickStart from the packages
+        run: |
+          props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")
+          dotnet build samples/QuickStart -c Release "${props[@]}"
+          dotnet run --project samples/QuickStart -c Release --no-build
+      - name: NativeAOT publish and run samples/QuickStart from the packages
+        run: |
+          props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")
+          dotnet publish samples/QuickStart -c Release -r ${{ matrix.rid }} -p:PublishAot=true -o artifacts/quickstart-aot "${props[@]}"
+          ./artifacts/quickstart-aot/QuickStart

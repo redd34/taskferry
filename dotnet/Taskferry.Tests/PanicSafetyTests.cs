@@ -10,7 +10,7 @@ public class PanicSafetyTests
     public async Task AsyncPanic_BecomesRustFfiException_AndRuntimeSurvives()
     {
         using var ops = StressOps.Create();
-        var error = await Assert.ThrowsAsync<RustFfiException>(() => ops.PanicAsync());
+        var error = await Assert.ThrowsAsync<RustFfiException>(() => ops.PanicAsync().AsTask());
         Assert.True(error.IsPanic);
         Assert.Contains("boom", error.Message);
 
@@ -35,7 +35,7 @@ public class PanicSafetyTests
     {
         using var ops = StressOps.Create();
         long buffersBefore = NativeMethods.Library.LiveBuffers;
-        var error = await Assert.ThrowsAsync<RustFfiException>(() => ops.FailAsync("nope ✗"));
+        var error = await Assert.ThrowsAsync<RustFfiException>(() => ops.FailAsync("nope ✗").AsTask());
         Assert.Equal(RustErrorCode.Error, error.Code);
         Assert.Equal("nope ✗", error.Message);
         Assert.Equal(buffersBefore, NativeMethods.Library.LiveBuffers); // message buffer was freed
@@ -55,7 +55,7 @@ public class PanicSafetyTests
         ops.Dispose();
         using var cts = new CancellationTokenSource();
         Assert.Throws<ObjectDisposedException>(() => ops.Add(1, 2));
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => ops.TransformAsync(new byte[8], cts.Token));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => ops.TransformAsync(new byte[8], cts.Token).AsTask());
         await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
         {
             await foreach (uint _ in ops.CountStream(1)) { }

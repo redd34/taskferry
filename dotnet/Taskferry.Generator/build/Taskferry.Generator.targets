@@ -4,22 +4,32 @@
 
     Set in the consuming project:
       TaskferryCargoTargetDir  cargo target directory (absolute or relative to the project). Required.
-      TaskferryCargoProfile    target subdirectory holding the cdylib (release, debug, ...). Default: release.
-      TaskferryLibrary         cdylib name(s), semicolon-separated. Default: first "library" in the manifest.
+      TaskferryCargoProfile    target subdirectory holding the cdylib: release, debug, <triple>/release, ...
+                               Default: release.
+      TaskferryLibrary         cdylib name(s), semicolon-separated. Only exports of these libraries get
+                               bindings; exports of an rlib-only crate bind to it when it names exactly one.
+                               Default: the manifest's "default_library" (first cdylib with exports).
+      TaskferryNamespace       default C# namespace of the generated bindings (#[dotnet_export(namespace = ..)]
+                               overrides it per item). Default: the PascalCase library name.
+      TaskferryManifest        bindings manifest path. Default: <target>/<profile>/taskferry-bindings.json
+                               (written by `cargo build`, never by check / clippy / test / rust-analyzer).
+                               Set it only when cargo's build-dir is configured apart from the target dir.
 
     Then (AllowUnsafeBlocks is set to true, as the generated code needs it):
-      - <target>/taskferry-bindings.json is added to AdditionalFiles for Taskferry.Generator.
+      - the manifest is added to AdditionalFiles for Taskferry.Generator,
       - <target>/<profile>/lib{name}.dylib | lib{name}.so | {name}.dll is copied to the output and publish
         directories (including NativeAOT publish).
+    Both are resolved when the build runs, not at evaluation, so a cargo build Exec'd from an earlier
+    target of the same build (e.g. BeforeTargets="BeforeBuild") is picked up on the first clean build.
   -->
   <PropertyGroup Condition="'$(TaskferryCargoTargetDir)' != ''">
     <!-- The generated bindings use pointers (the SDK defaults this to false, so it is forced on). -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TaskferryCargoProfile Condition="'$(TaskferryCargoProfile)' == ''">release</TaskferryCargoProfile>
     <_TaskferryTargetDir>$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory), $(TaskferryCargoTargetDir)))</_TaskferryTargetDir>
-    <_TaskferryManifest>$(_TaskferryTargetDir)taskferry-bindings.json</_TaskferryManifest>
     <_TaskferryNativeDir>$([MSBuild]::NormalizeDirectory($(_TaskferryTargetDir), $(TaskferryCargoProfile)))</_TaskferryNativeDir>
-    <TaskferryLibrary Condition="'$(TaskferryLibrary)' == '' And Exists('$(_TaskferryManifest)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_TaskferryManifest)')), '"library"\s*:\s*"([^"]+)"').Groups[1].Value)</TaskferryLibrary>
+    <TaskferryManifest Condition="'$(TaskferryManifest)' == ''">$(_TaskferryNativeDir)taskferry-bindings.json</TaskferryManifest>
+    <_TaskferryManifest>$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(TaskferryManifest)))</_TaskferryManifest>
 
     <!-- Native file naming follows the target RID when set, else the build host. -->
     <_TaskferryOs Condition="'$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">win</_TaskferryOs>
@@ -34,26 +44,46 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(TaskferryCargoTargetDir)' != ''">
-    <AdditionalFiles Include="$(_TaskferryManifest)" Condition="Exists('$(_TaskferryManifest)')" />
-    <_TaskferryNativeLib Include="$(TaskferryLibrary)" />
-    <_TaskferryNativeFile Include="@(_TaskferryNativeLib->'$(_TaskferryNativeDir)$(_TaskferryPrefix)%(Identity)$(_TaskferrySuffix)')" />
+    <!-- The generator filters the manifest to these libraries (build_property.TaskferryLibrary). -->
+    <CompilerVisibleProperty Include="TaskferryLibrary" />
+    <CompilerVisibleProperty Include="TaskferryNamespace" />
   </ItemGroup>
 
+  <!--
+    Runs before the analyzer config is generated (it carries TaskferryLibrary to the generator),
+    before AssignTargetPaths (native library copy) and before CoreCompile (AdditionalFiles).
+  -->
+  <Target Name="_TaskferryResolve" Condition="'$(TaskferryCargoTargetDir)' != ''"
+          BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;AssignTargetPaths;CoreCompile">
+    <PropertyGroup>
+      <_TaskferryManifestExists>false</_TaskferryManifestExists>
+      <_TaskferryManifestExists Condition="Exists('$(_TaskferryManifest)')">true</_TaskferryManifestExists>
+      <TaskferryLibrary Condition="'$(TaskferryLibrary)' == '' And $(_TaskferryManifestExists)">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_TaskferryManifest)')), '"default_library"\s*:\s*"([^"]*)"').Groups[1].Value)</TaskferryLibrary>
+    </PropertyGroup>
+    <ItemGroup>
+      <AdditionalFiles Include="$(_TaskferryManifest)" Condition="$(_TaskferryManifestExists)" />
+      <_TaskferryNativeLib Include="$(TaskferryLibrary)" />
+      <_TaskferryNativeFile Include="@(_TaskferryNativeLib->'$(_TaskferryNativeDir)$(_TaskferryPrefix)%(Identity)$(_TaskferrySuffix)')" />
+    </ItemGroup>
+  </Target>
+
   <!-- Before AssignTargetPaths so the copy feeds both the build output and publish (incl. NativeAOT). -->
-  <Target Name="TaskferryNativeLibrary" BeforeTargets="AssignTargetPaths" Condition="'$(TaskferryCargoTargetDir)' != ''">
+  <Target Name="TaskferryNativeLibrary" BeforeTargets="AssignTargetPaths" DependsOnTargets="_TaskferryResolve"
+          Condition="'$(TaskferryCargoTargetDir)' != ''">
     <ItemGroup>
       <None Include="@(_TaskferryNativeFile)" Condition="Exists('%(_TaskferryNativeFile.Identity)')"
             Link="%(_TaskferryNativeFile.Filename)%(_TaskferryNativeFile.Extension)" Visible="false"
             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
-    <Warning Condition="!Exists('$(_TaskferryManifest)')"
+    <Warning Condition="!$(_TaskferryManifestExists)"
              Code="TASKFERRY001"
-             Text="taskferry: bindings manifest '$(_TaskferryManifest)' not found, so no bindings will be generated. Run `cargo build --release` (or the cargo profile matching TaskferryCargoProfile) on the #[dotnet_export] crate first, or fix TaskferryCargoTargetDir." />
-    <Warning Condition="Exists('$(_TaskferryManifest)') And '@(_TaskferryNativeFile)' == ''"
+             Text="taskferry: bindings manifest '$(_TaskferryManifest)' not found, so no bindings will be generated. Run `cargo build --release` (or the cargo build matching TaskferryCargoProfile '$(TaskferryCargoProfile)', with --target for a &lt;triple&gt;/ profile) on the #[dotnet_export] crate first - cargo check, clippy and cargo test do not write it - or fix TaskferryCargoTargetDir / TaskferryCargoProfile." />
+    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == ''"
              Code="TASKFERRY002"
-             Text="taskferry: no native library name found. Set TaskferryLibrary to the cdylib name." />
+             Text="taskferry: no native library name found in '$(_TaskferryManifest)'. Set TaskferryLibrary to the cdylib name." />
     <Warning Condition="'@(_TaskferryNativeFile)' != '' And !Exists('%(_TaskferryNativeFile.Identity)')"
              Code="TASKFERRY002"
              Text="taskferry: native library '%(_TaskferryNativeFile.Identity)' not found, so it will not be copied to the output. Run `cargo build --release` (or the cargo profile matching TaskferryCargoProfile) first, or fix TaskferryCargoTargetDir / TaskferryCargoProfile / TaskferryLibrary." />
   </Target>
+  <Import Project="$(MSBuildThisFileDirectory)Taskferry.Pack.targets" />
 </Project>

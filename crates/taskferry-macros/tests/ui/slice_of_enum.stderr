@@ -1,0 +1,53 @@
+error[E0599]: the method `borrow` exists for struct `FfiReadOnlySlice<Color>`, but its trait bounds were not satisfied
+  --> tests/ui/slice_of_enum.rs:13:1
+   |
+ 6 | pub enum Color {
+   | -------------- doesn't satisfy `Color: FfiPrimitive`
+...
+13 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: the following trait bounds were not satisfied:
+           `Color: FfiPrimitive`
+note: the trait `FfiPrimitive` must be implemented
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe trait FfiPrimitive: Copy + Send + Sync + 'static {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: items from traits can only be used if the trait is in scope
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: trait `Borrow` which provides `borrow` is implemented but not in scope; perhaps you want to import it
+   |
+ 1 + use std::borrow::Borrow;
+   |
+
+error[E0277]: `Color` is not a plain-data FFI type
+  --> tests/ui/slice_of_enum.rs:15:35
+   |
+15 |     pub fn count(&self, colors: &[Color]) -> usize {
+   |                                   ^^^^^ not a primitive or a #[dotnet_export] #[repr(C)] record
+   |
+help: the trait `FfiPrimitive` is not implemented for `Color`
+  --> tests/ui/slice_of_enum.rs:6:1
+   |
+ 6 | pub enum Color {
+   | ^^^^^^^^^^^^^^
+   = note: record fields and slice / Vec elements must be integer or float primitives or #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs (use `u8` instead of `bool`)
+   = help: the following other types implement trait `FfiPrimitive`:
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+             u16
+           and $N others
+note: required by a bound in `__plain_data`
+  --> tests/ui/slice_of_enum.rs:13:1
+   |
+13 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__plain_data`
+14 | impl Calc {
+15 |     pub fn count(&self, colors: &[Color]) -> usize {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

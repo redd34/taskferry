@@ -2,7 +2,7 @@
 
 *Draft - not yet published.*
 
-Suppose you have a Rust library built on Tokio and you want to call it from .NET. The synchronous part is easy: `extern "C"`, a blittable struct or two, done. The async part is where it gets hard. You want `await engine.EncodeAsync(bytes)` to give you a real `Task<T>`. You want the input buffer to go to Rust without being copied, and the `Vec<u32>` that comes back to reach C# without being copied either. And you don't want to hand-write a `GCHandle` + `TaskCompletionSource` state machine for every method.
+Suppose you have a Rust library built on Tokio and you want to call it from .NET. The synchronous part is easy: `extern "C"`, a blittable struct or two, done. The async part is where it gets hard. You want `await engine.EncodeAsync(bytes)` to give you a real awaitable (`ValueTask<T>`, as it turned out). You want the input buffer to go to Rust without being copied, and the `Vec<u32>` that comes back to reach C# without being copied either. And you don't want to hand-write a `GCHandle` + `TaskCompletionSource` state machine for every method.
 
 taskferry is an experimental attempt at that. You put a `#[dotnet_export]` attribute on a Rust struct and its impl block. The proc-macro generates `extern "C"` shims and writes a JSON manifest, and a Roslyn source generator reads the manifest and emits the C# classes. This post is mostly about the places where that bridge nearly went wrong, including one use-after-free that compiled without a warning.
 
@@ -22,6 +22,7 @@ impl TokenizerEngine {
         Ok(Self { tokenizer: Tokenizer::from_bytes(vocab_json)? })
     }
 
+    #[taskferry(blocking)] // CPU-bound: run on Tokio's blocking pool
     pub async fn encode_async(&self, text: &[u8]) -> RustResult<Vec<u32>> {
         self.ids(std::str::from_utf8(text)?)
     }
@@ -47,9 +48,11 @@ await foreach (uint token in engine.StreamTokens("Hello world", cancellationToke
     Console.WriteLine(token);                       // breaking out drops the Rust stream
 ```
 
-`new` becomes a static `Create`. The async method takes a `ReadOnlyMemory<byte>`, which stays pinned until the call finishes, and returns `Task<IMemoryOwner<uint>>`, which wraps the Rust `Vec` directly. The stream becomes an `IAsyncEnumerable<uint>`. A `RustResult::Err` or a panic becomes a `RustFfiException`, and cancelling the token drops the Rust future instead of just abandoning the `Task`.
+`new` becomes a static `Create`. The async method takes a `ReadOnlyMemory<byte>` and returns `ValueTask<IMemoryOwner<uint>>`, which wraps the Rust `Vec` directly. For an ordinary `async fn` the input stays pinned, not copied, until the call finishes; this one is marked `#[taskferry(blocking)]`, so its input is copied once (more on why below). The stream becomes an `IAsyncEnumerable<uint>`. A `RustResult::Err` or a panic becomes a `RustFfiException`, and cancelling the token drops the Rust future instead of just abandoning the task.
 
-Under the hood, the C# side calls one generated shim per method. That shim spawns onto a global multi-threaded Tokio runtime and returns right away. When the future finishes, Rust calls back into .NET exactly once with the outcome.
+Under the hood, the C# side calls one generated shim per method. The shim polls the future once, right there on the calling thread (inside the Tokio runtime context). If it is already finished, the outcome comes back before the shim returns and nothing is spawned. Otherwise the future is handed to a global multi-threaded Tokio runtime. Either way, Rust calls back into .NET exactly once with the outcome.
+
+That first inline poll has a consequence worth stating plainly: everything an async body does before its first pending `.await` runs on the caller's thread, exactly like a C# `async` method before its first `await`. Tokenizing is CPU-bound and never awaits, so `encode_async` would run entirely on the caller's thread. `#[taskferry(blocking)]` moves the body to Tokio's blocking pool instead. Because a blocking thread cannot be interrupted, cancellation resolves the .NET side at once and lets the body finish in the background, which is why its borrowed inputs are copied rather than pinned.
 
 ## Lifetime trap one: Dispose right after the call
 
@@ -76,7 +79,7 @@ let __this = unsafe {
 };
 ```
 
-On the C# side, the generated method wraps the native call in `DangerousAddRef` / `DangerousRelease`, so the handle can't be released while the shim is running. When the shim returns, the spawned task owns a clone. `MidFlightDispose_500TasksStillComplete` starts 500 `EncodeAsync` calls, disposes the engine, and checks that all 500 results are correct.
+On the C# side, the generated method wraps the native call in `DangerousAddRef` / `DangerousRelease`, so the handle can't be released while the shim is running. When the shim returns, the spawned task owns a clone. `MidFlightDispose_500PendingCalls_KeepRustStateAlive` holds 500 calls pending on a Rust-side gate, disposes the object, checks that the Rust struct is still alive, then opens the gate and checks that all 500 complete and the struct is dropped exactly once. (Removing the `Arc` clone makes that test fail, which is the point of holding the calls pending.)
 
 ## Lifetime trap two: pinned .NET memory inside a Rust future
 
@@ -90,36 +93,39 @@ The hand-wired Phase 1 export in `lib.rs` spells out the lie the shim has to tel
 let data: &'static [u8] = unsafe { data.as_slice() };
 ```
 
-The slice isn't `'static`. It's valid until the callback. Two pieces in `task_bridge.rs` make that difference safe. The first is `CompletionGuard`, which fires exactly once:
+The slice isn't `'static`. It's valid until the callback. (Generated shims no longer tell that lie; see the last section.) Two pieces in `task_bridge.rs` make the difference safe. The first is `CompletionGuard`, which fires exactly once. `complete` consumes the guard, and `Drop` covers every other path:
 
 ```rust
-fn fire(&self, outcome: FfiOutcome<T>) {
-    if !self.completed.swap(true, Ordering::SeqCst) {
-        unsafe { (self.callback)(self.state, &outcome as *const FfiOutcome<T> as *const c_void) }
-    }
+pub fn complete(self, outcome: FfiOutcome<T>) {
+    // `Drop` must not fire a second time.
+    let this = ManuallyDrop::new(self);
+    this.fire(outcome);
 }
 
 impl<T> Drop for CompletionGuard<T> {
     fn drop(&mut self) {
-        if !self.completed.load(Ordering::SeqCst) {
-            self.fire(FfiOutcome::cancelled());
-        }
+        self.fire(FfiOutcome::cancelled());
     }
 }
 ```
 
-If the guard is dropped without completing, .NET still gets a cancelled outcome, so it never leaks the `GCHandle` or leaves a `Task` hanging forever. The second piece is the wrapper that actually gets spawned:
+If the guard is dropped without completing, .NET still gets a cancelled outcome, so it never leaks the `GCHandle` or leaves a task hanging forever. (An earlier version guarded this with an `AtomicBool`; ownership does the same job for free.) The second piece is the wrapper that actually runs:
 
 ```rust
-/// Future + guard with a fixed drop order: the future (which may borrow
-/// .NET-pinned memory) is always dropped *before* the callback unpins it.
-struct Bridged<R: IntoFfi, F> {
-    fut: Option<Pin<Box<F>>>,
-    guard: Option<CompletionGuard<R::Ffi>>,
+pin_project! {
+    /// Future + guard with a fixed drop order: the future (which may borrow
+    /// .NET-pinned memory) is always dropped *before* the callback unpins it.
+    struct Bridged<T, F> {
+        #[pin]
+        fut: Option<F>,
+        guard: Option<CompletionGuard<T>>,
+    }
 }
 ```
 
-On the normal path, `poll` sets `this.fut = None` before it calls `guard.complete(...)`. If Tokio drops the task without finishing it, Rust drops struct fields in declaration order: `fut` goes first, then `guard`, and the guard's `Drop` fires the cancelled callback. Either way, the borrow is gone before anyone unpins. Cancellation uses the same path. `spawn_task` races the work against a `tokio_util` `CancellationToken` in a `biased` `tokio::select!`, and the losing branch is dropped when the select resolves, before the outer future returns. Panics are caught with `FutureExt::catch_unwind` inside the future, so they become an error outcome and never unwind across `extern "C"`.
+On the normal path, `poll` sets `fut` to `None` in place before it calls `guard.complete(...)`. If Tokio drops the task without finishing it, Rust drops struct fields in declaration order: `fut` goes first, then `guard`, and the guard's `Drop` fires the cancelled callback. Either way, the borrow is gone before anyone unpins. Cancellation uses the same path. `spawn_task` races the work against a one-shot `CancelCell` in a `biased` `tokio::select!`, and the losing branch is dropped when the select resolves, before the outer future returns. Panics are caught with `FutureExt::catch_unwind` inside the future, so they become an error outcome and never unwind across `extern "C"`.
+
+The test for this is `GcCompactionTorture_10kCallsPendingAtOnce`: 10,000 calls with payloads up to 1 MB (about 175 MB pinned) are held pending on a Rust gate while at least 25 compacting gen-2 collections run, then released, with every result checksummed and the `GCHandle` and Rust in-flight counts back at zero. Unpinning early makes it fail or crash.
 
 ## One callback for every `T`
 
@@ -137,36 +143,36 @@ That lets a single static C# method serve every task and every stream pull:
 [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
 private static void OnComplete(nint state, void* outcome)
 {
-    GCHandle handle = GCHandle.FromIntPtr(state);
-    var context = (RustCallContext)handle.Target!;
-    handle.Free();
-    Interlocked.Decrement(ref RustCallContext.s_liveHandles);
-    context.Complete(outcome);
+    try
+    {
+        GCHandle handle = GCHandle.FromIntPtr(state);
+        var context = (RustCallContext)handle.Target!;
+        handle.Target = null; // unroot; the handle is reused by the context's next call
+        Interlocked.Decrement(ref RustCallContext.s_liveHandles);
+        context.InvokeComplete(outcome);
+    }
+    catch (Exception e)
+    {
+        Environment.FailFast($"Taskferry: unhandled exception in the Rust completion callback: {e}", e);
+    }
 }
 ```
 
-The type comes back through the `GCHandle` target. `RustTaskContext<TNative, T, TConv>` knows its own `TNative`, so its `Complete` override casts `void*` to `FfiOutcome<TNative>*` and copies the value out while the pointer is still valid. Rust's outcome lives on the stack of `fire`, so it's only valid for the duration of the call. `Complete` also catches everything, because a managed exception must never escape into Rust.
+The type comes back through the `GCHandle` target. `RustTaskContext<TNative, T, TConv>` knows its own `TNative`, so its `Complete` override casts `void*` to `FfiOutcome<TNative>*` and copies the value out while the pointer is still valid. Rust's outcome lives on the stack of `fire`, so it's only valid for the duration of the call. `Complete` catches everything, because a managed exception must never escape into Rust; the `FailFast` is only for a bug in the runtime itself.
 
-`OnComplete` runs on a Tokio worker thread, which is why the `TaskCompletionSource` is created with `TaskCreationOptions.RunContinuationsAsynchronously`. Without it, `TrySetResult` would run the caller's `await` continuation inline on that worker, and arbitrary .NET code would end up blocking the Tokio runtime. `Continuations_DoNotRunOnTokioWorkers` checks this.
+The contexts are pooled. Each one implements `IValueTaskSource<T>` over a `ManualResetValueTaskSourceCore<T>` and owns one long-lived `GCHandle`, so a call that completes inline allocates nothing on the managed heap. The price is the usual `ValueTask` rule: await it once (a second await throws rather than reading another call's result).
+
+`OnComplete` usually runs on a Tokio worker thread, which is why the source core has `RunContinuationsAsynchronously = true`. Without it, `SetResult` would run the caller's `await` continuation inline on that worker, and arbitrary .NET code would end up blocking the Tokio runtime. `Continuations_DoNotRunOnTokioWorkers` checks this; removing the flag makes it fail.
 
 ## Streams are pulled, not pushed
 
-A Rust stream could push every item into a .NET callback as soon as it's produced. Then a slow consumer means unbounded buffering on the .NET side. taskferry uses a pull cursor instead: each `MoveNextAsync` calls `taskferry_stream_next` once, Rust spawns one `stream.next()`, and the result comes back through the same `OnComplete` callback. The stream can't produce item N+1 until the consumer asks for it, so backpressure is built in.
+A Rust stream could push every item into a .NET callback as soon as it's produced. Then a slow consumer means unbounded buffering on the .NET side. taskferry uses a pull cursor instead: each `MoveNextAsync` calls `taskferry_stream_next` once, Rust polls `stream.next()` (inline if the item is ready, otherwise on Tokio), and the result comes back through the same `OnComplete` callback. The stream can't produce a pending item N+1 until the consumer asks for it, so backpressure is built in.
 
-On the C# side, `RustAsyncEnumerator` is itself the call context, and it implements `IValueTaskSource<bool>` over a reused `ManualResetValueTaskSourceCore<bool>`. That way a pull doesn't allocate a new `Task`:
+On the C# side, the enumerator is itself the call context, and it implements `IValueTaskSource<bool>` over a reused `ManualResetValueTaskSourceCore<bool>`, so a pull doesn't allocate a new `Task`. A second `MoveNextAsync` while one is in flight throws `InvalidOperationException` instead of corrupting that source.
 
-```csharp
-public ValueTask<bool> MoveNextAsync()
-{
-    _source.Reset();
-    _cursor.Next(this);
-    return new ValueTask<bool>(this, _source.Version);
-}
-```
+For streams of primitives and records, a pull is batched: `taskferry_stream_next_batch` waits for the first item as usual, then copies up to 63 more items that are *already ready* into a native buffer, and later `MoveNextAsync` calls are served from it. That turns one native round trip per item into one per batch for fast streams. It is bounded read-ahead, not unbounded buffering: the stream is never polled for more once an item would have to wait.
 
-When the consumer leaves `await foreach` early, `DisposeAsync` releases the cursor's `SafeHandle`, and `taskferry_stream_free` cancels and drops the stream right away. The exception is when a pull is still in flight: that pull holds the stream's lock, sees the cancelled token, and drops the stream itself. `EarlyBreak_DropsRustStreamWithin50ms` breaks at item 5 and requires a `Drop` counter inside the Rust stream to increment within 50 ms. In the last recorded run, the whole test took 4 ms.
-
-The cost is one native round trip and one task hop per item. For fast streams that adds up, and batched pulls are listed as open work (F5).
+When the consumer leaves `await foreach` early, `DisposeAsync` releases the cursor's `SafeHandle`, and `taskferry_stream_free` cancels and drops the stream right away. The exception is when a pull is still in flight: that pull holds the stream's lock, sees the cancelled token, and drops the stream itself. `EarlyBreak_DropsRustStreamWithin50ms` breaks at item 5 and requires a `Drop` counter inside the Rust stream to increment within 50 ms; it measured about 0.1 ms.
 
 ## The bug that compiled cleanly
 
@@ -208,49 +214,53 @@ let __this = unsafe { #core::memory::borrow_handle::<#ty>(&__scope, __this) };
 
 Now `'a` can't outlive `__scope`, which dies at the end of the shim's closure, so `'_: 'static` can't be satisfied and the self-borrowing stream fails to compile. Streams that don't borrow `self` are unaffected. `stream_tokens` above collects its ids eagerly, and on edition 2021 its plain `impl Stream` doesn't capture `&self`'s lifetime at all.
 
-The async shim has the same unbounded-lifetime pattern on purpose. Its `as_slice()` calls on pinned inputs also get inferred as `'static`, because `spawn_task` requires `F: 'static`. The difference is that `Bridged`'s drop order backs up that lifetime. Nothing backed it up in the sync shim. To be honest about coverage: the compile-fail check is a manual probe. There is no `trybuild` test for it yet (W3).
+The async shims used to have the same unbounded-lifetime pattern on purpose: their `as_slice()` calls on pinned inputs were inferred as `'static`, because `spawn_task` requires `F: 'static`, and `Bridged`'s drop order backed that up. A later audit found the hole in that reasoning. A user could write `text: &'static [u8]` as the parameter type, and the shim would happily hand them a `'static` borrow that safe code could stash anywhere. Now the macro rejects named lifetimes on borrowed parameters, and every shim, sync or async, borrows inputs through a local scope (`slice.borrow(&__scope)`, created inside the future), so `'static` can't be inferred even if that check were bypassed. Both rejections are `trybuild` compile-fail tests now (`self_borrowing_stream`, `static_slice_param`, `async_static_slice_param`, and 19 others).
 
 ## A Roslyn gotcha: generators don't feed generators
 
 The original plan was for the generator to emit `[LibraryImport]` partial methods, the NativeAOT-friendly replacement for `DllImport`. It doesn't work. `[LibraryImport]` is implemented by another source generator, and one source generator's output isn't visible to the others, so the emitted partials are never implemented and the build fails.
 
-The generator emits blittable unmanaged function pointers instead, resolved once per library through `NativeLibrary`:
+The generator emits blittable unmanaged function pointers instead, each resolved through `NativeLibrary` the first time it is used:
 
 ```csharp
-internal static readonly delegate* unmanaged[Cdecl]<nint, FfiReadOnlySlice, nint, nint,
-    delegate* unmanaged[Cdecl]<nint, void*, void>, void> TokenizerEngine_encode_async
-    = (...)Library.GetExport("TokenizerEngine_encode_async");
+private static nint __s_tfy_..._encode_async_1a2b3c4d;
+internal static delegate* unmanaged[Cdecl]<...> tfy_..._encode_async_1a2b3c4d
+    => (...)(__s_... != 0 ? __s_... : Resolve(ref __s_..., "tfy_..._encode_async_1a2b3c4d"));
 ```
 
-(That is the shape of the generated field; the generator builds it in `NativeField`.) Every type in these signatures is blittable, so no marshalling stubs are needed and there's no reflection. `verify.sh` publishes a smoke-test app with `PublishAot=true` and runs the resulting native binary.
+(Abbreviated; the generator builds it in `BindingGenerator.cs`.) Every type in these signatures is blittable, so no marshalling stubs are needed and there's no reflection. `verify.sh` publishes a smoke-test app with `PublishAot=true` on .NET 8 and .NET 9 and runs the resulting native binaries.
 
-One downside: binding by symbol name at type initialization is how open bug B1 shows up. A long-lived rust-analyzer process can write a stale manifest that still lists a deleted export, and then `NativeMethods` throws `TypeInitializationException` the first time it's used. The workaround is a fresh `cargo build`.
+Symbols are `tfy_<crate>__<Struct>__<fn>_<hash>`, where the hash covers the Rust signature. An earlier version resolved every symbol at type initialization, so one stale entry in the manifest (rust-analyzer used to write those) broke the whole class with a `TypeInitializationException`. Now a missing export fails only the call that needs it, with an `EntryPointNotFoundException` that names the symbol, and a changed signature can't be called through an old binding because its name changed too. The manifest itself is only written by real `cargo build`s, next to the library it describes.
 
 <!-- TODO: comparison section. Use the table in README.md ("How it compares"); do not claim to be first. -->
 
 ## Numbers and limits
 
-The last full run, on 2026-11-26, passed 26 of 26 checks: 3 Rust unit tests, 22 xUnit tests and the NativeAOT smoke test. That was on **macOS arm64 only**, with rustc 1.100.0 and .NET SDK 9.0.303, with tests on `net9.0`. Linux, Windows, .NET 8 and 32-bit targets haven't been run. `verify.sh` has Linux and Windows branches that have never executed, and the layout parity assertions only exist for 64-bit.
+The last full run, on 2026-11-29, passed everything `verify.sh` runs: 28 Rust unit tests, a `trybuild` harness with 22 compile-fail and 2 run-pass cases, 53 xUnit tests on .NET 8 and the same 53 on .NET 9, 41 generator tests, the quick-start sample, and the NativeAOT smoke test on both runtimes. That was on **macOS arm64 only**, with rustc 1.100.0 and .NET SDK 9.0.303. CI last ran green on Linux x64, macOS arm64 and Windows x64 before the audit fixes; the current workflow (which adds Linux arm64, macOS x64 and a package-consumer job) hasn't run on GitHub yet. 32-bit targets haven't been run at all, and the layout parity assertions only exist for 64-bit.
 
-This is the 1 MB buffer round trip benchmark:
+These are the benchmark numbers from the same day (BenchmarkDotNet default job, Apple M1 Pro, .NET 9.0.7). The baselines are hand-written `[LibraryImport]` calls into the same library.
 
-| Method | Mean | StdDev | Ratio | Allocated |
-|---|---:|---:|---:|---:|
-| `MarshalledByteArray` (baseline) | 165.00 µs | 1.34 µs | 1.00 | 1,049,740 B |
-| `ZeroCopySync` | 28.77 µs | 0.03 µs | 0.17 | 56 B |
-| `ZeroCopyAsync` | 46.43 µs | 0.17 µs | 0.28 | 460 B |
+| Case | taskferry | Hand-written baseline |
+|---|---:|---:|
+| Sync no-op call | 22.1 ns | 3.1 ns (raw `[LibraryImport]`) |
+| Async no-op, future already ready | 104 ns, 0 B managed | 1,120 ns, 64 B (`Task.Run` around the raw call) |
+| Async no-op with a cancellable token | 171 ns, 0 B managed | — |
+| Stream of `u32`, per item | 30.6 ns, 0 B managed | — |
+| 1 MB round trip, sync | 22.8 µs, 56 B managed | 19.1 µs pinned span in / caller span out; 114.6 µs and 1 MB managed for a marshalled `byte[]` that copies its result |
+| 1 MB round trip, async, genuinely pending | 48.5 µs, 227 B managed | — |
 
-Read it with three caveats. It's a BenchmarkDotNet short run (3 iterations), so treat it as indicative. The baseline *simulates* classic `byte[]` marshalling (copy to native, call, copy back) rather than going through a real marshalled P/Invoke. And it was run on 2026-11-25, before the last round of fixes, and hasn't been re-run since. What it does show is the expected shape: the copies dominate at 1 MB, and the Tokio hop costs about 18 µs on top of the sync path.
+Before the hot-path work, the same async no-op cost 6.44 µs and 168 B, and a stream item 9.63 µs, because every call and every item went through a Tokio task and a .NET thread-pool hop. That hop hasn't gone away: an async call whose future is genuinely pending still costs about 12–18 µs. What changed is that ready work no longer pays for it.
 
 Some limits matter for real use:
 
+- **The synchronous prefix of an async body runs on the caller's thread** (B8). It's the price of completing ready futures without a Tokio hop. CPU-heavy bodies should be `#[taskferry(blocking)]`, and those keep running after cancellation, with the result discarded (B9).
 - **`RustMemoryManager<T>` has no finalizer.** A `Span<T>` doesn't keep its `MemoryManager` alive, so a finalizer could free Rust memory while a span over it is still being read (CA2015). Forgetting to `Dispose` an `IMemoryOwner<T>` therefore leaks native memory instead of risking corruption (B2). `RustLibrary.LiveBuffers` reports the live count.
-- **Dropped tasks look cancelled (B3).** A `CompletionGuard` dropped without completing surfaces as `TaskCanceledException` with a default token. You can't tell it apart from real cancellation, although the docs note it isn't reachable today because the runtime never shuts down.
+- **Dropped tasks look cancelled (B3).** A `CompletionGuard` dropped without completing surfaces as a cancellation with a default token. You can't tell it apart from real cancellation, although task abort isn't reachable today because the runtime never shuts down.
 - **Panics print to stderr and carry no backtrace (B4).** `RustFfiException` contains only the panic message.
-- **Overloads are rejected (B7).** Two Rust methods that map to the same C# name fail the build with `TFY001`.
-- **The supported surface is narrow:** numeric primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` of primitives, `Self` constructors, `RustResult<_>`, and `impl Stream<Item = RustResult<T>>`. Methods take `&self` or no receiver. There's no `Option<T>`, no user structs, no `&mut self`, and no free functions yet.
-- The generator has no unit tests of its own, several fixed bugs have no regression test, and nothing has been run under Miri or ASan yet (W4-W6).
+- **Overloads are rejected (B7).** Two Rust methods that map to the same C# name fail the build with `TFY002`.
+- **The supported surface is still limited:** primitives, `bool`, slices, strings, `Vec<T>`, `Option<T>`, `#[repr(C)]` `Copy` records, fieldless enums, `Vec<String>` returns, free functions, and `&self` / `self: Arc<Self>` receivers. There's no `&mut self`, no exported objects as parameters, no async constructors, and no overloads.
+- Nothing has been run under Miri or ASan yet (W6).
 
 ## Try it
 
-The code is at https://github.com/redd34/taskferry. **No packages are published yet**, neither on crates.io nor on NuGet. To use it today, you depend on the two crates by path, build a `cdylib`, reference `Taskferry.Runtime` and add `Taskferry.Generator` as an analyzer, add `target/taskferry-bindings.json` as `AdditionalFiles`, and copy the native library next to your output. `Taskferry.Tests.csproj` is a working template. `./scripts/verify.sh` runs the whole pipeline, and `docs/BUGS.md` and `docs/OPEN_ITEMS.md` list what's known to be missing or broken. Bug reports from Linux and Windows would be especially useful, since nobody has run it there.
+The code is at https://github.com/redd34/taskferry. **No packages are published yet**, neither on crates.io nor on NuGet. To use it today, depend on the crates by git or path, build a `cdylib`, reference `Taskferry.Runtime` (it brings the generator with it), and set one MSBuild property, `TaskferryCargoTargetDir`, to the cargo target directory; that adds the manifest to the build and copies the native library to the output, NativeAOT publish included. `docs/GETTING_STARTED.md` walks through it, and `samples/QuickStart` is a working template. `./scripts/verify.sh` runs the whole pipeline, and `docs/BUGS.md` and `docs/OPEN_ITEMS.md` list what's known to be missing or broken. Bug reports from Linux and Windows would be especially useful.

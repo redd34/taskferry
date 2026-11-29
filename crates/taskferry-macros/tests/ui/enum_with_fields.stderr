@@ -1,0 +1,5 @@
+error: #[dotnet_export] enums must be fieldless (C-like)
+ --> tests/ui/enum_with_fields.rs:6:5
+  |
+6 |     Circle(f64),
+  |     ^^^^^^^^^^^

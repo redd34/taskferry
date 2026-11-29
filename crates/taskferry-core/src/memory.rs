@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicI64, Ordering};
 pub type DropCallback<T> = unsafe extern "C" fn(*mut T, usize, usize);
 
 /// Number of Rust-owned buffers currently held by .NET (leak diagnostics).
+/// `Relaxed`: a statistic, not a synchronization point.
 static LIVE_BUFFERS: AtomicI64 = AtomicI64::new(0);
 
 #[no_mangle]
 pub extern "C" fn taskferry_live_buffers() -> i64 {
-    LIVE_BUFFERS.load(Ordering::SeqCst)
+    LIVE_BUFFERS.load(Ordering::Relaxed)
 }
 
 /// Borrows the object behind an exported handle for no longer than `_scope`.
@@ -45,16 +46,28 @@ pub struct RustError {
 
 impl RustError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { code: CODE_ERROR, message: message.into() }
+        Self {
+            code: CODE_ERROR,
+            message: message.into(),
+        }
     }
     pub fn panic(message: impl Into<String>) -> Self {
-        Self { code: CODE_PANIC, message: message.into() }
+        Self {
+            code: CODE_PANIC,
+            message: message.into(),
+        }
     }
     pub fn cancelled() -> Self {
-        Self { code: CODE_CANCELLED, message: String::new() }
+        Self {
+            code: CODE_CANCELLED,
+            message: String::new(),
+        }
     }
     pub fn end_of_stream() -> Self {
-        Self { code: CODE_END_OF_STREAM, message: String::new() }
+        Self {
+            code: CODE_END_OF_STREAM,
+            message: String::new(),
+        }
     }
 }
 
@@ -82,28 +95,73 @@ impl<T> Clone for FfiReadOnlySlice<T> {
 }
 impl<T> Copy for FfiReadOnlySlice<T> {}
 
-impl<T> FfiReadOnlySlice<T> {
+// SAFETY: the slice is a read-only view (like `&[T]`), so sharing or sending it
+// is sound exactly when `&[T]` is, i.e. when `T: Sync`. Validity of the memory
+// itself is the contract of `borrow` / `as_slice`, not of these impls.
+unsafe impl<T: Sync> Send for FfiReadOnlySlice<T> {}
+// SAFETY: as above.
+unsafe impl<T: Sync> Sync for FfiReadOnlySlice<T> {}
+
+impl<T: FfiPrimitive> FfiReadOnlySlice<T> {
+    /// Borrows the memory for no longer than `_scope`, checking the pointer first.
+    /// `null` with `len == 0` is the empty slice (.NET's empty spans). A null or
+    /// misaligned pointer with `len > 0` (e.g. `MemoryMarshal.Cast<byte, uint>` of
+    /// an odd offset) is an error rather than UB. Like `borrow_handle`, the explicit
+    /// scope stops a generated shim from ever inferring `&'static [T]`.
+    ///
     /// # Safety
-    /// `ptr` must point to `len` initialized, aligned `T`s that stay valid and
-    /// unmodified for the caller-chosen lifetime `'a` (the .NET side keeps the
-    /// memory pinned until the call or its completion callback finishes).
-    pub unsafe fn as_slice<'a>(self) -> &'a [T] {
+    /// If `ptr` is non-null and aligned it must point to `len` initialized `T`s
+    /// that stay valid and unmodified for `'a` (the .NET side keeps the memory
+    /// pinned until the call or its completion callback finishes).
+    #[allow(clippy::needless_lifetimes)] // explicit on purpose: the lifetime is the point
+    pub unsafe fn borrow<'a>(self, _scope: &'a ()) -> RustResult<&'a [T]> {
         if self.len == 0 {
-            // .NET hands out a null pointer for empty spans.
-            &[]
-        } else {
-            // SAFETY: guaranteed by the caller contract above.
-            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+            return Ok(&[]);
+        }
+        if self.ptr.is_null() {
+            return Err(RustError::new(format!(
+                "null slice pointer with length {}",
+                self.len
+            )));
+        }
+        if !self.ptr.is_aligned() {
+            return Err(RustError::new(format!(
+                "misaligned slice pointer {:p}: `{}` requires {}-byte alignment",
+                self.ptr,
+                std::any::type_name::<T>(),
+                std::mem::align_of::<T>()
+            )));
+        }
+        // SAFETY: non-null and aligned (checked above); validity for `'a` is the
+        // caller contract.
+        Ok(unsafe { std::slice::from_raw_parts(self.ptr, self.len) })
+    }
+
+    /// Unscoped [`borrow`](Self::borrow) for hand-written shims.
+    ///
+    /// # Panics
+    /// On a null or misaligned pointer with `len > 0` (never for `u8` from .NET).
+    ///
+    /// # Safety
+    /// Same contract as [`borrow`](Self::borrow), for the caller-chosen `'a`.
+    pub unsafe fn as_slice<'a>(self) -> &'a [T] {
+        // SAFETY: forwarded caller contract; `'static` scope stands in for `'a`.
+        match unsafe { self.borrow(&()) } {
+            Ok(s) => s,
+            Err(e) => panic!("{}", e.message),
         }
     }
 }
 
 impl FfiReadOnlySlice<u8> {
+    /// [`borrow`](Self::borrow), then UTF-8 validation.
+    ///
     /// # Safety
-    /// Same contract as [`FfiReadOnlySlice::as_slice`].
-    pub unsafe fn as_str<'a>(self) -> RustResult<&'a str> {
+    /// Same contract as [`FfiReadOnlySlice::borrow`].
+    #[allow(clippy::needless_lifetimes)] // explicit on purpose: the lifetime is the point
+    pub unsafe fn borrow_str<'a>(self, scope: &'a ()) -> RustResult<&'a str> {
         // SAFETY: forwarded caller contract.
-        Ok(std::str::from_utf8(unsafe { self.as_slice() })?)
+        Ok(std::str::from_utf8(unsafe { self.borrow(scope) }?)?)
     }
 }
 
@@ -126,15 +184,25 @@ pub type FfiString = FfiOwnedSlice<u8>;
 impl<T> FfiOwnedSlice<T> {
     /// Null slice that owns nothing; `drop_fn` is a no-op for it.
     pub fn empty() -> Self {
-        Self { ptr: std::ptr::null_mut(), len: 0, cap: 0, drop_fn: drop_vec::<T> }
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+            drop_fn: drop_vec::<T>,
+        }
     }
 }
 
 impl<T> From<Vec<T>> for FfiOwnedSlice<T> {
     fn from(v: Vec<T>) -> Self {
         let mut v = ManuallyDrop::new(v);
-        LIVE_BUFFERS.fetch_add(1, Ordering::SeqCst);
-        Self { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity(), drop_fn: drop_vec::<T> }
+        LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
+        Self {
+            ptr: v.as_mut_ptr(),
+            len: v.len(),
+            cap: v.capacity(),
+            drop_fn: drop_vec::<T>,
+        }
     }
 }
 
@@ -142,7 +210,7 @@ unsafe extern "C" fn drop_vec<T>(ptr: *mut T, len: usize, cap: usize) {
     if ptr.is_null() {
         return;
     }
-    LIVE_BUFFERS.fetch_sub(1, Ordering::SeqCst);
+    LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
     // SAFETY: (ptr, len, cap) came from `Vec::<T>` in `From<Vec<T>>` above and
     // the .NET side calls this exactly once (guarded by Interlocked.Exchange).
     drop(unsafe { Vec::from_raw_parts(ptr, len, cap) });
@@ -160,7 +228,10 @@ pub struct FfiError {
 
 impl FfiError {
     pub fn none() -> Self {
-        Self { code: 0, message: FfiOwnedSlice::empty() }
+        Self {
+            code: 0,
+            message: FfiOwnedSlice::empty(),
+        }
     }
 }
 
@@ -171,7 +242,10 @@ impl From<RustError> for FfiError {
         } else {
             e.message.into_bytes().into()
         };
-        Self { code: e.code, message }
+        Self {
+            code: e.code,
+            message,
+        }
     }
 }
 
@@ -186,10 +260,18 @@ pub struct FfiOutcome<T> {
 
 impl<T> FfiOutcome<T> {
     pub fn ok(value: T) -> Self {
-        Self { is_ok: 1, value: MaybeUninit::new(value), err: FfiError::none() }
+        Self {
+            is_ok: 1,
+            value: MaybeUninit::new(value),
+            err: FfiError::none(),
+        }
     }
     pub fn err(e: RustError) -> Self {
-        Self { is_ok: 0, value: MaybeUninit::zeroed(), err: e.into() }
+        Self {
+            is_ok: 0,
+            value: MaybeUninit::zeroed(),
+            err: e.into(),
+        }
     }
     pub fn cancelled() -> Self {
         Self::err(RustError::cancelled())
@@ -210,15 +292,46 @@ pub trait IntoFfi {
     fn into_ffi(self) -> Self::Ffi;
 }
 
-/// Element types allowed inside slices crossing the boundary.
-pub trait FfiPrimitive: Copy + Send + 'static {}
+/// Plain-data types: primitives and `#[dotnet_export]` `#[repr(C)]` records. They may be
+/// slice / `Vec` elements and record fields, and are read directly out of .NET memory.
+///
+/// # Safety
+/// The type must have a C-compatible layout (`#[repr(C)]` or a primitive) and every bit
+/// pattern of its non-padding bytes must be a valid value (no `bool`, `char`, enums,
+/// references or pointers). `#[dotnet_export]` implements it for records after checking
+/// that every field is itself `FfiPrimitive`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a plain-data FFI type",
+    label = "not a primitive or a #[dotnet_export] #[repr(C)] record",
+    note = "record fields and slice / Vec elements must be integer or float primitives or #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs (use `u8` instead of `bool`)"
+)]
+pub unsafe trait FfiPrimitive: Copy + Send + Sync + 'static {}
+
+/// Types passed *by value* from .NET: primitives, `bool`, records and enums.
+/// `from_ffi` validates what .NET sent (e.g. an enum discriminant), so an
+/// out-of-range value becomes an error instead of undefined behaviour.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be passed by value across the .NET boundary",
+    label = "not a primitive, bool, or #[dotnet_export] record / enum",
+    note = "add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]"
+)]
+pub trait FfiValue: Sized {
+    /// The C-ABI representation .NET passes.
+    type Ffi: Copy;
+    fn from_ffi(value: Self::Ffi) -> RustResult<Self>;
+}
 
 macro_rules! primitives {
     ($($t:ty),*) => {$(
-        impl FfiPrimitive for $t {}
+        // SAFETY: integers and floats are valid for every bit pattern.
+        unsafe impl FfiPrimitive for $t {}
         impl IntoFfi for $t {
             type Ffi = $t;
             fn into_ffi(self) -> $t { self }
+        }
+        impl FfiValue for $t {
+            type Ffi = $t;
+            fn from_ffi(value: $t) -> RustResult<$t> { Ok(value) }
         }
     )*};
 }
@@ -228,6 +341,14 @@ impl IntoFfi for bool {
     type Ffi = u8;
     fn into_ffi(self) -> u8 {
         self as u8
+    }
+}
+
+/// Any non-zero byte is `true` (a C# `bool` may hold other values than 0 / 1).
+impl FfiValue for bool {
+    type Ffi = u8;
+    fn from_ffi(value: u8) -> RustResult<bool> {
+        Ok(value != 0)
     }
 }
 
@@ -249,6 +370,76 @@ impl<T: FfiPrimitive> IntoFfi for Vec<T> {
     type Ffi = FfiOwnedSlice<T>;
     fn into_ffi(self) -> FfiOwnedSlice<T> {
         self.into()
+    }
+}
+
+/// `Vec<String>` -> one owned slice of UTF-8 slices. .NET decodes every string and
+/// then calls the outer `drop_fn` once, which frees the strings and the array; the
+/// inner `drop_fn`s are no-ops, so freeing an element on its own cannot double free.
+impl IntoFfi for Vec<String> {
+    type Ffi = FfiOwnedSlice<FfiString>;
+    fn into_ffi(self) -> FfiOwnedSlice<FfiString> {
+        let items: Vec<FfiString> = self
+            .into_iter()
+            .map(|s| {
+                let mut bytes = ManuallyDrop::new(s.into_bytes());
+                FfiOwnedSlice {
+                    ptr: bytes.as_mut_ptr(),
+                    len: bytes.len(),
+                    cap: bytes.capacity(),
+                    drop_fn: drop_nothing,
+                }
+            })
+            .collect();
+        let mut items = ManuallyDrop::new(items);
+        LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
+        FfiOwnedSlice {
+            ptr: items.as_mut_ptr(),
+            len: items.len(),
+            cap: items.capacity(),
+            drop_fn: drop_string_vec,
+        }
+    }
+}
+
+unsafe extern "C" fn drop_nothing(_: *mut u8, _: usize, _: usize) {}
+
+unsafe extern "C" fn drop_string_vec(ptr: *mut FfiString, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
+    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfi for Vec<String>` above
+    // and .NET calls this exactly once (guarded by its converter's try/finally).
+    let items = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+    for s in items {
+        // SAFETY: each element holds the raw parts of one `String`'s bytes, freed only here.
+        drop(unsafe { Vec::from_raw_parts(s.ptr, s.len, s.cap) });
+    }
+}
+
+/// C-ABI `Option<T>` (Rust -> C#): `value` is initialized when `has_value == 1` and
+/// zeroed otherwise. (`Option` parameters are passed as two arguments instead:
+/// a `u8` flag followed by the value.)
+#[repr(C)]
+pub struct FfiOption<T> {
+    pub has_value: u8,
+    pub value: MaybeUninit<T>,
+}
+
+impl<T: IntoFfi> IntoFfi for Option<T> {
+    type Ffi = FfiOption<T::Ffi>;
+    fn into_ffi(self) -> FfiOption<T::Ffi> {
+        match self {
+            Some(v) => FfiOption {
+                has_value: 1,
+                value: MaybeUninit::new(v.into_ffi()),
+            },
+            None => FfiOption {
+                has_value: 0,
+                value: MaybeUninit::zeroed(),
+            },
+        }
     }
 }
 
@@ -278,5 +469,103 @@ mod tests {
         assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 80);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), 8);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 40);
+        // Must match `TypeSurfaceTests.OptionLayoutParity` in dotnet/Taskferry.Tests.
+        assert_eq!(size_of::<FfiOption<u8>>(), 2);
+        assert_eq!(offset_of!(FfiOption<u8>, value), 1);
+        assert_eq!(size_of::<FfiOption<i32>>(), 8);
+        assert_eq!(offset_of!(FfiOption<i32>, value), 4);
+        assert_eq!(size_of::<FfiOption<f64>>(), 16);
+        assert_eq!(offset_of!(FfiOption<f64>, value), 8);
+        assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 40);
+        assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), 8);
+        assert_eq!(size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(), 88);
+        assert_eq!(
+            offset_of!(FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>, err),
+            48
+        );
+    }
+
+    #[test]
+    fn string_vec_round_trips() {
+        let owned = vec!["a".to_string(), String::new(), "héllo".to_string()].into_ffi();
+        assert_eq!(owned.len, 3);
+        // SAFETY: `owned` is a live array of 3 UTF-8 slices until `drop_fn` below.
+        let items = unsafe { std::slice::from_raw_parts(owned.ptr, owned.len) };
+        let decoded: Vec<&str> = items
+            // SAFETY: each element is a live UTF-8 buffer owned by `owned`.
+            .iter()
+            .map(|s| {
+                std::str::from_utf8(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).unwrap()
+            })
+            .collect();
+        assert_eq!(decoded, ["a", "", "héllo"]);
+        // SAFETY: (ptr, len, cap) came from `into_ffi` and is freed exactly once.
+        unsafe { (owned.drop_fn)(owned.ptr, owned.len, owned.cap) };
+    }
+
+    #[test]
+    fn option_values_and_bool_validation() {
+        let some = Some(7u32).into_ffi();
+        assert_eq!(some.has_value, 1);
+        // SAFETY: `has_value == 1`.
+        assert_eq!(unsafe { some.value.assume_init() }, 7);
+        assert_eq!(None::<u32>.into_ffi().has_value, 0);
+        assert!(bool::from_ffi(2).unwrap());
+        assert!(!bool::from_ffi(0).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    #[test]
+    fn borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null() {
+        let scope = ();
+        let empty = FfiReadOnlySlice::<u32> {
+            ptr: std::ptr::null(),
+            len: 0,
+        };
+        assert!(unsafe { empty.borrow(&scope) }.unwrap().is_empty());
+
+        let words = [1u32, 2, 3];
+        let ok = FfiReadOnlySlice {
+            ptr: words.as_ptr(),
+            len: 3,
+        };
+        assert_eq!(unsafe { ok.borrow(&scope) }.unwrap(), &words);
+
+        let bytes = [0u8; 16];
+        let base = bytes.as_ptr().wrapping_add(bytes.as_ptr().align_offset(4));
+        let odd = FfiReadOnlySlice {
+            ptr: base.wrapping_add(1) as *const u32,
+            len: 2,
+        };
+        let err = unsafe { odd.borrow(&scope) }.unwrap_err();
+        assert_eq!(err.code, CODE_ERROR);
+        assert!(err.message.contains("misaligned"), "{}", err.message);
+
+        let null = FfiReadOnlySlice::<u32> {
+            ptr: std::ptr::null(),
+            len: 1,
+        };
+        assert!(unsafe { null.borrow(&scope) }
+            .unwrap_err()
+            .message
+            .contains("null"));
+    }
+
+    #[test]
+    fn borrow_str_validates_utf8() {
+        let scope = ();
+        let bad = [0xFFu8];
+        let s = FfiReadOnlySlice {
+            ptr: bad.as_ptr(),
+            len: 1,
+        };
+        assert_eq!(
+            unsafe { s.borrow_str(&scope) }.unwrap_err().code,
+            CODE_ERROR
+        );
     }
 }

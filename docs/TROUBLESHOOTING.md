@@ -1,0 +1,142 @@
+# Troubleshooting
+
+Most problems come from the three build outputs getting out of step: the Rust native library, the bindings
+manifest it writes, and the C# bindings generated from that manifest. When in doubt: `cargo build` (with the
+profile you use), then `dotnet build`.
+
+## Build warnings and errors
+
+### TASKFERRY001: bindings manifest not found
+
+`dotnet build` did not find `taskferry-bindings.json`, so no bindings are generated (the next errors are usually
+`CS0246: The type or namespace name ... could not be found`).
+
+- Run `cargo build --release` (or the profile named by `TaskferryCargoProfile`) on the `#[dotnet_export]` crate
+  first. The manifest is written during compilation of that crate, next to the library, at
+  `<target>/<profile>/taskferry-bindings.json`. `cargo check`, `cargo clippy`, `cargo test` and rust-analyzer never
+  write it.
+- Check `TaskferryCargoTargetDir`: it is the cargo **target** directory (often `<crate>/target`, or the workspace's
+  `target`, or `$CARGO_TARGET_DIR`), relative to the `.csproj`. The warning prints the path it looked at.
+- When the Rust output is cross-compiled (`cargo build --target <triple>`), set `TaskferryCargoProfile` to
+  `<triple>/release`.
+- If cargo's `build-dir` is configured apart from the target directory, the manifest is in the build dir; point
+  `TaskferryManifest` at it.
+
+### TASKFERRY002: native library not found / no library name
+
+- "not found": the manifest exists but `lib<name>.so` / `lib<name>.dylib` / `<name>.dll` is not in
+  `<target>/<profile>/`. Build the same profile you point at, and make sure the crate has
+  `crate-type = ["cdylib"]`.
+- "no native library name": set `TaskferryLibrary` to the cdylib name (the `[lib] name`, or the package name with
+  `-` replaced by `_`).
+
+The app still builds, but it will fail at run time with `DllNotFoundException` (below).
+
+### TASKFERRY003: cannot pack a native library
+
+Only with `TaskferryPackRids` or `TaskferryNativeAsset` items (see [PACKAGING.md](PACKAGING.md)): a listed file
+does not exist, or a RID is not one `TaskferryPackRids` knows. Build that target, or list the file explicitly with
+a `RuntimeIdentifier`.
+
+### TFY001: invalid taskferry manifest
+
+The source generator could not read the manifest; the message says why. Usually the manifest was written by a
+newer or older `taskferry-macros` than the `Taskferry.Generator` you reference: keep the crate and package
+versions equal. A half-written file (build interrupted) is fixed by rebuilding the crate.
+
+### TFY002–TFY007: generator diagnostics
+
+| Code | Severity | Meaning |
+|---|---|---|
+| TFY002 | error | A Rust method maps to a C# member that already exists or would hide a `SafeHandle` / `object` member (`dispose`, `to_string`, `release_handle`, two methods with the same C# name, ...). Rename it in Rust; overloads are not generated ([BUGS.md](BUGS.md), B7) |
+| TFY003 | warning | A `#[dotnet_export] impl` block has no `#[dotnet_export]` struct, so its methods are not bound |
+| TFY004 | warning | The manifest has no exports for the `TaskferryLibrary` you set (the message lists the libraries it has) |
+| TFY005 | warning | A generated type is named like a segment of its namespace (`tokenizer::Tokenizer`); set `TaskferryNamespace` or `#[dotnet_export(namespace = "..")]` |
+| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record or enum of the same library; only that member is skipped |
+| TFY007 | error | Two exports map to the same C# type; rename one or move it with `namespace = ".."` |
+
+## Run-time errors
+
+### DllNotFoundException
+
+The native library is not where .NET looks for it.
+
+- Building in this repository or with `TaskferryCargoTargetDir`: look for TASKFERRY002 in the build output, and
+  check the library sits next to your app (`bin/<config>/<tfm>/`).
+- Consuming a package that ships native libraries: the package needs a `runtimes/<rid>/native/` entry for your
+  platform (`unzip -l` the `.nupkg`). Apple silicon and Intel Macs are different RIDs (`osx-arm64`, `osx-x64`),
+  as are glibc and musl Linux.
+- Architecture mismatch: an x64 .NET process cannot load an arm64 library, and the reverse. `dotnet --info` shows
+  the runtime's RID.
+- On Linux, `ldd lib<name>.so` shows missing system libraries (for example a newer glibc than the machine has).
+
+### EntryPointNotFoundException at a call
+
+The C# bindings ask for an exported symbol the loaded library does not have: the bindings and the library come
+from different builds. Exports are resolved lazily, one per method, so only the calls whose symbol is missing
+fail; the message names the library and the symbol (`tfy_<crate>__<Struct>__<fn>_<hash>`). The hash covers the
+Rust signature, so a changed signature shows up here rather than as a call into the wrong ABI.
+
+- Rebuild both: `cargo build --release && dotnet build`. If a stale library was copied, delete `bin/` and `obj/`.
+- In a package: all RIDs must be built from the same commit as the manifest.
+
+### TypeInitializationException: ABI mismatch or record layout mismatch
+
+The first use of a library checks two things and throws `InvalidOperationException` (wrapped in a
+`TypeInitializationException`) if either fails:
+
+- **"Taskferry ABI mismatch"**: the native library's `taskferry_abi_version` differs from what `Taskferry.Runtime`
+  expects (or the export is missing: a `taskferry-core` from before the handshake). Use the same version of the
+  crates and the packages.
+- **"the C# mirror of record '...' does not match the Rust struct"**: a `#[repr(C)]` record changed in Rust but
+  the bindings were not regenerated. Rebuild the crate, then the project.
+
+### InvalidOperationException from an await
+
+- "awaited more than once": generated async methods return `ValueTask`, backed by pooled contexts. Await each one
+  once, or call `.AsTask()` first.
+- "MoveNextAsync was called while a previous call is still in progress": an enumerator from a generated stream
+  method was pulled concurrently. `await foreach` never does this; manual `MoveNextAsync` callers must await each
+  pull before the next.
+
+### Stale bindings after removing exports
+
+rust-analyzer, `cargo check`, `clippy` and `cargo test` no longer write the manifest (that was B1, fixed). One
+case remains ([BUGS.md](BUGS.md), B13): if a crate's last `#[dotnet_export]` is removed, its manifest fragment in
+`<target>/<profile>/taskferry-bindings/` stays, and the old bindings fail only when called
+(`EntryPointNotFoundException`). Delete that directory and run `cargo build`.
+
+### An async call blocks the caller
+
+Async bodies are polled once on the calling thread before anything is spawned ([BUGS.md](BUGS.md), B8). Work
+before the first pending `.await` runs synchronously in the caller. For CPU-bound methods add
+`#[taskferry(blocking)]`, which runs the body on Tokio's blocking pool.
+
+### Panic messages on stderr
+
+A Rust `panic!` inside an exported method becomes a `RustFfiException` in .NET, and the process keeps running.
+Rust's default panic hook still prints `thread '...' panicked at ...` to stderr first ([BUGS.md](BUGS.md), B4).
+That output is expected noise, not a crash. To silence it, install your own hook in the Rust crate
+(`std::panic::set_hook`), for example from the constructor of your exported type.
+
+### Forgotten `Dispose` and growing memory
+
+Every `IMemoryOwner<T>` returned by an exported method owns a Rust buffer and must be disposed; there is no
+finalizer. `NativeMethods.Library.LiveBuffers` (an internal class in the generated namespace) counts the buffers
+not yet freed.
+
+## Platform and toolchain
+
+### .NET 8 vs .NET 9
+
+`Taskferry.Runtime` targets `net8.0` and `net9.0`, and the test suite and the NativeAOT smoke test run on both.
+Use the .NET 8 SDK or newer; the generated code needs C# 11 or later, which both SDKs use by default. NativeAOT on
+.NET 8 needs the NativeAOT prerequisites for your platform (a C toolchain / linker, as for any NativeAOT app).
+
+### Rust version
+
+The published crates need Rust 1.85 or newer (`rust-version` in `Cargo.toml`, checked in CI).
+
+### NuGet audit warning NU1903 on Microsoft.DotNet.ILCompiler
+
+Comes from the NativeAOT compiler package pinned by an older .NET SDK; update the SDK ([BUGS.md](BUGS.md), B5).

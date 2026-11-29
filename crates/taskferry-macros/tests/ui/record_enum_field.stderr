@@ -1,0 +1,28 @@
+error[E0277]: `Color` is not a plain-data FFI type
+  --> tests/ui/record_enum_field.rs:15:16
+   |
+15 |     pub color: Color,
+   |                ^^^^^ not a primitive or a #[dotnet_export] #[repr(C)] record
+   |
+help: the trait `FfiPrimitive` is not implemented for `Color`
+  --> tests/ui/record_enum_field.rs:6:1
+   |
+ 6 | pub enum Color {
+   | ^^^^^^^^^^^^^^
+   = note: record fields and slice / Vec elements must be integer or float primitives or #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs (use `u8` instead of `bool`)
+   = help: the following other types implement trait `FfiPrimitive`:
+             Pixel
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+           and $N others
+note: required by a bound in `__field`
+  --> tests/ui/record_enum_field.rs:10:1
+   |
+10 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__field`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

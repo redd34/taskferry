@@ -40,37 +40,58 @@ public unsafe struct FfiOwnedSlice
 
 /// <summary>
 /// Exposes a Rust-owned buffer as <see cref="Memory{T}"/> without copying.
-/// Disposing returns the buffer to Rust; the memory must not be used afterwards.
+/// Disposing returns the buffer to Rust once every outstanding <see cref="Pin"/> is released,
+/// so an async call that pinned the memory keeps it alive past <c>Dispose</c>.
+/// The memory must not be used through <see cref="GetSpan"/> after <c>Dispose</c>.
 /// There is no finalizer: an owner that is never disposed leaks its buffer.
 /// </summary>
 public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unmanaged
 {
     private readonly FfiOwnedSlice _slice;
     private int _disposed;
+    // One reference for the owner plus one per outstanding pin; the buffer is freed at 0.
+    private int _refs = 1;
 
     public RustMemoryManager(FfiOwnedSlice slice) => _slice = slice;
 
     public override Span<T> GetSpan()
     {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         // SAFETY: Rust guarantees Ptr is valid for Len elements of T until DropFn runs.
         return new Span<T>(_slice.Ptr, checked((int)_slice.Len));
     }
 
-    // Native memory never moves, so pinning is free.
+    /// <summary>Native memory never moves; a pin only defers the free until <see cref="Unpin"/>.</summary>
     public override MemoryHandle Pin(int elementIndex = 0)
     {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)elementIndex, _slice.Len);
-        // SAFETY: bounds checked above; pointer stays valid until Dispose.
-        return new MemoryHandle((T*)_slice.Ptr + elementIndex);
+        int refs;
+        do
+        {
+            refs = Volatile.Read(ref _refs);
+            // _refs == 0: already freed. A Dispose racing past this check is still safe:
+            // the CAS only succeeds while the buffer is alive and then defers the free.
+            ObjectDisposedException.ThrowIf(refs == 0 || Volatile.Read(ref _disposed) != 0, this);
+        }
+        while (Interlocked.CompareExchange(ref _refs, refs + 1, refs) != refs);
+        // SAFETY: bounds checked above; the reference taken above keeps the buffer
+        // alive until the returned handle calls Unpin.
+        return new MemoryHandle((T*)_slice.Ptr + elementIndex, default, this);
     }
 
-    public override void Unpin() { }
+    /// <summary>Called once per <see cref="Pin"/> by <see cref="MemoryHandle.Dispose"/>.</summary>
+    public override void Unpin() => Release();
 
     protected override void Dispose(bool disposing)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0) _slice.Free();
+        if (Interlocked.Exchange(ref _disposed, 1) == 0) Release();
+    }
+
+    private void Release()
+    {
+        int refs = Interlocked.Decrement(ref _refs);
+        if (refs == 0) _slice.Free();
+        else if (refs < 0) throw new InvalidOperationException("Unpin called more often than Pin.");
     }
 
     // Deliberately no finalizer (CA2015): a Span<T> does not keep this object alive,

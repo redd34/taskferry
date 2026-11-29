@@ -8,17 +8,28 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <PropertyGroup>
+    <!-- Version, license, repository and symbol settings: ../../Directory.Build.props. -->
     <PackageId>Taskferry.Runtime</PackageId>
-    <Version>0.1.0</Version>
-    <Authors>redd34</Authors>
-    <Description>Runtime for taskferry: zero-copy, NativeAOT-compatible bridge between async Rust (Tokio, Stream) and .NET Task, IAsyncEnumerable and Memory. Pair with Taskferry.Generator.</Description>
-    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/redd34/taskferry</RepositoryUrl>
-    <PackageProjectUrl>https://github.com/redd34/taskferry</PackageProjectUrl>
+    <Description>Runtime for taskferry: NativeAOT-compatible bridge from async Rust (Tokio, Stream) to .NET Task, IAsyncEnumerable and IMemoryOwner. Depends on Taskferry.Generator, which generates the bindings from the #[dotnet_export] manifest.</Description>
     <PackageTags>rust;tokio;ffi;interop;async;nativeaot;zero-copy</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../PACKAGE_README.md" Pack="true" PackagePath="README.md" Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
+      Package dependency on Taskferry.Generator, so one PackageReference to Taskferry.Runtime brings the source
+      generator and its build/buildTransitive targets. PrivateAssets="none" lets the analyzer and build assets flow
+      to consumers (the default would exclude exactly those).
+      NuGet drops ReferenceOutputAssembly="false" references from restore, so the reference is a full one while
+      packing (dotnet pack sets _IsPacking; the Runtime uses no Generator type, so no assembly reference is
+      emitted) and build-only otherwise, which keeps Roslyn out of the in-repo test projects.
+      Pack this project on its own (dotnet pack dotnet/Taskferry.Runtime), not the whole solution.
+    -->
+    <ProjectReference Include="../Taskferry.Generator/Taskferry.Generator.csproj" PrivateAssets="none"
+                      ReferenceOutputAssembly="false" Condition="'$(_IsPacking)' != 'true'" />
+    <ProjectReference Include="../Taskferry.Generator/Taskferry.Generator.csproj" PrivateAssets="none"
+                      Condition="'$(_IsPacking)' == 'true'" />
   </ItemGroup>
 </Project>

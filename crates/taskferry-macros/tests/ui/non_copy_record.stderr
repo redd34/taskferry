@@ -1,0 +1,35 @@
+error[E0277]: the trait bound `Point: Copy` is not satisfied
+ --> tests/ui/non_copy_record.rs:6:12
+  |
+6 | pub struct Point {
+  |            ^^^^^ the trait `Copy` is not implemented for `Point`
+  |
+note: required by a bound in `FfiPrimitive`
+ --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+  |
+  | pub unsafe trait FfiPrimitive: Copy + Send + Sync + 'static {}
+  |                                ^^^^ required by this bound in `FfiPrimitive`
+help: consider annotating `Point` with `#[derive(Copy)]`
+  |
+6 + #[derive(Copy)]
+7 | pub struct Point {
+  |
+
+error[E0277]: the trait bound `Point: Copy` is not satisfied
+ --> tests/ui/non_copy_record.rs:6:12
+  |
+6 | pub struct Point {
+  |            ^^^^^ the trait `Copy` is not implemented for `Point`
+  |
+note: required by a bound in `taskferry_core::FfiValue::Ffi`
+ --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+  |
+  | pub trait FfiValue: Sized {
+  |     /// The C-ABI representation .NET passes.
+  |     type Ffi: Copy;
+  |               ^^^^ required by this bound in `FfiValue::Ffi`
+help: consider annotating `Point` with `#[derive(Copy)]`
+  |
+6 + #[derive(Copy)]
+7 | pub struct Point {
+  |

@@ -1,0 +1,47 @@
+# Taskferry
+
+**Call async Rust from C#.** Taskferry turns a Tokio `async fn` into a `ValueTask<T>` and a Rust `Stream` into an
+`IAsyncEnumerable<T>`, with `CancellationToken` support, and is NativeAOT-compatible. Annotate Rust with
+`#[dotnet_export]`; the source generator in this package family writes the C# bindings at compile time.
+
+- **Taskferry.Runtime**: safe handles, task and stream bridges, `RustFfiException`. It depends on
+  Taskferry.Generator, so one `PackageReference` is enough.
+- **Taskferry.Generator**: Roslyn source generator plus MSBuild targets that add the bindings manifest to the build,
+  copy the native library to the output (including NativeAOT publish), and can pack native libraries per RID.
+
+Status: experimental (0.x). The API may change between minor versions.
+
+## Use
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Taskferry.Runtime" Version="0.1.0" />
+</ItemGroup>
+<PropertyGroup>
+  <!-- Cargo target directory of your #[dotnet_export] cdylib crate. -->
+  <TaskferryCargoTargetDir>../my-engine/target</TaskferryCargoTargetDir>
+  <!-- Optional: TaskferryCargoProfile (default release), TaskferryLibrary (default: from the manifest). -->
+</PropertyGroup>
+```
+
+Then `cargo build --release` in the Rust crate and `dotnet build` / `dotnet run` here.
+
+What crosses the boundary without a copy: `&[T]` parameters of async methods (the .NET memory is pinned until
+the call completes) and `Vec<T>` return values (handed over as an `IMemoryOwner<T>` over Rust's buffer, which you
+must `Dispose`). `String` and `Vec<T>` parameters, `String` returns and the inputs of `#[taskferry(blocking)]`
+methods are copied.
+
+An async body is polled once on the calling thread first: if it is already complete, the `ValueTask` completes
+synchronously; otherwise the rest runs on Tokio. Mark CPU-heavy async methods `#[taskferry(blocking)]`. Each
+returned `ValueTask` must be awaited once.
+
+## Links
+
+- Getting started (your own crate in five minutes): https://github.com/redd34/taskferry/blob/main/docs/GETTING_STARTED.md
+- Shipping the native library in your own NuGet package: https://github.com/redd34/taskferry/blob/main/docs/PACKAGING.md
+- Troubleshooting (TASKFERRY001/002/003, TFY001–TFY007, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
+- Supported types and design: https://github.com/redd34/taskferry#readme
+- Changelog: https://github.com/redd34/taskferry/blob/main/CHANGELOG.md
+- Known issues: https://github.com/redd34/taskferry/blob/main/docs/BUGS.md
+
+Licensed under MIT or Apache-2.0, at your option. Not affiliated with or endorsed by the Tokio project or Microsoft.

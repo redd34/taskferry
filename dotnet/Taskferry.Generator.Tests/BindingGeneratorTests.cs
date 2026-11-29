@@ -1,0 +1,523 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
+using Xunit;
+
+namespace Taskferry.Generator.Tests;
+
+public class BindingGeneratorTests
+{
+    private const string ManifestPath = "/cargo/target/release/taskferry-bindings.json";
+
+    // ---- manifest builders (shape written by taskferry-macros codegen_meta.rs) ----
+
+    private static string B(bool b) => b ? "true" : "false";
+
+    private static string Struct(string name, string library = "demo", string? crate = null, bool cdylib = true, bool attr = false) =>
+        $$"""{"kind":"struct","crate":"{{crate ?? library}}","library":"{{library}}","library_attr":{{B(attr)}},"cdylib":{{B(cdylib)}},"name":"{{name}}","free":"tfy_{{crate ?? library}}__{{name}}__free","doc":"A <doc> & more"}""";
+
+    private static string Impl(string name, string crate, params string[] methods) =>
+        $$"""{"kind":"impl","crate":"{{crate}}","struct":"{{name}}","methods":[{{string.Join(",", methods)}}]}""";
+
+    private static string M(string name, string kind = "sync", bool self = true, string ret = "i32", params (string Name, string Type)[] ps) =>
+        $$"""{"name":"{{name}}","symbol":"tfy_demo__X__{{name}}_0123abcd","kind":"{{kind}}","has_self":{{B(self)}},"params":[{{string.Join(",", ps.Select(p => $$"""{"name":"{{p.Name}}","type":"{{p.Type}}"}"""))}}],"ret":"{{ret}}","doc":""}""";
+
+    private static readonly string Ctor = M("new", "ctor", self: false, ret: "self");
+
+    private static string Lib(string library, string ns) =>
+        $"\"crate\":\"{library}\",\"library\":\"{library}\",\"library_attr\":false,\"cdylib\":true,\"namespace\":\"{ns}\"";
+
+    private static string Record(string name, string ns = "", params (string Name, string Type)[] fields) =>
+        $$"""{"kind":"record",{{Lib("demo", ns)}},"name":"{{name}}","layout":"tfy_demo__{{name}}__layout","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":"field <doc>"}"""))}}],"doc":"A record"}""";
+
+    private static string Enum(string name, string repr, string ns = "", params (string Name, string Value)[] variants) =>
+        $$"""{"kind":"enum",{{Lib("demo", ns)}},"name":"{{name}}","repr":"{{repr}}","variants":[{{string.Join(",", variants.Select(v => $$"""{"name":"{{v.Name}}","value":"{{v.Value}}","doc":""}"""))}}],"doc":""}""";
+
+    private static string Function(string method, string ns = "", string cls = "", string library = "demo") =>
+        $$"""{"kind":"function",{{Lib(library, ns)}},"class":"{{cls}}","method":{{method}}}""";
+
+    /// <summary>Records, enums, options, string arrays and free functions.</summary>
+    private static string[] TypeShapes() =>
+    [
+        Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+        Record("Segment", fields: [("kind", "u8"), ("from", "Point"), ("to", "Point")]),
+        Enum("Shape", "u8", variants: [("Circle", "1"), ("Square", "4")]),
+        Enum("Level", "i64", ns: "Demo.Levels", variants: [("Low", "-9223372036854775808"), ("High", "9223372036854775807")]),
+        Enum("Big", "u64", variants: [("Max", "18446744073709551615")]),
+        Struct("Engine"),
+        Impl("Engine", "demo",
+            Ctor,
+            M("move_by", ret: "Point", ps: [("p", "Point"), ("seg", "Segment")]),
+            M("points", ret: "vec<Point>", ps: [("ps", "slice<Point>"), ("more", "vec<Point>")]),
+            M("points_async", "async", ret: "vec<Point>", ps: [("ps", "slice<Point>"), ("more", "vec<Point>")]),
+            M("shape", ret: "Shape", ps: [("s", "Shape"), ("l", "Level")]),
+            M("level_async", "async", ret: "Level", ps: [("s", "Shape")]),
+            M("opt", ret: "option<i32>", ps: [("a", "option<i32>"), ("b", "option<bool>"), ("c", "option<string>"), ("d", "option<vec<u8>>"), ("e", "option<Point>"), ("f", "option<Shape>")]),
+            M("opt_async", "async", ret: "option<string>", ps: [("a", "option<i32>"), ("c", "option<string>"), ("d", "option<vec<u8>>")]),
+            M("opt_bool", ret: "option<bool>"),
+            M("opt_bytes", ret: "option<vec<u8>>"),
+            M("opt_points", ret: "option<vec<Point>>"),
+            M("opt_point_async", "async", ret: "option<Point>"),
+            M("opt_shape", ret: "option<Shape>"),
+            M("words", ret: "vec<string>", ps: [("s", "str")]),
+            M("words_async", "async", ret: "vec<string>"),
+            M("points_stream", "stream", ret: "Point", ps: [("n", "option<u32>")]),
+            M("names_stream", "stream", ret: "option<string>")),
+        Function(M("version", self: false, ret: "string")),
+        Function(M("add_async", "async", self: false, ret: "i32", ps: [("a", "i32"), ("b", "i32")])),
+        Function(M("origin", self: false, ret: "Point"), ns: "Demo.Geometry", cls: "Geo"),
+    ];
+
+    private static string Manifest(params string[] entries) =>
+        $$"""{"version":3,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+
+    // ---- driver ----
+
+    private sealed record Result(Compilation Output, ImmutableArray<Diagnostic> GeneratorDiagnostics, ImmutableArray<SyntaxTree> Generated)
+    {
+        public IEnumerable<Diagnostic> CompileDiagnostics =>
+            Output.GetDiagnostics().Where(d => d.Severity >= DiagnosticSeverity.Warning);
+
+        public string Source => string.Join("\n", Generated.Select(t => t.ToString()));
+    }
+
+    private static readonly MetadataReference[] References =
+        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+        .Append(typeof(Taskferry.Runtime.RustLibrary).Assembly.Location)
+        .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
+        .ToArray();
+
+    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null)
+    {
+        var parse = new CSharpParseOptions(LanguageVersion.Latest);
+        var compilation = CSharpCompilation.Create(
+            "Consumer",
+            userCode.Length == 0 ? [] : [CSharpSyntaxTree.ParseText(userCode, parse)],
+            References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true,
+                nullableContextOptions: NullableContextOptions.Enable, warningLevel: 9999));
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new BindingGenerator().AsSourceGenerator()],
+            [new Text(ManifestPath, manifest)],
+            parse,
+            new Options(taskferryLibrary, taskferryNamespace));
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+        return new Result(output, diagnostics, driver.GetRunResult().GeneratedTrees);
+    }
+
+    private static void AssertClean(Result r)
+    {
+        Assert.Empty(r.GeneratorDiagnostics);
+        Assert.True(!r.CompileDiagnostics.Any(), string.Join("\n", r.CompileDiagnostics) + "\n\n" + r.Source);
+    }
+
+    private sealed class Text(string path, string text) : AdditionalText
+    {
+        public override string Path => path;
+        public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(text);
+    }
+
+    private sealed class Options(string? library, string? ns) : AnalyzerConfigOptionsProvider
+    {
+        private sealed class Values(Dictionary<string, string> values) : AnalyzerConfigOptions
+        {
+            public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!);
+        }
+
+        private static readonly Values Empty = new([]);
+
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Values(new Dictionary<string, string?>
+            {
+                ["build_property.TaskferryLibrary"] = library,
+                ["build_property.TaskferryNamespace"] = ns,
+            }.Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value!));
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => Empty;
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => Empty;
+    }
+
+    /// <summary>Every method shape, so name clashes with BCL / runtime types surface anywhere.</summary>
+    private static string[] AllShapes() =>
+    [
+        Ctor,
+        M("add", ps: [("a", "i32"), ("b", "i32")]),
+        M("flag", ret: "bool", ps: [("on", "bool")]),
+        M("name", ret: "string", ps: [("prefix", "str"), ("owned", "string")]),
+        M("bytes", ret: "vec<u8>", ps: [("data", "slice<u8>"), ("more", "vec<u32>")]),
+        M("touch", ret: "unit"),
+        M("encode", "async", ret: "vec<u32>", ps: [("text", "slice<u8>"), ("s", "str"), ("o", "string"), ("v", "vec<u8>")]),
+        M("fire", "async", ret: "unit"),
+        M("tokens", "stream", ret: "u32", ps: [("prompt", "string"), ("n", "u64")]),
+    ];
+
+    // ---- tests ----
+
+    [Theory]
+    [InlineData("Task")]
+    [InlineData("Encoding")]
+    [InlineData("CancellationToken")]
+    [InlineData("Memory")]
+    [InlineData("RustLibrary")]
+    [InlineData("RustSafeHandle")]
+    [InlineData("FfiOutcome")]
+    [InlineData("NativeMethods")]
+    [InlineData("IMemoryOwner")]
+    [InlineData("String")]
+    public void StructNamedLikeAFrameworkType_Compiles(string name)
+    {
+        var r = Run(Manifest(Struct(name), Impl(name, "demo", AllShapes())));
+        AssertClean(r);
+        Assert.Contains($"public sealed partial class {name} : global::Taskferry.Runtime.RustSafeHandle", r.Source);
+    }
+
+    [Fact]
+    public void AllShapes_Compile_AndExposeIdiomaticApi()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    int sum = e.Add(1, 2);
+                    bool f = e.Flag(true);
+                    string s = e.Name("a", "b");
+                    using System.Buffers.IMemoryOwner<byte> b = e.Bytes(new byte[1], new uint[1]);
+                    e.Touch();
+                    using var tokens = await e.EncodeAsync(new byte[3], "s", "o", new byte[1], ct);
+                    await e.FireAsync();
+                    await foreach (uint t in e.Tokens("p", 3, ct)) { }
+                    System.GC.KeepAlive(NativeMethods.Library);
+                }
+            }
+            """;
+        AssertClean(Run(Manifest(Struct("Engine"), Impl("Engine", "demo", AllShapes())), userCode: user));
+    }
+
+    [Fact]
+    public void StaticMethods_AndUnitReturningAsync_Compile()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo",
+            M("version", self: false, ret: "u32"),
+            M("ping", "async", self: false, ret: "unit"),
+            M("work", "async", ret: "unit", ps: [("x", "u8")]))));
+        AssertClean(r);
+        Assert.Contains("public static unsafe uint Version()", r.Source);
+        Assert.Contains("public static unsafe global::System.Threading.Tasks.ValueTask PingAsync(", r.Source);
+        Assert.Contains("public unsafe global::System.Threading.Tasks.ValueTask WorkAsync(", r.Source);
+    }
+
+    [Fact]
+    public void KeywordAndRawIdentifierNames_Compile()
+    {
+        // The macro writes `r#type` / `r#match` unrawed.
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo",
+            M("type", ps: [("match", "i32"), ("class", "i32"), ("event", "bool"), ("handle", "i32"), ("out", "str")]),
+            M("cancel", "async", ret: "unit", ps: [("cancellation_token", "u32"), ("ctx", "str")]),
+            M("lines", "stream", ret: "u8", ps: [("int", "u32"), ("cancellation_token", "u32")]))));
+        AssertClean(r);
+        Assert.Contains("public unsafe int Type(int @match, int @class, bool @event, int @handle, string @out)", r.Source);
+        Assert.DoesNotContain("R#", r.Source);
+    }
+
+    [Theory]
+    [InlineData("dispose", "Dispose")]
+    [InlineData("close", "Close")]
+    [InlineData("to_string", "ToString")]
+    [InlineData("equals", "Equals")]
+    [InlineData("get_hash_code", "GetHashCode")]
+    [InlineData("release_handle", "ReleaseHandle")]
+    [InlineData("is_invalid", "IsInvalid")]
+    [InlineData("dangerous_get_handle", "DangerousGetHandle")]
+    public void MethodHidingSafeHandleMember_ReportsTfy002_AndKeepsTheRest(string rust, string member)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M(rust, self: rust != "equals"), M("add"))));
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY002", d.Id);
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Contains($"'{member}'", d.GetMessage());
+        Assert.Equal(ManifestPath, d.Location.GetLineSpan().Path);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.Contains(" Add()", r.Source);
+        Assert.DoesNotContain($"public unsafe int {member}(", r.Source);
+        Assert.DoesNotContain($"public static unsafe int {member}(", r.Source);
+    }
+
+    [Fact]
+    public void DuplicateMemberNames_ReportTfy002()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo",
+            Ctor, M("create", self: false), M("go_async", "async"), M("go", "async"), M("engine"))));
+        Assert.Equal(["TFY002", "TFY002", "TFY002"], r.GeneratorDiagnostics.Select(d => d.Id));
+        Assert.Empty(r.CompileDiagnostics);
+    }
+
+    [Fact]
+    public void TaskferryLibrary_FiltersToNamedLibraries()
+    {
+        string manifest = Manifest(
+            Struct("Alpha", "lib_a"), Impl("Alpha", "lib_a", Ctor),
+            Struct("Beta", "lib_b"), Impl("Beta", "lib_b", Ctor));
+
+        var both = Run(manifest);
+        AssertClean(both);
+        Assert.Contains("namespace LibA;", both.Source);
+        Assert.Contains("namespace LibB;", both.Source);
+
+        var onlyB = Run(manifest, "lib_b");
+        AssertClean(onlyB);
+        Assert.DoesNotContain("namespace LibA;", onlyB.Source);
+        Assert.Contains("RustLibrary.Load(\"lib_b\"", onlyB.Source);
+
+        var none = Run(manifest, "nope");
+        Assert.Equal("TFY004", Assert.Single(none.GeneratorDiagnostics).Id);
+        Assert.Empty(none.Generated);
+    }
+
+    [Fact]
+    public void RlibOnlyExports_BindToTheSingleTaskferryLibrary_UnlessNamedExplicitly()
+    {
+        // `core` is an rlib re-exported by the thin cdylib `app`; `pinned` names its library itself.
+        string manifest = Manifest(
+            Struct("Engine", "core", cdylib: false), Impl("Engine", "core", Ctor),
+            Struct("Pinned", "other", crate: "pinned", cdylib: false, attr: true), Impl("Pinned", "pinned", Ctor));
+
+        var r = Run(manifest, "app");
+        AssertClean(r);
+        Assert.Contains("RustLibrary.Load(\"app\"", r.Source);
+        Assert.Contains("namespace App;", r.Source);
+        Assert.DoesNotContain("Pinned", r.Source);
+
+        var other = Run(manifest, "other");
+        Assert.Contains("RustLibrary.Load(\"other\"", other.Source);
+        Assert.Contains("class Pinned", other.Source);
+    }
+
+    [Fact]
+    public void ImplsJoinStructsByCrate()
+    {
+        // Same struct name in two crates of one library: each impl binds to its own struct only.
+        var r = Run(Manifest(
+            Struct("Engine", "app", crate: "a"), Impl("Engine", "a", Ctor),
+            Struct("Engine2", "app", crate: "b"), Impl("Engine", "b", M("orphan"))));
+        Assert.Equal("TFY003", Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.DoesNotContain("Orphan", r.Source);
+    }
+
+    [Fact]
+    public void TypeSurface_Compiles_AndExposesIdiomaticApi()
+    {
+        const string user = """
+            using Demo;
+            using Demo.Geometry;
+            using Demo.Levels;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    var p = new Point(1, 2);
+                    p.X += 1;
+                    Point moved = e.MoveBy(p, new Segment(3, p, new Point { Y = 5 }));
+                    using System.Buffers.IMemoryOwner<Point> pts = e.Points(new[] { p }, new[] { moved });
+                    using var pts2 = await e.PointsAsync(new[] { p }, new[] { moved }, ct);
+                    Shape s = e.Shape(Shape.Square, Level.Low);
+                    Level l = await e.LevelAsync(Shape.Circle, ct);
+                    int? half = e.Opt(null, true, null, new byte[] { 1 }, p, Shape.Circle);
+                    half = e.Opt(3, null, "x", null, null, null);
+                    string? name = await e.OptAsync(1, null, new System.ReadOnlyMemory<byte>(new byte[2]), ct);
+                    bool? b = e.OptBool();
+                    using System.Buffers.IMemoryOwner<byte>? bytes = e.OptBytes();
+                    using System.Buffers.IMemoryOwner<Point>? optPoints = e.OptPoints();
+                    Point? op = await e.OptPointAsync(ct);
+                    Shape? os = e.OptShape();
+                    string[] words = e.Words("a b");
+                    words = await e.WordsAsync(ct);
+                    await foreach (Point q in e.PointsStream(null, ct)) { }
+                    await foreach (string? q in e.NamesStream(ct)) { }
+                    string v = DemoFunctions.Version();
+                    int sum = await DemoFunctions.AddAsync(1, 2, ct);
+                    Point o = Geo.Origin();
+                    System.GC.KeepAlive(NativeMethods.Library);
+                }
+            }
+            """;
+        var r = Run(Manifest(TypeShapes()), userCode: user);
+        AssertClean(r);
+    }
+
+    [Fact]
+    public void Records_AreSequentialStructs_CheckedAgainstRustAtLoad()
+    {
+        var r = Run(Manifest(TypeShapes()));
+        AssertClean(r);
+        Assert.Contains("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]\npublic partial struct Point", r.Source);
+        Assert.Contains("private global::Demo.Point _from;", r.Source);
+        Assert.Contains("public double X { readonly get => _x; set => _x = value; }", r.Source);
+        Assert.Contains("/// field &lt;doc&gt;", r.Source);
+        Assert.Contains("return new nuint[] { (nuint)sizeof(Segment), (nuint)((byte*)&value._kind - start), (nuint)((byte*)&value._from - start), (nuint)((byte*)&value._to - start) };", r.Source);
+        Assert.Contains("RecordLayout.Check(library, \"tfy_demo__Point__layout\", \"Demo.Point\", global::Demo.Point.__TaskferryLayout());", r.Source);
+        // Runtime layout of the generated struct.
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Fact]
+    public void Enums_KeepUnderlyingTypeAndValues()
+    {
+        var r = Run(Manifest(TypeShapes()));
+        AssertClean(r);
+        Assert.Contains("public enum Shape : byte\n{\n    @Circle = 1,\n    @Square = 4,\n}", r.Source);
+        Assert.Contains("public enum Level : long", r.Source);
+        Assert.Contains("@Low = -9223372036854775808,", r.Source);
+        Assert.Contains("@Max = 18446744073709551615,", r.Source);
+        // Enums cross as themselves (blittable), validated on the Rust side.
+        Assert.Contains("delegate* unmanaged[Cdecl]<nint, global::Demo.Shape, global::Demo.Levels.Level, global::Taskferry.Runtime.FfiOutcome<global::Demo.Shape>*, void>", r.Source);
+    }
+
+    [Fact]
+    public void OptionParameters_PassAFlagAndAValue()
+    {
+        var r = Run(Manifest(TypeShapes()));
+        AssertClean(r);
+        Assert.Contains("public unsafe int? Opt(int? @a, bool? @b, string? @c, global::System.ReadOnlyMemory<byte>? @d, global::Demo.Point? @e, global::Demo.Shape? @f)", r.Source);
+        Assert.Contains("(byte)(@a.HasValue ? 1 : 0), @a.GetValueOrDefault()", r.Source);
+        Assert.Contains("(byte)(@c is null ? 0 : 1), new global::Taskferry.Runtime.FfiReadOnlySlice(__p_c_ptr, __p_c?.Length ?? 0)", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.FfiOutcome<global::Taskferry.Runtime.FfiOption<int>>", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.StringArrayConverter", r.Source);
+    }
+
+    [Fact]
+    public void Namespaces_FromAttribute_ThenTaskferryNamespace_ThenLibrary()
+    {
+        string manifest = Manifest(TypeShapes());
+        var byDefault = Run(manifest);
+        Assert.Contains("namespace Demo;\n\n/// <summary>Free functions exported by the <c>demo</c> native library.</summary>\npublic static partial class DemoFunctions", byDefault.Source);
+        Assert.Contains("namespace Demo.Geometry;\n\n/// <summary>Free functions exported by the <c>demo</c> native library.</summary>\npublic static partial class Geo", byDefault.Source);
+
+        const string user = """
+            using Acme.Tokenize;
+            static class Use
+            {
+                static void Go()
+                {
+                    using var e = Engine.Create();
+                    Point p = Demo.Geometry.Geo.Origin();
+                    System.GC.KeepAlive(Demo.Levels.Level.High);
+                    string v = DemoFunctions.Version();
+                    System.GC.KeepAlive(NativeMethods.Library);
+                }
+            }
+            """;
+        var overridden = Run(manifest, userCode: user, taskferryNamespace: "Acme.Tokenize");
+        AssertClean(overridden);
+        Assert.DoesNotContain("namespace Demo;", overridden.Source);
+    }
+
+    [Fact]
+    public void TypeNamedLikeItsNamespace_ReportsTfy005()
+    {
+        // crate `tokenizer` + struct `Tokenizer`: `Tokenizer.Create()` would bind to the namespace.
+        string manifest = Manifest(Struct("Tokenizer", "tokenizer"), Impl("Tokenizer", "tokenizer", Ctor));
+        var r = Run(manifest);
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY005", d.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+        Assert.Contains("TaskferryNamespace", d.GetMessage());
+
+        // The suggested fix: `Tokenizer.Create()` now binds to the class.
+        const string user = "using Acme.Text; static class Use { static void Go() { using var t = Tokenizer.Create(); } }";
+        AssertClean(Run(manifest, userCode: user, taskferryNamespace: "Acme.Text"));
+    }
+
+    [Fact]
+    public void UnknownType_ReportsTfy006_AndSkipsOnlyThatMember()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("take", ps: [("p", "Ghost")]), M("add")),
+            Record("Holder", fields: [("g", "Ghost")]),
+            Function(M("ghost", self: false, ret: "option<Ghost>"))));
+        Assert.Equal(["TFY006", "TFY006", "TFY006"], r.GeneratorDiagnostics.Select(d => d.Id).Order());
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.Contains(" Add()", r.Source);
+        Assert.DoesNotContain("Take(", r.Source);
+        Assert.DoesNotContain("struct Holder", r.Source);
+    }
+
+    [Fact]
+    public void DuplicateType_ReportsTfy007()
+    {
+        var r = Run(Manifest(Struct("Engine"), Record("Engine", fields: [("x", "u8")]), Function(M("f", self: false), cls: "Engine")));
+        Assert.Equal(["TFY007", "TFY007"], r.GeneratorDiagnostics.Select(d => d.Id));
+        Assert.Empty(r.CompileDiagnostics);
+    }
+
+    [Theory]
+    [InlineData("""{"version":3,"entries":[""", "truncated")]
+    [InlineData("""{"version":3,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
+    [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
+    [InlineData("""{"version":3,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":3,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("", "truncated")]
+    public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
+    {
+        var r = Run(manifest);
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY001", d.Id);
+        Assert.Contains(message, d.GetMessage());
+        Assert.Equal(ManifestPath, d.Location.GetLineSpan().Path);
+        Assert.Empty(r.Generated);
+    }
+
+    [Fact]
+    public void ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall()
+    {
+        string native = FindExampleLibrary();
+        // The real manifest plus one method the library does not export (a stale entry).
+        string real = File.ReadAllText(Path.Combine(Path.GetDirectoryName(native)!, "taskferry-bindings.json"));
+        int insertAt = real.IndexOf("\"methods\":[", real.IndexOf("\"struct\":\"StressOps\"", StringComparison.Ordinal), StringComparison.Ordinal) + "\"methods\":[".Length;
+        string stale = real.Insert(insertAt,
+            """{"name":"ghost","symbol":"tfy_taskferry_example__StressOps__ghost_deadbeef","kind":"sync","has_self":true,"params":[],"ret":"i32","doc":""},""");
+
+        var r = Run(stale, "taskferry_example");
+        AssertClean(r);
+        // NativeLibrary.Load probes next to the assembly, so put both in a fresh directory.
+        string dir = Directory.CreateTempSubdirectory("tfy-gen-").FullName;
+        File.Copy(native, Path.Combine(dir, Path.GetFileName(native)));
+        string dll = Path.Combine(dir, "Consumer.dll");
+        Assert.True(r.Output.Emit(dll).Success);
+        Assembly asm = Assembly.LoadFrom(dll);
+
+        Type ops = asm.GetType("TaskferryExample.StressOps", throwOnError: true)!;
+        using var instance = (IDisposable)ops.GetMethod("Create")!.Invoke(null, null)!;
+        Assert.Equal(5, ops.GetMethod("Add")!.Invoke(instance, [2, 3]));
+
+        var e = Assert.Throws<TargetInvocationException>(() => ops.GetMethod("Ghost")!.Invoke(instance, null));
+        var missing = Assert.IsType<EntryPointNotFoundException>(e.InnerException);
+        Assert.Contains("tfy_taskferry_example__StressOps__ghost_deadbeef", missing.Message);
+        Assert.Contains("Rebuild the Rust crate", missing.Message);
+
+        // The library (and every other binding) keeps working.
+        Assert.Equal(7, ops.GetMethod("Add")!.Invoke(instance, [3, 4]));
+    }
+
+    /// <summary><c>target/release</c> cdylib built by <c>cargo build --release</c> (scripts/verify.sh runs it first).</summary>
+    private static string FindExampleLibrary()
+    {
+        string file = OperatingSystem.IsWindows() ? "taskferry_example.dll"
+            : OperatingSystem.IsMacOS() ? "libtaskferry_example.dylib" : "libtaskferry_example.so";
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Cargo.lock")))
+            {
+                string path = Path.Combine(dir.FullName, "target", "release", file);
+                Assert.True(File.Exists(path), $"{path} not found: run `cargo build --release` first");
+                return path;
+            }
+        }
+        throw new InvalidOperationException("repository root (Cargo.lock) not found");
+    }
+}

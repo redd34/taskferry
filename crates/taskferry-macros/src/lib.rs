@@ -1,5 +1,26 @@
-//! `#[dotnet_export]`: generates `extern "C"` shims for a struct / impl block
-//! and records their schema for the C# source generator.
+//! `#[dotnet_export]`: generates `extern "C"` shims for a struct / impl block / record /
+//! enum / free function and records their schema for the C# source generator.
+//!
+//! * A struct without `#[repr(C)]` is an opaque handle (a C# `SafeHandle` class); its
+//!   `#[dotnet_export] impl` block's `pub` methods are bound.
+//! * A `#[repr(C)] #[derive(Clone, Copy)]` struct of primitives / records is a record,
+//!   passed by value (a C# `struct` with the same layout).
+//! * A fieldless enum with an explicit integer `#[repr]` becomes a C# `enum`.
+//! * A free `fn` becomes a static method of a C# static class.
+//!
+//! Arguments:
+//!
+//! * `library = "name"` (structs, records, enums, functions): the native library .NET loads
+//!   (default: the crate being compiled). Use it when the exports live in an rlib that a
+//!   separate, thin cdylib re-exports (`pub use core::*;`).
+//! * `namespace = "Acme.Tokenize"` (same items): the C# namespace (default: the MSBuild
+//!   `TaskferryNamespace` property, else the PascalCase library name).
+//! * `class = "Name"` (functions): the C# static class (default `<Library>Functions`).
+//!
+//! Helper attributes on methods / functions (removed from the emitted item):
+//!
+//! * `#[taskferry(skip)]`: do not export this `pub` method.
+//! * `#[taskferry(blocking)]`: run this `async fn` on Tokio's blocking pool (CPU-bound work).
 
 mod codegen_meta;
 mod codegen_rust;
@@ -7,25 +28,140 @@ mod parser;
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, Item};
+use syn::{parse_macro_input, ImplItem, Item, LitStr};
+
+use parser::ExportArgs;
+
+fn name_arg(lit: LitStr, ok: impl Fn(&str) -> bool, expected: &str) -> syn::Result<LitStr> {
+    if ok(&lit.value()) {
+        Ok(lit)
+    } else {
+        Err(syn::Error::new(lit.span(), format!("expected {expected}")))
+    }
+}
+
+fn is_ident(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 
 #[proc_macro_attribute]
-pub fn dotnet_export(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(item as Item);
-    let extra = match &item {
-        Item::Struct(s) => parser::parse_struct(s).map(|export| {
-            codegen_meta::emit_struct(&export);
-            codegen_rust::struct_shims(&export.name)
-        }),
-        Item::Impl(i) => parser::parse_impl(i).map(|export| {
-            codegen_meta::emit_impl(&export);
-            codegen_rust::impl_shims(&export)
+pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut args = ExportArgs::default();
+    let parser = syn::meta::parser(|meta| {
+        let slot = if meta.path.is_ident("library") {
+            &mut args.library
+        } else if meta.path.is_ident("namespace") {
+            &mut args.namespace
+        } else if meta.path.is_ident("class") {
+            &mut args.class
+        } else {
+            return Err(meta.error(
+                "unsupported #[dotnet_export] argument; expected `library = \"..\"`, `namespace = \"..\"` or `class = \"..\"`",
+            ));
+        };
+        let lit: LitStr = meta.value()?.parse()?;
+        let lit = if meta.path.is_ident("library") {
+            name_arg(
+                lit,
+                |v| {
+                    !v.is_empty()
+                        && v.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+                },
+                "a native library name such as \"my_engine\"",
+            )?
+        } else if meta.path.is_ident("namespace") {
+            name_arg(
+                lit,
+                |v| v.split('.').all(is_ident),
+                "a C# namespace such as \"Acme.Tokenize\"",
+            )?
+        } else {
+            name_arg(lit, is_ident, "a C# class name such as \"Tokenize\"")?
+        };
+        *slot = Some(lit);
+        Ok(())
+    });
+    parse_macro_input!(attr with parser);
+
+    let mut item = parse_macro_input!(item as Item);
+    let extra = expand(&mut item, &args).unwrap_or_else(|e| e.to_compile_error());
+    quote!(#item #extra).into()
+}
+
+fn misplaced(lit: &Option<LitStr>, message: &str) -> syn::Result<()> {
+    match lit {
+        Some(lit) => Err(syn::Error::new(lit.span(), message)),
+        None => Ok(()),
+    }
+}
+
+/// Parses `item`, strips helper attributes from it (so it can be re-emitted even on
+/// error) and returns the generated shims.
+fn expand(item: &mut Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream> {
+    let result = shims(item, args);
+    match item {
+        Item::Impl(i) => {
+            for it in &mut i.items {
+                if let ImplItem::Fn(f) = it {
+                    parser::strip_helpers(&mut f.attrs);
+                }
+            }
+        }
+        Item::Fn(f) => parser::strip_helpers(&mut f.attrs),
+        _ => {}
+    }
+    result
+}
+
+fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream> {
+    match item {
+        Item::Struct(s) => {
+            misplaced(&args.class, "`class = ..` only applies to free functions")?;
+            if parser::is_record(s)? {
+                parser::parse_record(s).map(|export| {
+                    codegen_meta::emit_record(&export, args);
+                    codegen_rust::record_shims(&export)
+                })
+            } else {
+                parser::parse_struct(s).map(|export| {
+                    codegen_meta::emit_struct(&export, args);
+                    codegen_rust::struct_shims(&export.name)
+                })
+            }
+        }
+        Item::Enum(e) => {
+            misplaced(&args.class, "`class = ..` only applies to free functions")?;
+            parser::parse_enum(e).map(|export| {
+                codegen_meta::emit_enum(&export, args);
+                codegen_rust::enum_shims(&export)
+            })
+        }
+        Item::Impl(i) => {
+            misplaced(
+                &args.library,
+                "`library = ..` belongs on the #[dotnet_export] struct, not its impl block",
+            )?;
+            misplaced(
+                &args.namespace,
+                "`namespace = ..` belongs on the #[dotnet_export] struct, not its impl block",
+            )?;
+            misplaced(&args.class, "`class = ..` only applies to free functions")?;
+            parser::parse_impl(i).map(|export| {
+                codegen_meta::emit_impl(&export);
+                codegen_rust::impl_shims(&export)
+            })
+        }
+        Item::Fn(f) => parser::parse_fn(f).map(|m| {
+            codegen_meta::emit_function(&m, args);
+            codegen_rust::function_shim(&m)
         }),
         other => Err(syn::Error::new_spanned(
             other,
-            "#[dotnet_export] supports structs and inherent impl blocks",
+            "#[dotnet_export] supports structs, enums, inherent impl blocks and free functions",
         )),
     }
-    .unwrap_or_else(|e| e.to_compile_error());
-    quote!(#item #extra).into()
 }

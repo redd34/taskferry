@@ -1,0 +1,5 @@
+error: `Vec<String>` parameters are not supported yet (only returns); pass one `String` with a separator
+ --> tests/ui/vec_string_param.rs:8:32
+  |
+8 |     pub fn count(&self, words: Vec<String>) -> usize {
+  |                                ^^^^^^^^^^^

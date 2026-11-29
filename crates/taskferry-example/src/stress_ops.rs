@@ -1,12 +1,14 @@
 //! Deliberate panics, delays, large buffers and cancellations for the .NET torture tests.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::{stream, Stream, StreamExt};
 use taskferry_core::{RustError, RustResult};
 use taskferry_macros::dotnet_export;
+use tokio::sync::watch;
 
 /// Increments `counter` when dropped while still armed.
 struct DropCounter {
@@ -22,24 +24,46 @@ impl Drop for DropCounter {
     }
 }
 
+/// Increments a counter on creation and decrements it on drop (completed or aborted).
+struct InFlight(Arc<AtomicU64>);
+
+impl InFlight {
+    fn enter(counter: &Arc<AtomicU64>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Stress and diagnostics operations used by the verification suite.
 #[dotnet_export]
 #[derive(Default)]
 pub struct StressOps {
     stream_drops: Arc<AtomicU64>,
     aborted: Arc<AtomicU64>,
+    started: Arc<AtomicU64>,
+    stream_waiting: Arc<AtomicU64>,
     last_buffer: AtomicUsize,
 }
 
 impl StressOps {
     fn xor(&self, data: &[u8]) -> Vec<u8> {
         let out: Vec<u8> = data.iter().map(|b| b ^ 0xFF).collect();
-        self.last_buffer.store(out.as_ptr() as usize, Ordering::SeqCst);
+        self.last_buffer
+            .store(out.as_ptr() as usize, Ordering::SeqCst);
         out
     }
 
     fn drop_counter(&self) -> DropCounter {
-        DropCounter { counter: self.stream_drops.clone(), armed: true }
+        DropCounter {
+            counter: self.stream_drops.clone(),
+            armed: true,
+        }
     }
 }
 
@@ -89,7 +113,11 @@ impl StressOps {
 
     /// Sleeps for `millis`, then returns it. Cancellation is counted by `aborted_count`.
     pub async fn delay_async(&self, millis: u64) -> u64 {
-        let mut aborted = DropCounter { counter: self.aborted.clone(), armed: true };
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let mut aborted = DropCounter {
+            counter: self.aborted.clone(),
+            armed: true,
+        };
         tokio::time::sleep(Duration::from_millis(millis)).await;
         aborted.armed = false;
         millis
@@ -99,6 +127,17 @@ impl StressOps {
     pub fn aborted_count(&self) -> u64 {
         self.aborted.load(Ordering::SeqCst)
     }
+
+    /// Number of `delay_async` bodies that started running.
+    pub fn started_count(&self) -> u64 {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Does nothing (per-call overhead benchmark).
+    pub fn noop(&self) {}
+
+    /// Does nothing on Tokio (per-call async overhead benchmark).
+    pub async fn noop_async(&self) {}
 
     /// Address Rust sees for `data` (zero-copy input verification).
     pub fn slice_addr(&self, data: &[u8]) -> usize {
@@ -143,13 +182,215 @@ impl StressOps {
         })
     }
 
+    /// Yields `0..fast` immediately, then one item per `slow_ms`. While it sleeps for an item,
+    /// `stream_waiting` is 1, so a test can tell that a pull is pending inside Rust.
+    pub fn slow_stream(&self, fast: u32, slow_ms: u64) -> impl Stream<Item = RustResult<u32>> {
+        let guard = self.drop_counter();
+        let waiting = self.stream_waiting.clone();
+        stream::unfold(0u32, move |i| {
+            let waiting = waiting.clone();
+            async move {
+                if i >= fast {
+                    let _pending = InFlight::enter(&waiting);
+                    tokio::time::sleep(Duration::from_millis(slow_ms)).await;
+                }
+                Some((Ok(i), i + 1))
+            }
+        })
+        .map(move |item| {
+            let _ = &guard;
+            item
+        })
+    }
+
+    /// Number of `slow_stream` pulls currently sleeping inside Rust.
+    pub fn stream_waiting(&self) -> u64 {
+        self.stream_waiting.load(Ordering::SeqCst)
+    }
+
     /// Yields 0, 1 and then an error.
     pub fn failing_stream(&self) -> impl Stream<Item = RustResult<u32>> {
         stream::iter(vec![Ok(0), Ok(1), Err(RustError::new("stream failed"))])
     }
 
-    /// Number of `count_stream` / `tick_stream` streams dropped so far.
+    /// Number of `count_stream` / `tick_stream` / `slow_stream` streams dropped so far.
     pub fn stream_drops(&self) -> u64 {
         self.stream_drops.load(Ordering::SeqCst)
     }
+}
+
+static GATE_DROPS: AtomicU64 = AtomicU64::new(0);
+
+/// Bumped by [`Gate::open_all`]; opens every gate created before the bump.
+fn open_all_epoch() -> &'static watch::Sender<u64> {
+    static EPOCH: OnceLock<watch::Sender<u64>> = OnceLock::new();
+    EPOCH.get_or_init(|| watch::channel(0).0)
+}
+
+/// A Rust-side barrier: async calls park on it until [`Gate::open`], so a test can hold
+/// thousands of calls (and their pinned inputs) in flight at the same time.
+#[dotnet_export]
+pub struct Gate {
+    open: watch::Sender<bool>,
+    epoch: u64,
+    in_flight: Arc<AtomicU64>,
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        GATE_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Gate {
+    async fn wait_open(&self) {
+        let mut own = self.open.subscribe();
+        let mut all = open_all_epoch().subscribe();
+        // Both senders outlive this future (one in `self`, one static), so neither wait can fail.
+        tokio::select! {
+            _ = own.wait_for(|open| *open) => {}
+            _ = all.wait_for(|epoch| *epoch > self.epoch) => {}
+        }
+    }
+}
+
+#[dotnet_export]
+impl Gate {
+    pub fn new() -> Self {
+        Self {
+            open: watch::channel(false).0,
+            epoch: *open_all_epoch().borrow(),
+            in_flight: Arc::default(),
+        }
+    }
+
+    /// Releases every parked call (and all later ones).
+    pub fn open(&self) {
+        self.open.send_replace(true);
+    }
+
+    /// Opens every gate that exists now, including ones whose .NET handle is already disposed.
+    pub fn open_all() {
+        open_all_epoch().send_modify(|epoch| *epoch += 1);
+    }
+
+    /// Calls currently running on Tokio (parked or computing).
+    pub fn in_flight(&self) -> u64 {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Number of `Gate` values dropped in this process.
+    pub fn drops() -> u64 {
+        GATE_DROPS.load(Ordering::SeqCst)
+    }
+
+    /// FNV-1a 64 of `len || data`, read from the pinned input only after the gate opens.
+    pub async fn checksum_when_open(&self, data: &[u8]) -> u64 {
+        let _in_flight = InFlight::enter(&self.in_flight);
+        self.wait_open().await;
+        fnv1a(data)
+    }
+
+    /// Address Rust reads `data` at, observed after the gate opens.
+    pub async fn addr_when_open(&self, data: &[u8]) -> u64 {
+        let _in_flight = InFlight::enter(&self.in_flight);
+        self.wait_open().await;
+        data.as_ptr() as u64
+    }
+}
+
+fn fnv1a(data: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &b in (data.len() as u64).to_le_bytes().iter().chain(data) {
+        hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+// --- Hand-written exports: the baselines for `FfiBenchmarks` -------------------------------
+
+/// Counts every byte the cdylib allocates, so benchmarks can report native allocations.
+struct CountingAlloc;
+
+static ALLOCATED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: forwards every call to `System` unchanged; only adds a relaxed counter update.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` was allocated by `System` (via this allocator) with `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATED_BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
+        // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+/// Total bytes ever allocated by this library.
+#[no_mangle]
+pub extern "C" fn taskferry_bench_allocated_bytes() -> u64 {
+    ALLOCATED_BYTES.load(Ordering::Relaxed)
+}
+
+/// Does nothing: raw P/Invoke overhead.
+#[no_mangle]
+pub extern "C" fn taskferry_bench_noop() {}
+
+/// Writes `input[i] ^ 0xFF` into the caller's `output` (pinned span in, caller-provided span out).
+///
+/// # Safety
+/// `input` and `output` are valid for `len` bytes (or `len == 0`) and do not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn taskferry_bench_xor_into(input: *const u8, output: *mut u8, len: usize) {
+    if len == 0 {
+        return;
+    }
+    // SAFETY: caller contract: both pointers are valid for `len` bytes and disjoint.
+    let (input, output) = unsafe {
+        (
+            std::slice::from_raw_parts(input, len),
+            std::slice::from_raw_parts_mut(output, len),
+        )
+    };
+    for (o, i) in output.iter_mut().zip(input) {
+        *o = i ^ 0xFF;
+    }
+}
+
+/// Returns a new Rust buffer of `len` bytes holding `input[i] ^ 0xFF`; free it with
+/// `taskferry_bench_free`. The classic "native returns a buffer, caller copies it" shape.
+///
+/// # Safety
+/// `input` is valid for `len` bytes (or `len == 0`).
+#[no_mangle]
+pub unsafe extern "C" fn taskferry_bench_xor_alloc(input: *const u8, len: usize) -> *mut u8 {
+    let input = if len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: caller contract.
+        unsafe { std::slice::from_raw_parts(input, len) }
+    };
+    let out: Box<[u8]> = input.iter().map(|b| b ^ 0xFF).collect();
+    Box::into_raw(out) as *mut u8
+}
+
+/// Frees a buffer returned by `taskferry_bench_xor_alloc`.
+///
+/// # Safety
+/// `ptr`/`len` come from one `taskferry_bench_xor_alloc` call and are freed exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn taskferry_bench_free(ptr: *mut u8, len: usize) {
+    // SAFETY: caller contract: reconstructs the exact `Box<[u8]>` leaked above.
+    drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) });
 }
