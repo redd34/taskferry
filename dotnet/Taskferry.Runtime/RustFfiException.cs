@@ -23,9 +23,16 @@ public unsafe struct FfiError
     /// <summary>Decodes and frees the message. Must be called at most once.</summary>
     public readonly Exception ToException(CancellationToken cancellationToken = default)
     {
-        // SAFETY: Message is a Rust-owned UTF-8 buffer valid until Free().
-        string message = Message.Ptr == null ? "" : Encoding.UTF8.GetString((byte*)Message.Ptr, checked((int)Message.Len));
-        Message.Free();
+        string message;
+        try
+        {
+            // SAFETY: Message is a Rust-owned UTF-8 buffer valid until Free().
+            message = Message.Ptr == null ? "" : Encoding.UTF8.GetString((byte*)Message.Ptr, checked((int)Message.Len));
+        }
+        finally
+        {
+            Message.Free();
+        }
         return Code == (int)RustErrorCode.Cancelled
             ? new OperationCanceledException(cancellationToken)
             : new RustFfiException(message, (RustErrorCode)Code);
