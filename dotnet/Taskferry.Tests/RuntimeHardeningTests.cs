@@ -168,15 +168,32 @@ public class RuntimeHardeningTests
     private static unsafe nint TickStream(StressOps ops, ulong intervalMs)
     {
         FfiOutcome<nint> outcome = default;
-        NativeMethods.StressOps_tick_stream(ops.DangerousGetHandle(), intervalMs, &outcome);
+        var open = (delegate* unmanaged[Cdecl]<nint, ulong, FfiOutcome<nint>*, void>)Export("StressOps", "tick_stream");
+        open(ops.DangerousGetHandle(), intervalMs, &outcome);
         return outcome.Unwrap();
     }
 
     private static unsafe nint CountStream(StressOps ops)
     {
         FfiOutcome<nint> outcome = default;
-        NativeMethods.StressOps_count_stream(ops.DangerousGetHandle(), 1, &outcome);
+        var open = (delegate* unmanaged[Cdecl]<nint, uint, FfiOutcome<nint>*, void>)Export("StressOps", "count_stream");
+        open(ops.DangerousGetHandle(), 1, &outcome);
         return outcome.Unwrap();
+    }
+
+    /// <summary>
+    /// Resolves a generated export by its stable prefix: symbols are
+    /// <c>tfy_&lt;crate&gt;__&lt;Struct&gt;__&lt;fn&gt;_&lt;sighash&gt;</c> and the generator keeps one
+    /// cache field per symbol in <c>__TaskferryNative</c>.
+    /// </summary>
+    private static nint Export(string type, string method)
+    {
+        string prefix = $"__s_tfy_taskferry_example__{type}__{method}_";
+        FieldInfo field = typeof(StressOps).Assembly.GetTypes()
+            .Single(t => t.Name == "__TaskferryNative")
+            .GetFields(BindingFlags.NonPublic | BindingFlags.Static)
+            .Single(f => f.Name.StartsWith(prefix, StringComparison.Ordinal) && f.Name.Length == prefix.Length + 8);
+        return NativeMethods.Library.GetExport(field.Name["__s_".Length..]);
     }
 
     private static RustAsyncEnumerator<TNative, T, TConv> OpenEnumerator<TNative, T, TConv>(nint cursor)
