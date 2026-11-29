@@ -41,7 +41,9 @@ fn name_arg(lit: LitStr, ok: impl Fn(&str) -> bool, expected: &str) -> syn::Resu
 }
 
 fn is_ident(s: &str) -> bool {
-    s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    s.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
@@ -64,11 +66,19 @@ pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
         let lit = if meta.path.is_ident("library") {
             name_arg(
                 lit,
-                |v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)),
+                |v| {
+                    !v.is_empty()
+                        && v.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+                },
                 "a native library name such as \"my_engine\"",
             )?
         } else if meta.path.is_ident("namespace") {
-            name_arg(lit, |v| v.split('.').all(is_ident), "a C# namespace such as \"Acme.Tokenize\"")?
+            name_arg(
+                lit,
+                |v| v.split('.').all(is_ident),
+                "a C# namespace such as \"Acme.Tokenize\"",
+            )?
         } else {
             name_arg(lit, is_ident, "a C# class name such as \"Tokenize\"")?
         };
@@ -131,8 +141,14 @@ fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream
             })
         }
         Item::Impl(i) => {
-            misplaced(&args.library, "`library = ..` belongs on the #[dotnet_export] struct, not its impl block")?;
-            misplaced(&args.namespace, "`namespace = ..` belongs on the #[dotnet_export] struct, not its impl block")?;
+            misplaced(
+                &args.library,
+                "`library = ..` belongs on the #[dotnet_export] struct, not its impl block",
+            )?;
+            misplaced(
+                &args.namespace,
+                "`namespace = ..` belongs on the #[dotnet_export] struct, not its impl block",
+            )?;
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
             parser::parse_impl(i).map(|export| {
                 codegen_meta::emit_impl(&export);

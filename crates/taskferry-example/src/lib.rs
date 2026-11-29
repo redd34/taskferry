@@ -9,7 +9,9 @@ mod types_ops;
 use std::ffi::c_void;
 
 use taskferry_core::runtime::CancelCell;
-use taskferry_core::{spawn_task, CompletionCallback, CompletionGuard, FfiOwnedSlice, FfiReadOnlySlice};
+use taskferry_core::{
+    spawn_task, CompletionCallback, CompletionGuard, FfiOwnedSlice, FfiReadOnlySlice,
+};
 
 /// Phase-1 hand-wired export (no macro): what `#[dotnet_export]` generates for
 /// `async fn(data: &[u8]) -> Vec<u8>`. Kept as a test of the core ABI on its own.

@@ -13,18 +13,25 @@ use std::task::{Context, Poll};
 use futures::{FutureExt, Stream, StreamExt};
 use tokio::sync::Mutex;
 
-use crate::memory::{FfiOutcome, IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_END_OF_STREAM, CODE_PANIC};
+use crate::memory::{
+    FfiOutcome, IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_END_OF_STREAM, CODE_PANIC,
+};
 use crate::panic::{guarded_drop, panic_message};
 use crate::runtime::{runtime, CancellationToken};
 use crate::task_bridge::{spawn_task_with, CompletionCallback, CompletionGuard};
-
 
 type BoxStream<T> = Pin<Box<dyn Stream<Item = RustResult<T>> + Send>>;
 
 /// Item-type-erased cursor operations, so the exported functions are not generic.
 trait Cursor: Send + Sync {
     fn spawn_next(self: Arc<Self>, state: *mut c_void, callback: CompletionCallback);
-    fn spawn_next_batch(self: Arc<Self>, buf: *mut c_void, max: usize, state: *mut c_void, callback: CompletionCallback);
+    fn spawn_next_batch(
+        self: Arc<Self>,
+        buf: *mut c_void,
+        max: usize,
+        state: *mut c_void,
+        callback: CompletionCallback,
+    );
     fn cancel(&self);
 }
 
@@ -129,7 +136,9 @@ impl<T: IntoFfi> TypedCursor<T> {
     /// non-item; an error is stashed for the next pull (the end is implied by `stream == None`).
     fn fill(&self, slot: &mut Slot<T>, buf: *mut T::Ffi, mut count: usize, max: usize) -> usize {
         while count < max {
-            let Some(item) = self.poll_ready(slot) else { break };
+            let Some(item) = self.poll_ready(slot) else {
+                break;
+            };
             match Self::settle(slot, item) {
                 Ok(value) => {
                     // SAFETY: `buf` has room for `max` items and is owned by the pull (caller contract).
@@ -162,7 +171,10 @@ impl<T: IntoFfi> TypedCursor<T> {
 }
 
 /// Runs a pull's fast path on the calling thread; `Some` completes `guard` inline.
-fn fast<R: IntoFfi>(guard: CompletionGuard<R::Ffi>, f: impl FnOnce() -> Option<RustResult<R>>) -> Option<CompletionGuard<R::Ffi>> {
+fn fast<R: IntoFfi>(
+    guard: CompletionGuard<R::Ffi>,
+    f: impl FnOnce() -> Option<RustResult<R>>,
+) -> Option<CompletionGuard<R::Ffi>> {
     let ready = {
         let _context = runtime().enter();
         // Catches a panicking `Drop` in `settle` (the poll itself is caught inside).
@@ -181,7 +193,9 @@ impl<T: IntoFfi + Send + 'static> Cursor for TypedCursor<T> {
     fn spawn_next(self: Arc<Self>, state: *mut c_void, callback: CompletionCallback) {
         // SAFETY: .NET passes its enumerator's GCHandle and static callback per pull.
         let guard = unsafe { CompletionGuard::<T::Ffi>::new(state, callback) };
-        let Some(guard) = fast(guard, || self.try_ready()) else { return };
+        let Some(guard) = fast(guard, || self.try_ready()) else {
+            return;
+        };
         let work = async move {
             let mut slot = self.slot.lock().await;
             let item = self.next_item(&mut slot).await;
@@ -192,11 +206,19 @@ impl<T: IntoFfi + Send + 'static> Cursor for TypedCursor<T> {
         spawn_task_with::<T, _>(guard, None, work, false);
     }
 
-    fn spawn_next_batch(self: Arc<Self>, buf: *mut c_void, max: usize, state: *mut c_void, callback: CompletionCallback) {
+    fn spawn_next_batch(
+        self: Arc<Self>,
+        buf: *mut c_void,
+        max: usize,
+        state: *mut c_void,
+        callback: CompletionCallback,
+    ) {
         // SAFETY: as in `spawn_next`; the outcome is the number of items written.
         let guard = unsafe { CompletionGuard::<usize>::new(state, callback) };
         let buf = SendPtr(buf as *mut T::Ffi);
-        let Some(guard) = fast(guard, || self.try_ready_batch(buf.get(), max)) else { return };
+        let Some(guard) = fast(guard, || self.try_ready_batch(buf.get(), max)) else {
+            return;
+        };
         let work = async move {
             let mut slot = self.slot.lock().await;
             let item = self.next_item(&mut slot).await;
@@ -232,7 +254,13 @@ impl FfiStreamCursor {
         S: Stream<Item = Result<T, E>> + Send + 'static,
     {
         let stream: BoxStream<T> = Box::pin(stream.map(|r| r.map_err(Into::into)));
-        let cursor = TypedCursor { slot: Mutex::new(Slot { stream: Some(stream), stash: None }), token: CancellationToken::new() };
+        let cursor = TypedCursor {
+            slot: Mutex::new(Slot {
+                stream: Some(stream),
+                stash: None,
+            }),
+            token: CancellationToken::new(),
+        };
         Box::into_raw(Box::new(FfiStreamCursor(Arc::new(cursor)))) as *const c_void
     }
 }
@@ -274,9 +302,14 @@ pub unsafe extern "C" fn taskferry_stream_next_batch(
     if max == 0 {
         // SAFETY: .NET's state/callback pair; fires once with the error.
         let guard = unsafe { CompletionGuard::<usize>::new(state, callback) };
-        return guard.complete(FfiOutcome::err(RustError::new("taskferry_stream_next_batch: max must be >= 1")));
+        return guard.complete(FfiOutcome::err(RustError::new(
+            "taskferry_stream_next_batch: max must be >= 1",
+        )));
     }
-    unsafe { &*cursor }.0.clone().spawn_next_batch(buf, max, state, callback);
+    unsafe { &*cursor }
+        .0
+        .clone()
+        .spawn_next_batch(buf, max, state, callback);
 }
 
 /// # Safety
@@ -340,7 +373,11 @@ mod tests {
         assert_eq!(pull(cursor), (0, CODE_PANIC));
         assert_eq!(pull(cursor), (0, CODE_END_OF_STREAM));
         assert_eq!(pull(cursor), (0, CODE_END_OF_STREAM));
-        assert_eq!(POLLS.load(Ordering::SeqCst), 2, "poisoned stream was polled again");
+        assert_eq!(
+            POLLS.load(Ordering::SeqCst),
+            2,
+            "poisoned stream was polled again"
+        );
         // SAFETY: not used afterwards.
         unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
     }
@@ -361,7 +398,11 @@ mod tests {
             unsafe { taskferry_stream_next(cursor, state, record) };
         };
         next();
-        assert_eq!(rx.try_recv().unwrap(), (1, 0), "ready item was not delivered inline");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (1, 0),
+            "ready item was not delivered inline"
+        );
         next();
         assert_eq!(rx.recv().unwrap(), (1, 0));
         next();
@@ -376,7 +417,11 @@ mod tests {
         // SAFETY: one boxed `Sender` per pull, owned by this single callback; batch outcomes are `usize`.
         let tx = unsafe { Box::from_raw(state as *mut mpsc::Sender<(u8, i32, usize)>) };
         let o = unsafe { &*(outcome as *const FfiOutcome<usize>) };
-        let n = if o.is_ok == 1 { unsafe { o.value.assume_init() } } else { 0 };
+        let n = if o.is_ok == 1 {
+            unsafe { o.value.assume_init() }
+        } else {
+            0
+        };
         let _ = tx.send((o.is_ok, o.err.code, n));
     }
 
@@ -385,7 +430,13 @@ mod tests {
         let state = Box::into_raw(Box::new(tx)) as *mut c_void;
         // SAFETY: live cursor; `buf` outlives the pull (we block on its callback below).
         unsafe {
-            taskferry_stream_next_batch(cursor as *const FfiStreamCursor, buf.as_mut_ptr() as *mut c_void, buf.len(), state, record_count)
+            taskferry_stream_next_batch(
+                cursor as *const FfiStreamCursor,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len(),
+                state,
+                record_count,
+            )
         };
         let (ok, code, n) = rx.recv().unwrap();
         (ok, code, buf[..n].to_vec())
@@ -393,8 +444,16 @@ mod tests {
 
     #[test]
     fn batches_take_ready_items_and_defer_a_trailing_error() {
-        let items: Vec<RustResult<u32>> =
-            vec![Ok(0), Ok(1), Ok(2), Ok(3), Ok(4), Ok(5), Err(RustError::new("x")), Ok(6)];
+        let items: Vec<RustResult<u32>> = vec![
+            Ok(0),
+            Ok(1),
+            Ok(2),
+            Ok(3),
+            Ok(4),
+            Ok(5),
+            Err(RustError::new("x")),
+            Ok(6),
+        ];
         let cursor = FfiStreamCursor::new(futures::stream::iter(items));
         let mut buf = [0u32; 4];
         assert_eq!(pull_batch(cursor, &mut buf), (1, 0, vec![0, 1, 2, 3]));
@@ -422,12 +481,15 @@ mod tests {
 
     #[test]
     fn cancel_resolves_a_pending_pull_and_later_pulls() {
-        let cursor = FfiStreamCursor::new(futures::stream::pending::<RustResult<u32>>()) as *const FfiStreamCursor;
+        let cursor = FfiStreamCursor::new(futures::stream::pending::<RustResult<u32>>())
+            as *const FfiStreamCursor;
         let (tx, rx) = mpsc::channel::<(u8, i32)>();
         let state = Box::into_raw(Box::new(tx)) as *mut c_void;
         // SAFETY: live cursor; `record` takes ownership of `state`.
         unsafe { taskferry_stream_next(cursor, state, record) };
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(20)).is_err());
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(20))
+            .is_err());
         // SAFETY: live cursor.
         unsafe { taskferry_stream_cancel(cursor) };
         assert_eq!(rx.recv().unwrap(), (0, CODE_CANCELLED));

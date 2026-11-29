@@ -46,16 +46,28 @@ pub struct RustError {
 
 impl RustError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { code: CODE_ERROR, message: message.into() }
+        Self {
+            code: CODE_ERROR,
+            message: message.into(),
+        }
     }
     pub fn panic(message: impl Into<String>) -> Self {
-        Self { code: CODE_PANIC, message: message.into() }
+        Self {
+            code: CODE_PANIC,
+            message: message.into(),
+        }
     }
     pub fn cancelled() -> Self {
-        Self { code: CODE_CANCELLED, message: String::new() }
+        Self {
+            code: CODE_CANCELLED,
+            message: String::new(),
+        }
     }
     pub fn end_of_stream() -> Self {
-        Self { code: CODE_END_OF_STREAM, message: String::new() }
+        Self {
+            code: CODE_END_OF_STREAM,
+            message: String::new(),
+        }
     }
 }
 
@@ -107,7 +119,10 @@ impl<T: FfiPrimitive> FfiReadOnlySlice<T> {
             return Ok(&[]);
         }
         if self.ptr.is_null() {
-            return Err(RustError::new(format!("null slice pointer with length {}", self.len)));
+            return Err(RustError::new(format!(
+                "null slice pointer with length {}",
+                self.len
+            )));
         }
         if !self.ptr.is_aligned() {
             return Err(RustError::new(format!(
@@ -169,7 +184,12 @@ pub type FfiString = FfiOwnedSlice<u8>;
 impl<T> FfiOwnedSlice<T> {
     /// Null slice that owns nothing; `drop_fn` is a no-op for it.
     pub fn empty() -> Self {
-        Self { ptr: std::ptr::null_mut(), len: 0, cap: 0, drop_fn: drop_vec::<T> }
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+            drop_fn: drop_vec::<T>,
+        }
     }
 }
 
@@ -177,7 +197,12 @@ impl<T> From<Vec<T>> for FfiOwnedSlice<T> {
     fn from(v: Vec<T>) -> Self {
         let mut v = ManuallyDrop::new(v);
         LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
-        Self { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity(), drop_fn: drop_vec::<T> }
+        Self {
+            ptr: v.as_mut_ptr(),
+            len: v.len(),
+            cap: v.capacity(),
+            drop_fn: drop_vec::<T>,
+        }
     }
 }
 
@@ -203,7 +228,10 @@ pub struct FfiError {
 
 impl FfiError {
     pub fn none() -> Self {
-        Self { code: 0, message: FfiOwnedSlice::empty() }
+        Self {
+            code: 0,
+            message: FfiOwnedSlice::empty(),
+        }
     }
 }
 
@@ -214,7 +242,10 @@ impl From<RustError> for FfiError {
         } else {
             e.message.into_bytes().into()
         };
-        Self { code: e.code, message }
+        Self {
+            code: e.code,
+            message,
+        }
     }
 }
 
@@ -229,10 +260,18 @@ pub struct FfiOutcome<T> {
 
 impl<T> FfiOutcome<T> {
     pub fn ok(value: T) -> Self {
-        Self { is_ok: 1, value: MaybeUninit::new(value), err: FfiError::none() }
+        Self {
+            is_ok: 1,
+            value: MaybeUninit::new(value),
+            err: FfiError::none(),
+        }
     }
     pub fn err(e: RustError) -> Self {
-        Self { is_ok: 0, value: MaybeUninit::zeroed(), err: e.into() }
+        Self {
+            is_ok: 0,
+            value: MaybeUninit::zeroed(),
+            err: e.into(),
+        }
     }
     pub fn cancelled() -> Self {
         Self::err(RustError::cancelled())
@@ -344,12 +383,22 @@ impl IntoFfi for Vec<String> {
             .into_iter()
             .map(|s| {
                 let mut bytes = ManuallyDrop::new(s.into_bytes());
-                FfiOwnedSlice { ptr: bytes.as_mut_ptr(), len: bytes.len(), cap: bytes.capacity(), drop_fn: drop_nothing }
+                FfiOwnedSlice {
+                    ptr: bytes.as_mut_ptr(),
+                    len: bytes.len(),
+                    cap: bytes.capacity(),
+                    drop_fn: drop_nothing,
+                }
             })
             .collect();
         let mut items = ManuallyDrop::new(items);
         LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
-        FfiOwnedSlice { ptr: items.as_mut_ptr(), len: items.len(), cap: items.capacity(), drop_fn: drop_string_vec }
+        FfiOwnedSlice {
+            ptr: items.as_mut_ptr(),
+            len: items.len(),
+            cap: items.capacity(),
+            drop_fn: drop_string_vec,
+        }
     }
 }
 
@@ -382,8 +431,14 @@ impl<T: IntoFfi> IntoFfi for Option<T> {
     type Ffi = FfiOption<T::Ffi>;
     fn into_ffi(self) -> FfiOption<T::Ffi> {
         match self {
-            Some(v) => FfiOption { has_value: 1, value: MaybeUninit::new(v.into_ffi()) },
-            None => FfiOption { has_value: 0, value: MaybeUninit::zeroed() },
+            Some(v) => FfiOption {
+                has_value: 1,
+                value: MaybeUninit::new(v.into_ffi()),
+            },
+            None => FfiOption {
+                has_value: 0,
+                value: MaybeUninit::zeroed(),
+            },
         }
     }
 }
@@ -424,7 +479,10 @@ mod tests {
         assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 40);
         assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), 8);
         assert_eq!(size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(), 88);
-        assert_eq!(offset_of!(FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>, err), 48);
+        assert_eq!(
+            offset_of!(FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>, err),
+            48
+        );
     }
 
     #[test]
@@ -436,7 +494,9 @@ mod tests {
         let decoded: Vec<&str> = items
             // SAFETY: each element is a live UTF-8 buffer owned by `owned`.
             .iter()
-            .map(|s| std::str::from_utf8(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).unwrap())
+            .map(|s| {
+                std::str::from_utf8(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).unwrap()
+            })
             .collect();
         assert_eq!(decoded, ["a", "", "héllo"]);
         // SAFETY: (ptr, len, cap) came from `into_ffi` and is freed exactly once.
@@ -462,29 +522,50 @@ mod slice_tests {
     #[test]
     fn borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null() {
         let scope = ();
-        let empty = FfiReadOnlySlice::<u32> { ptr: std::ptr::null(), len: 0 };
+        let empty = FfiReadOnlySlice::<u32> {
+            ptr: std::ptr::null(),
+            len: 0,
+        };
         assert!(unsafe { empty.borrow(&scope) }.unwrap().is_empty());
 
         let words = [1u32, 2, 3];
-        let ok = FfiReadOnlySlice { ptr: words.as_ptr(), len: 3 };
+        let ok = FfiReadOnlySlice {
+            ptr: words.as_ptr(),
+            len: 3,
+        };
         assert_eq!(unsafe { ok.borrow(&scope) }.unwrap(), &words);
 
         let bytes = [0u8; 16];
         let base = bytes.as_ptr().wrapping_add(bytes.as_ptr().align_offset(4));
-        let odd = FfiReadOnlySlice { ptr: base.wrapping_add(1) as *const u32, len: 2 };
+        let odd = FfiReadOnlySlice {
+            ptr: base.wrapping_add(1) as *const u32,
+            len: 2,
+        };
         let err = unsafe { odd.borrow(&scope) }.unwrap_err();
         assert_eq!(err.code, CODE_ERROR);
         assert!(err.message.contains("misaligned"), "{}", err.message);
 
-        let null = FfiReadOnlySlice::<u32> { ptr: std::ptr::null(), len: 1 };
-        assert!(unsafe { null.borrow(&scope) }.unwrap_err().message.contains("null"));
+        let null = FfiReadOnlySlice::<u32> {
+            ptr: std::ptr::null(),
+            len: 1,
+        };
+        assert!(unsafe { null.borrow(&scope) }
+            .unwrap_err()
+            .message
+            .contains("null"));
     }
 
     #[test]
     fn borrow_str_validates_utf8() {
         let scope = ();
         let bad = [0xFFu8];
-        let s = FfiReadOnlySlice { ptr: bad.as_ptr(), len: 1 };
-        assert_eq!(unsafe { s.borrow_str(&scope) }.unwrap_err().code, CODE_ERROR);
+        let s = FfiReadOnlySlice {
+            ptr: bad.as_ptr(),
+            len: 1,
+        };
+        assert_eq!(
+            unsafe { s.borrow_str(&scope) }.unwrap_err().code,
+            CODE_ERROR
+        );
     }
 }

@@ -49,6 +49,37 @@ struct Invocation {
     cdylib: bool,
     /// `<target>/[<triple>/]<profile>`, or `None` when this is not a build that ships a library.
     out_root: Option<PathBuf>,
+    /// Crate names passed with `--extern` (the crate's direct dependencies).
+    externs: Vec<String>,
+}
+
+/// Path the generated code uses for the runtime crate: `::taskferry_core` when the exporting
+/// crate depends on it directly, else `::taskferry::__core` when it only depends on the
+/// `taskferry` facade. Outside rustc (e.g. rust-analyzer) there are no `--extern` flags, so the
+/// crate's `Cargo.toml` is checked for a `taskferry-core` dependency instead.
+pub fn core_path() -> proc_macro2::TokenStream {
+    static FACADE: OnceLock<bool> = OnceLock::new();
+    let facade =
+        *FACADE.get_or_init(|| uses_facade(&invocation().externs, manifest_text().as_deref()));
+    if facade {
+        quote::quote!(::taskferry::__core)
+    } else {
+        quote::quote!(::taskferry_core)
+    }
+}
+
+fn manifest_text() -> Option<String> {
+    fs::read_to_string(Path::new(&std::env::var_os("CARGO_MANIFEST_DIR")?).join("Cargo.toml")).ok()
+}
+
+fn uses_facade(externs: &[String], manifest: Option<&str>) -> bool {
+    let has = |name: &str| externs.iter().any(|e| e == name);
+    if !externs.is_empty() {
+        return !has("taskferry_core") && has("taskferry");
+    }
+    manifest.is_some_and(|m| {
+        !m.contains("taskferry-core") && !m.contains("taskferry_core") && m.contains("taskferry")
+    })
 }
 
 fn invocation() -> &'static Invocation {
@@ -68,6 +99,7 @@ fn expand_argfiles(args: impl Iterator<Item = String>) -> Vec<String> {
 fn parse_invocation(args: Vec<String>) -> Invocation {
     let mut crate_name = None;
     let (mut types, mut emit, mut out_dir, mut test) = (Vec::new(), Vec::new(), None, false);
+    let mut externs = Vec::new();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -77,20 +109,37 @@ fn parse_invocation(args: Vec<String>) -> Invocation {
         let mut value = || inline.clone().or_else(|| it.next());
         match flag.as_str() {
             "--crate-name" => crate_name = value(),
-            "--crate-type" => types.extend(value().iter().flat_map(|v| v.split(',').map(str::to_owned))),
+            "--crate-type" => {
+                types.extend(value().iter().flat_map(|v| v.split(',').map(str::to_owned)))
+            }
             // `--emit link=path` names the output; only the kind matters.
             "--emit" => emit.extend(value().iter().flat_map(|v| {
-                v.split(',').map(|e| e.split('=').next().unwrap_or("").to_owned())
+                v.split(',')
+                    .map(|e| e.split('=').next().unwrap_or("").to_owned())
             })),
             "--out-dir" => out_dir = value().map(PathBuf::from),
             "--test" => test = true,
+            // `--extern name=path` or `--extern name`.
+            "--extern" => {
+                externs.extend(value().map(|v| v.split('=').next().unwrap_or("").to_owned()))
+            }
             _ => {}
         }
     }
-    let lib = types.iter().any(|t| matches!(t.as_str(), "lib" | "rlib" | "cdylib" | "dylib" | "staticlib"));
+    let lib = types.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "lib" | "rlib" | "cdylib" | "dylib" | "staticlib"
+        )
+    });
     let ships = lib && !test && emit.iter().any(|e| e == "link");
     let out_root = out_dir.filter(|_| ships).map(profile_dir);
-    Invocation { crate_name, cdylib: types.iter().any(|t| t == "cdylib"), out_root }
+    Invocation {
+        crate_name,
+        cdylib: types.iter().any(|t| t == "cdylib"),
+        out_root,
+        externs,
+    }
 }
 
 /// The `<target>/[<triple>/]<profile>` directory cargo uplifts the artifact into, from rustc's
@@ -129,12 +178,20 @@ fn kind_name(kind: Kind) -> &'static str {
 /// 8 hex digits over everything that shapes the method's C ABI (not parameter names).
 pub fn signature_hash(m: &Method) -> String {
     let params: Vec<String> = m.params.iter().map(|p| p.ty.schema()).collect();
-    let sig = format!("{}|{}|{}|{}", kind_name(m.kind), m.has_self, params.join(","), m.ret.schema());
+    let sig = format!(
+        "{}|{}|{}|{}",
+        kind_name(m.kind),
+        m.has_self,
+        params.join(","),
+        m.ret.schema()
+    );
     format!("{:08x}", fnv1a(sig.as_bytes()) as u32)
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// `"crate":..,"library":..,"library_attr":..,"cdylib":..,"namespace":..` shared by every
@@ -144,10 +201,16 @@ fn library_fields(args: &ExportArgs) -> String {
     format!(
         r#""crate":"{}","library":"{}","library_attr":{},"cdylib":{},"namespace":"{}""#,
         crate_name(),
-        args.library.as_ref().map(LitStr::value).unwrap_or_else(crate_name),
+        args.library
+            .as_ref()
+            .map(LitStr::value)
+            .unwrap_or_else(crate_name),
         args.library.is_some(),
         invocation().cdylib,
-        args.namespace.as_ref().map(LitStr::value).unwrap_or_default(),
+        args.namespace
+            .as_ref()
+            .map(LitStr::value)
+            .unwrap_or_default(),
     )
 }
 
@@ -168,7 +231,14 @@ pub fn emit_record(export: &RecordExport, args: &ExportArgs) {
     let fields: Vec<String> = export
         .fields
         .iter()
-        .map(|f| format!(r#"{{"name":"{}","type":"{}","doc":"{}"}}"#, f.name.unraw(), f.ty.schema(), escape(&f.doc)))
+        .map(|f| {
+            format!(
+                r#"{{"name":"{}","type":"{}","doc":"{}"}}"#,
+                f.name.unraw(),
+                f.ty.schema(),
+                escape(&f.doc)
+            )
+        })
         .collect();
     let json = format!(
         r#"{{"kind":"record",{},"name":"{}","layout":"{}","fields":[{}],"doc":"{}"}}"#,
@@ -187,7 +257,14 @@ pub fn emit_enum(export: &EnumExport, args: &ExportArgs) {
     let variants: Vec<String> = export
         .variants
         .iter()
-        .map(|v| format!(r#"{{"name":"{}","value":"{}","doc":"{}"}}"#, v.name.unraw(), v.value, escape(&v.doc)))
+        .map(|v| {
+            format!(
+                r#"{{"name":"{}","value":"{}","doc":"{}"}}"#,
+                v.name.unraw(),
+                v.value,
+                escape(&v.doc)
+            )
+        })
         .collect();
     let json = format!(
         r#"{{"kind":"enum",{},"name":"{}","repr":"{}","variants":[{}],"doc":"{}"}}"#,
@@ -212,8 +289,17 @@ pub fn emit_function(m: &Method, args: &ExportArgs) {
 }
 
 fn method_json(m: &Method, symbol: &str) -> String {
-    let params: Vec<String> =
-        m.params.iter().map(|p| format!(r#"{{"name":"{}","type":"{}"}}"#, p.name.unraw(), p.ty.schema())).collect();
+    let params: Vec<String> = m
+        .params
+        .iter()
+        .map(|p| {
+            format!(
+                r#"{{"name":"{}","type":"{}"}}"#,
+                p.name.unraw(),
+                p.ty.schema()
+            )
+        })
+        .collect();
     format!(
         r#"{{"name":"{}","symbol":"{}","kind":"{}","has_self":{},"params":[{}],"ret":"{}","doc":"{}"}}"#,
         m.name.unraw(),
@@ -227,10 +313,15 @@ fn method_json(m: &Method, symbol: &str) -> String {
 }
 
 pub fn emit_impl(export: &ImplExport) {
-    let Some(first) = export.methods.first() else { return };
+    let Some(first) = export.methods.first() else {
+        return;
+    };
     let name = export.name.unraw();
-    let methods: Vec<String> =
-        export.methods.iter().map(|m| method_json(m, &method_symbol(&export.name, m).to_string())).collect();
+    let methods: Vec<String> = export
+        .methods
+        .iter()
+        .map(|m| method_json(m, &method_symbol(&export.name, m).to_string()))
+        .collect();
     let json = format!(
         "{{\"kind\":\"impl\",\"crate\":\"{}\",\"struct\":\"{}\",\"methods\":[\n  {}\n]}}",
         crate_name(),
@@ -262,7 +353,9 @@ static FRAGMENTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 // Best effort: a failed write must not break compilation (e.g. read-only target dirs).
 fn write_fragment(stem: &str, json: &str) {
-    let Some(root) = &invocation().out_root else { return };
+    let Some(root) = &invocation().out_root else {
+        return;
+    };
     let entries = {
         let mut fragments = FRAGMENTS.lock().unwrap_or_else(|e| e.into_inner());
         fragments.insert(stem.to_owned(), json.to_owned());
@@ -281,19 +374,27 @@ fn publish(root: &Path, krate: &str, entries: &str) {
     let _lock = DirLock::acquire(&dir.join(".lock"));
     write_if_changed(&dir.join(format!("{krate}.json")), entries);
 
-    let Ok(files) = fs::read_dir(&dir) else { return };
+    let Ok(files) = fs::read_dir(&dir) else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = files
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
     paths.sort();
-    let fragments: Vec<String> = paths.iter().filter_map(|p| fs::read_to_string(p).ok()).collect();
+    let fragments: Vec<String> = paths
+        .iter()
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .collect();
     let merged = fragments.join(",\n");
     // The MSBuild targets default TaskferryLibrary to this: the first library that is a cdylib
     // (or named explicitly), not an rlib that only exists to be re-exported.
     let default_library = merged
         .lines()
-        .filter(|l| l.contains(r#""library":""#) && (l.contains(r#""cdylib":true"#) || l.contains(r#""library_attr":true"#)))
+        .filter(|l| {
+            l.contains(r#""library":""#)
+                && (l.contains(r#""cdylib":true"#) || l.contains(r#""library_attr":true"#))
+        })
         .find_map(|l| l.split(r#""library":""#).nth(1)?.split('"').next())
         .unwrap_or("");
     let manifest = format!(
@@ -314,7 +415,11 @@ impl DirLock {
     fn acquire(path: &Path) -> Self {
         let start = Instant::now();
         loop {
-            match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
                 Ok(_) => return Self(Some(path.to_owned())),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && start.elapsed() < Self::WAIT => {
                     let age = fs::metadata(path)
@@ -368,13 +473,17 @@ mod tests {
         assert_eq!(i.out_root, Some(PathBuf::from("/t/release")));
 
         let cross = inv("--crate-name app --crate-type=rlib --crate-type cdylib --emit=dep-info,metadata,link --out-dir=/alt/aarch64-apple-darwin/release/deps");
-        assert_eq!(cross.out_root, Some(PathBuf::from("/alt/aarch64-apple-darwin/release")));
+        assert_eq!(
+            cross.out_root,
+            Some(PathBuf::from("/alt/aarch64-apple-darwin/release"))
+        );
 
         // cargo's build-dir layout (cargo 1.9x+).
         let new_layout = inv("--crate-name app --crate-type cdylib --emit=dep-info,link --out-dir /t/release/build/app/0123abcd/out");
         assert_eq!(new_layout.out_root, Some(PathBuf::from("/t/release")));
 
-        let plain = inv("--crate-name app --crate-type lib --emit link=/x/libapp.rlib --out-dir /x");
+        let plain =
+            inv("--crate-name app --crate-type lib --emit link=/x/libapp.rlib --out-dir /x");
         assert!(!plain.cdylib);
         assert_eq!(plain.out_root, Some(PathBuf::from("/x")));
     }
@@ -397,13 +506,45 @@ mod tests {
     }
 
     #[test]
+    fn core_path_follows_direct_dependencies() {
+        let ext = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!uses_facade(&ext(&["taskferry_core", "taskferry"]), None));
+        assert!(!uses_facade(&ext(&["taskferry_core"]), None));
+        assert!(uses_facade(&ext(&["taskferry", "tokio"]), None));
+        assert!(uses_facade(
+            &[],
+            Some("[dependencies]\ntaskferry = \"0.1\"\n")
+        ));
+        assert!(!uses_facade(
+            &[],
+            Some("[dependencies]\ntaskferry-core = \"0.1\"\n")
+        ));
+        assert_eq!(
+            parse_invocation(ext(&[
+                "--extern",
+                "taskferry=/x/libtaskferry.rlib",
+                "--extern=tokio"
+            ]))
+            .externs,
+            ext(&["taskferry", "tokio"])
+        );
+    }
+
+    #[test]
     fn argfiles_are_expanded() {
         let dir = std::env::temp_dir().join(format!("tfy-argfile-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("args");
-        fs::write(&file, "--crate-type\ncdylib\n--emit=link\n--out-dir\n/t/release/deps\n").unwrap();
+        fs::write(
+            &file,
+            "--crate-type\ncdylib\n--emit=link\n--out-dir\n/t/release/deps\n",
+        )
+        .unwrap();
         let args = expand_argfiles(vec![format!("@{}", file.display())].into_iter());
-        assert_eq!(parse_invocation(args).out_root, Some(PathBuf::from("/t/release")));
+        assert_eq!(
+            parse_invocation(args).out_root,
+            Some(PathBuf::from("/t/release"))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -418,17 +559,27 @@ mod tests {
         };
         let export = crate::parser::parse_impl(&item).unwrap();
         let name = crate_name();
-        let [t, t2, bb] = &export.methods[..] else { panic!() };
+        let [t, t2, bb] = &export.methods[..] else {
+            panic!()
+        };
         let sym = method_symbol(&export.name, t).to_string();
         assert_eq!(sym, format!("tfy_{name}__Foo__type_{}", signature_hash(t)));
         assert_eq!(signature_hash(t).len(), 8);
         // Same shape, different name: same hash; different param type: different hash.
         assert_ne!(signature_hash(t), signature_hash(t2));
-        assert!(method_symbol(&export.name, bb).to_string().starts_with(&format!("tfy_{name}__Foo__bar_baz_")));
-        assert_eq!(free_symbol(&export.name).to_string(), format!("tfy_{name}__Foo__free"));
+        assert!(method_symbol(&export.name, bb)
+            .to_string()
+            .starts_with(&format!("tfy_{name}__Foo__bar_baz_")));
+        assert_eq!(
+            free_symbol(&export.name).to_string(),
+            format!("tfy_{name}__Foo__free")
+        );
         // `Foo::bar_baz` and `Foo_bar::baz` no longer collide.
         let other: syn::Ident = syn::parse_quote!(Foo_bar);
-        assert_ne!(free_symbol(&other).to_string(), free_symbol(&export.name).to_string());
+        assert_ne!(
+            free_symbol(&other).to_string(),
+            free_symbol(&export.name).to_string()
+        );
     }
 
     #[test]
@@ -457,7 +608,10 @@ mod tests {
         threads.into_iter().for_each(|t| t.join().unwrap());
         let manifest = fs::read_to_string(root.join("taskferry-bindings.json")).unwrap();
         for i in 0..16 {
-            assert!(manifest.contains(&format!(r#""crate":"c{i:02}""#)), "lost update for c{i:02}:\n{manifest}");
+            assert!(
+                manifest.contains(&format!(r#""crate":"c{i:02}""#)),
+                "lost update for c{i:02}:\n{manifest}"
+            );
         }
         assert!(manifest.contains(r#""default_library":"c07""#));
         assert!(!root.join("taskferry-bindings/.lock").exists());

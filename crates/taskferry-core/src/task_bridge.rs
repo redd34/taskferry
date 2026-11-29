@@ -38,7 +38,11 @@ impl<T> CompletionGuard<T> {
     /// # Safety
     /// `callback(state, &FfiOutcome<T>)` must be sound to call once from any thread.
     pub unsafe fn new(state: *mut c_void, callback: CompletionCallback) -> Self {
-        Self { state, callback, _outcome: PhantomData }
+        Self {
+            state,
+            callback,
+            _outcome: PhantomData,
+        }
     }
 
     pub fn complete(self, outcome: FfiOutcome<T>) {
@@ -51,7 +55,12 @@ impl<T> CompletionGuard<T> {
     fn fire(&self, outcome: FfiOutcome<T>) {
         // SAFETY: contract of `new`. Called exactly once per guard: either from
         // `complete` (which suppresses `Drop`) or from `Drop`.
-        unsafe { (self.callback)(self.state, &outcome as *const FfiOutcome<T> as *const c_void) }
+        unsafe {
+            (self.callback)(
+                self.state,
+                &outcome as *const FfiOutcome<T> as *const c_void,
+            )
+        }
     }
 }
 
@@ -89,7 +98,9 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let mut this = self.project();
-        let Some(fut) = this.fut.as_mut().as_pin_mut() else { return Poll::Ready(()) };
+        let Some(fut) = this.fut.as_mut().as_pin_mut() else {
+            return Poll::Ready(());
+        };
         let result = match fut.poll(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(r) => r,
@@ -122,8 +133,12 @@ where
 }
 
 /// [`spawn_task`], optionally without the inline first poll.
-pub(crate) fn spawn_task_with<R, F>(guard: CompletionGuard<R::Ffi>, cancel: Option<Arc<CancelCell>>, fut: F, inline: bool)
-where
+pub(crate) fn spawn_task_with<R, F>(
+    guard: CompletionGuard<R::Ffi>,
+    cancel: Option<Arc<CancelCell>>,
+    fut: F,
+    inline: bool,
+) where
     R: IntoFfi + Send + 'static,
     F: Future<Output = RustResult<R>> + Send + 'static,
 {
@@ -138,11 +153,20 @@ where
             None => work.await,
         }
     };
-    run_bridged(Box::pin(Bridged { fut: Some(fut), guard: Some(guard) }), inline);
+    run_bridged(
+        Box::pin(Bridged {
+            fut: Some(fut),
+            guard: Some(guard),
+        }),
+        inline,
+    );
 }
 
 /// Polls `task` once inline (if `inline`), then spawns it if it is still pending.
-pub(crate) fn run_bridged<F: Future<Output = ()> + Send + 'static>(mut task: Pin<Box<F>>, inline: bool) {
+pub(crate) fn run_bridged<F: Future<Output = ()> + Send + 'static>(
+    mut task: Pin<Box<F>>,
+    inline: bool,
+) {
     let _context = runtime().enter();
     if inline {
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
@@ -206,7 +230,10 @@ mod tests {
     fn dropped_guard_fires_cancelled_once() {
         let (tx, rx) = mpsc::channel();
         drop(guard(&tx));
-        assert_eq!(rx.try_recv().unwrap(), (0, crate::memory::CODE_CANCELLED, 0));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (0, crate::memory::CODE_CANCELLED, 0)
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -241,7 +268,11 @@ mod tests {
             Ok(4)
         });
         assert_eq!(rx.recv().unwrap(), (1, 0, 4));
-        assert_ne!(thread_rx.recv().unwrap(), caller, "pending future was not handed to Tokio");
+        assert_ne!(
+            thread_rx.recv().unwrap(),
+            caller,
+            "pending future was not handed to Tokio"
+        );
     }
 
     #[test]
@@ -260,12 +291,17 @@ mod tests {
     impl Future for Tracked {
         type Output = RustResult<u32>;
         fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<RustResult<u32>> {
-            if self.ready { Poll::Ready(Ok(1)) } else { Poll::Pending }
+            if self.ready {
+                Poll::Ready(Ok(1))
+            } else {
+                Poll::Pending
+            }
         }
     }
     impl Drop for Tracked {
         fn drop(&mut self) {
-            self.dropped.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.dropped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -277,7 +313,8 @@ mod tests {
     unsafe extern "C" fn probe(state: *mut c_void, _: *const c_void) {
         // SAFETY: the test boxes one `Probe` per guard; the callback owns it.
         let p = unsafe { Box::from_raw(state as *mut Probe) };
-        let _ = p.tx.send(p.dropped.load(std::sync::atomic::Ordering::SeqCst));
+        let _ =
+            p.tx.send(p.dropped.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
@@ -285,14 +322,23 @@ mod tests {
         for ready in [true, false] {
             let (tx, rx) = mpsc::channel();
             let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let p = Box::into_raw(Box::new(Probe { dropped: dropped.clone(), tx }));
+            let p = Box::into_raw(Box::new(Probe {
+                dropped: dropped.clone(),
+                tx,
+            }));
             let guard = unsafe { CompletionGuard::<u32>::new(p as *mut c_void, probe) };
             let fut = Tracked { dropped, ready };
-            let task = runtime().spawn(Bridged { fut: Some(fut), guard: Some(guard) });
+            let task = runtime().spawn(Bridged {
+                fut: Some(fut),
+                guard: Some(guard),
+            });
             if !ready {
                 task.abort(); // abort path: fields drop in declaration order
             }
-            assert!(rx.recv().unwrap(), "callback fired before the future was dropped (ready = {ready})");
+            assert!(
+                rx.recv().unwrap(),
+                "callback fired before the future was dropped (ready = {ready})"
+            );
         }
     }
 

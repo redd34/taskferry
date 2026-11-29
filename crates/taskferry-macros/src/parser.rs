@@ -13,8 +13,9 @@ use syn::{
     Result, ReturnType, Signature, Token, Type, TypeParamBound, UnOp, Visibility,
 };
 
-const PRIMITIVES: &[&str] =
-    &["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "f32", "f64"];
+const PRIMITIVES: &[&str] = &[
+    "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "f32", "f64",
+];
 
 /// Integer representations a C# enum can have (C# enums cannot be `nint` / `nuint`).
 const ENUM_REPRS: &[&str] = &["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64"];
@@ -170,7 +171,9 @@ pub fn helpers(attrs: &[Attribute]) -> Result<Helpers> {
             } else if meta.path.is_ident("blocking") {
                 h.blocking = Some(meta.path.span());
             } else {
-                return Err(meta.error("unknown #[taskferry(..)] option; expected `skip` or `blocking`"));
+                return Err(
+                    meta.error("unknown #[taskferry(..)] option; expected `skip` or `blocking`")
+                );
             }
             Ok(())
         })?;
@@ -185,7 +188,10 @@ pub fn strip_helpers(attrs: &mut Vec<Attribute>) {
 
 fn no_helpers(attrs: &[Attribute], what: &str) -> Result<()> {
     match attrs.iter().find(|a| a.path().is_ident("taskferry")) {
-        Some(a) => Err(Error::new_spanned(a, format!("#[taskferry(..)] does not apply to {what}"))),
+        Some(a) => Err(Error::new_spanned(
+            a,
+            format!("#[taskferry(..)] does not apply to {what}"),
+        )),
         None => Ok(()),
     }
 }
@@ -197,7 +203,11 @@ fn reprs(attrs: &[Attribute]) -> Result<Vec<(String, Span)>> {
     let mut out = Vec::new();
     for attr in attrs.iter().filter(|a| a.path().is_ident("repr")) {
         for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
-            let name = meta.path().get_ident().map(ToString::to_string).unwrap_or_default();
+            let name = meta
+                .path()
+                .get_ident()
+                .map(ToString::to_string)
+                .unwrap_or_default();
             out.push((name, meta.span()));
         }
     }
@@ -222,15 +232,24 @@ pub fn is_record(item: &ItemStruct) -> Result<bool> {
 pub fn parse_struct(item: &ItemStruct) -> Result<StructExport> {
     no_helpers(&item.attrs, "structs")?;
     if !item.generics.params.is_empty() {
-        return Err(Error::new_spanned(&item.generics, "#[dotnet_export] structs cannot be generic"));
+        return Err(Error::new_spanned(
+            &item.generics,
+            "#[dotnet_export] structs cannot be generic",
+        ));
     }
-    Ok(StructExport { name: item.ident.clone(), doc: doc(&item.attrs) })
+    Ok(StructExport {
+        name: item.ident.clone(),
+        doc: doc(&item.attrs),
+    })
 }
 
 pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
     no_helpers(&item.attrs, "structs")?;
     if !item.generics.params.is_empty() {
-        return Err(Error::new_spanned(&item.generics, "#[dotnet_export] records cannot be generic"));
+        return Err(Error::new_spanned(
+            &item.generics,
+            "#[dotnet_export] records cannot be generic",
+        ));
     }
     let Fields::Named(named) = &item.fields else {
         return Err(Error::new_spanned(
@@ -250,18 +269,33 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
         let elem = elem_ty(ty).ok_or_else(|| {
             Error::new_spanned(ty, "record fields must be integer / float primitives or other #[dotnet_export] records")
         })?;
-        fields.push(Field { name: f.ident.clone().expect("named field"), ty: elem, span: ty.span(), doc: doc(&f.attrs) });
+        fields.push(Field {
+            name: f.ident.clone().expect("named field"),
+            ty: elem,
+            span: ty.span(),
+            doc: doc(&f.attrs),
+        });
     }
     if fields.is_empty() {
-        return Err(Error::new_spanned(&item.ident, "#[dotnet_export] records need at least one field"));
+        return Err(Error::new_spanned(
+            &item.ident,
+            "#[dotnet_export] records need at least one field",
+        ));
     }
-    Ok(RecordExport { name: item.ident.clone(), fields, doc: doc(&item.attrs) })
+    Ok(RecordExport {
+        name: item.ident.clone(),
+        fields,
+        doc: doc(&item.attrs),
+    })
 }
 
 pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {
     no_helpers(&item.attrs, "enums")?;
     if !item.generics.params.is_empty() {
-        return Err(Error::new_spanned(&item.generics, "#[dotnet_export] enums cannot be generic"));
+        return Err(Error::new_spanned(
+            &item.generics,
+            "#[dotnet_export] enums cannot be generic",
+        ));
     }
     let reprs = reprs(&item.attrs)?;
     let repr = match &reprs[..] {
@@ -277,7 +311,10 @@ pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {
     let mut next: i128 = 0;
     for v in &item.variants {
         if !matches!(v.fields, Fields::Unit) {
-            return Err(Error::new_spanned(v, "#[dotnet_export] enums must be fieldless (C-like)"));
+            return Err(Error::new_spanned(
+                v,
+                "#[dotnet_export] enums must be fieldless (C-like)",
+            ));
         }
         let value = match &v.discriminant {
             None => next,
@@ -286,18 +323,36 @@ pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {
             })?,
         };
         next = value + 1;
-        variants.push(Variant { name: v.ident.clone(), value, doc: doc(&v.attrs) });
+        variants.push(Variant {
+            name: v.ident.clone(),
+            value,
+            doc: doc(&v.attrs),
+        });
     }
     if variants.is_empty() {
-        return Err(Error::new_spanned(&item.ident, "#[dotnet_export] enums need at least one variant"));
+        return Err(Error::new_spanned(
+            &item.ident,
+            "#[dotnet_export] enums need at least one variant",
+        ));
     }
-    Ok(EnumExport { name: item.ident.clone(), repr, variants, doc: doc(&item.attrs) })
+    Ok(EnumExport {
+        name: item.ident.clone(),
+        repr,
+        variants,
+        doc: doc(&item.attrs),
+    })
 }
 
 fn int_literal(expr: &Expr) -> Option<i128> {
     match expr {
-        Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) => i.base10_parse().ok(),
-        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr, .. }) => int_literal(expr).map(|v| -v),
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(i), ..
+        }) => i.base10_parse().ok(),
+        Expr::Unary(ExprUnary {
+            op: UnOp::Neg(_),
+            expr,
+            ..
+        }) => int_literal(expr).map(|v| -v),
         Expr::Group(g) => int_literal(&g.expr),
         Expr::Paren(p) => int_literal(&p.expr),
         _ => None,
@@ -306,7 +361,10 @@ fn int_literal(expr: &Expr) -> Option<i128> {
 
 pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     if item.trait_.is_some() || !item.generics.params.is_empty() {
-        return Err(Error::new_spanned(item, "#[dotnet_export] needs a non-generic inherent impl"));
+        return Err(Error::new_spanned(
+            item,
+            "#[dotnet_export] needs a non-generic inherent impl",
+        ));
     }
     let name = match last_segment(&item.self_ty) {
         Some(seg) if seg.arguments.is_none() => seg.ident.clone(),
@@ -328,13 +386,21 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
 pub fn parse_fn(item: &ItemFn) -> Result<Method> {
     let h = helpers(&item.attrs)?;
     if h.skip {
-        return Err(Error::new_spanned(&item.sig.ident, "`#[taskferry(skip)]` on a free function: remove #[dotnet_export] instead"));
+        return Err(Error::new_spanned(
+            &item.sig.ident,
+            "`#[taskferry(skip)]` on a free function: remove #[dotnet_export] instead",
+        ));
     }
     parse_sig(&item.sig, &item.attrs, h, None)
 }
 
 /// `self_name`: the impl's struct (None for a free function).
-fn parse_sig(sig: &Signature, attrs: &[Attribute], h: Helpers, self_name: Option<&Ident>) -> Result<Method> {
+fn parse_sig(
+    sig: &Signature,
+    attrs: &[Attribute],
+    h: Helpers,
+    self_name: Option<&Ident>,
+) -> Result<Method> {
     if !sig.generics.params.is_empty() {
         return Err(Error::new_spanned(
             &sig.generics,
@@ -351,9 +417,11 @@ fn parse_sig(sig: &Signature, attrs: &[Attribute], h: Helpers, self_name: Option
                 if self_name.is_none() {
                     return Err(Error::new_spanned(r, "free functions cannot take `self`"));
                 }
-                if r.colon_token.is_some() && r.reference.is_none() && is_arc_self(&r.ty, self_name) {
+                if r.colon_token.is_some() && r.reference.is_none() && is_arc_self(&r.ty, self_name)
+                {
                     arc_self = true;
-                } else if r.colon_token.is_some() || r.reference.is_none() || r.mutability.is_some() {
+                } else if r.colon_token.is_some() || r.reference.is_none() || r.mutability.is_some()
+                {
                     return Err(Error::new_spanned(
                         r,
                         "exported methods must take `&self` or `self: Arc<Self>` (state is shared through an Arc; use interior mutability)",
@@ -369,12 +437,21 @@ fn parse_sig(sig: &Signature, attrs: &[Attribute], h: Helpers, self_name: Option
             }
             FnArg::Typed(p) => {
                 let Pat::Ident(id) = &*p.pat else {
-                    return Err(Error::new_spanned(&p.pat, "parameters must be plain identifiers"));
+                    return Err(Error::new_spanned(
+                        &p.pat,
+                        "parameters must be plain identifiers",
+                    ));
                 };
                 if id.ident.to_string().starts_with("__") {
-                    return Err(Error::new_spanned(&id.ident, "parameter names starting with `__` are reserved for the generated shim"));
+                    return Err(Error::new_spanned(
+                        &id.ident,
+                        "parameter names starting with `__` are reserved for the generated shim",
+                    ));
                 }
-                params.push(Param { name: id.ident.clone(), ty: param_ty(&p.ty, self_name)? });
+                params.push(Param {
+                    name: id.ident.clone(),
+                    ty: param_ty(&p.ty, self_name)?,
+                });
             }
         }
     }
@@ -409,26 +486,41 @@ fn parse_sig(sig: &Signature, attrs: &[Attribute], h: Helpers, self_name: Option
 
     if sig.asyncness.is_some() {
         if kind == Kind::Stream {
-            return Err(Error::new_spanned(sig, "stream methods must not be `async fn`"));
+            return Err(Error::new_spanned(
+                sig,
+                "stream methods must not be `async fn`",
+            ));
         }
         kind = Kind::Async;
     }
     if let Some(span) = h.blocking {
         if kind != Kind::Async {
-            return Err(Error::new(span, "`#[taskferry(blocking)]` only applies to `async fn` methods"));
+            return Err(Error::new(
+                span,
+                "`#[taskferry(blocking)]` only applies to `async fn` methods",
+            ));
         }
     }
     if matches!(ret, Ty::Handle) {
         if has_self || kind != Kind::Sync {
-            return Err(Error::new_spanned(&sig.output, "only synchronous constructors may return Self"));
+            return Err(Error::new_spanned(
+                &sig.output,
+                "only synchronous constructors may return Self",
+            ));
         }
         kind = Kind::Ctor;
     }
     if kind == Kind::Stream {
         if !fallible {
-            return Err(Error::new_spanned(&sig.output, "stream items must be `RustResult<T>`"));
+            return Err(Error::new_spanned(
+                &sig.output,
+                "stream items must be `RustResult<T>`",
+            ));
         }
-        if params.iter().any(|p| matches!(p.ty, Ty::Slice(_) | Ty::Str)) {
+        if params
+            .iter()
+            .any(|p| matches!(p.ty, Ty::Slice(_) | Ty::Str))
+        {
             return Err(Error::new_spanned(
                 &sig.inputs,
                 "stream methods outlive the call: take `String` / `Vec<T>` instead of borrowed parameters",
@@ -471,7 +563,9 @@ fn last_segment(ty: &Type) -> Option<&PathSegment> {
 }
 
 fn first_type_arg(seg: &PathSegment) -> Option<&Type> {
-    let PathArguments::AngleBracketed(args) = &seg.arguments else { return None };
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
     args.args.iter().find_map(|a| match a {
         GenericArgument::Type(t) => Some(t),
         _ => None,
@@ -485,14 +579,28 @@ fn prim(ty: &Type) -> Option<String> {
 }
 
 /// Names that are never user records / enums.
-const NOT_NAMED: &[&str] = &["bool", "str", "String", "Vec", "Option", "Self", "Box", "Arc", "Rc", "Result", "RustResult"];
+const NOT_NAMED: &[&str] = &[
+    "bool",
+    "str",
+    "String",
+    "Vec",
+    "Option",
+    "Self",
+    "Box",
+    "Arc",
+    "Rc",
+    "Result",
+    "RustResult",
+];
 
 /// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
 fn named(ty: &Type) -> Option<String> {
     let seg = last_segment(ty)?;
     let name = seg.ident.to_string();
-    (seg.arguments.is_none() && !NOT_NAMED.contains(&name.as_str()) && !PRIMITIVES.contains(&name.as_str()))
-        .then(|| syn::ext::IdentExt::unraw(&seg.ident).to_string())
+    (seg.arguments.is_none()
+        && !NOT_NAMED.contains(&name.as_str())
+        && !PRIMITIVES.contains(&name.as_str()))
+    .then(|| syn::ext::IdentExt::unraw(&seg.ident).to_string())
 }
 
 /// Slice / `Vec` / record-field element.
@@ -514,7 +622,9 @@ fn owned_ty(ty: &Type, pos: Pos) -> Result<Option<Ty>> {
     if let Some(p) = prim(ty) {
         return Ok(Some(Ty::Prim(p)));
     }
-    let Some(seg) = last_segment(ty) else { return Ok(None) };
+    let Some(seg) = last_segment(ty) else {
+        return Ok(None);
+    };
     let arg = first_type_arg(seg);
     Ok(match (seg.ident.to_string().as_str(), arg) {
         ("bool", None) => Some(Ty::Bool),
@@ -525,12 +635,15 @@ fn owned_ty(ty: &Type, pos: Pos) -> Result<Option<Ty>> {
             }
             Some(Ty::VecString)
         }
-        ("Vec", Some(e)) => match elem_ty(e) {
-            Some(e) => Some(Ty::Vec(e)),
-            None => {
-                return Err(Error::new_spanned(e, "`Vec` elements must be integer / float primitives or #[dotnet_export] records"))
+        ("Vec", Some(e)) => {
+            match elem_ty(e) {
+                Some(e) => Some(Ty::Vec(e)),
+                None => return Err(Error::new_spanned(
+                    e,
+                    "`Vec` elements must be integer / float primitives or #[dotnet_export] records",
+                )),
             }
-        },
+        }
         ("Option", Some(inner)) => {
             if let Type::Reference(_) = inner {
                 return Err(Error::new_spanned(
@@ -564,12 +677,17 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         }
     }
     if is_self(ty, self_name) {
-        return Err(Error::new_spanned(ty, "exported structs cannot be passed as parameters (only `&self`)"));
+        return Err(Error::new_spanned(
+            ty,
+            "exported structs cannot be passed as parameters (only `&self`)",
+        ));
     }
     let parsed = match ty {
         Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
             Type::Slice(s) => elem_ty(&s.elem).map(Ty::Slice),
-            elem => last_segment(elem).filter(|s| s.ident == "str").map(|_| Ty::Str),
+            elem => last_segment(elem)
+                .filter(|s| s.ident == "str")
+                .map(|_| Ty::Str),
         },
         _ => owned_ty(ty, Pos::Param)?,
     };
@@ -585,9 +703,14 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
         return Ok(Ty::Unit);
     }
-    if last_segment(ty).is_some_and(|s| s.ident == "Self" || self_name.is_some_and(|n| s.ident == *n)) {
+    if last_segment(ty)
+        .is_some_and(|s| s.ident == "Self" || self_name.is_some_and(|n| s.ident == *n))
+    {
         if self_name.is_none() {
-            return Err(Error::new_spanned(ty, "free functions cannot return `Self`"));
+            return Err(Error::new_spanned(
+                ty,
+                "free functions cannot return `Self`",
+            ));
         }
         return Ok(Ty::Handle);
     }
@@ -602,19 +725,25 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
 /// `RustResult<T>` / `Result<T, E>` -> `T`
 fn result_inner(ty: &Type) -> Option<&Type> {
     let seg = last_segment(ty)?;
-    (seg.ident == "RustResult" || seg.ident == "Result").then(|| first_type_arg(seg)).flatten()
+    (seg.ident == "RustResult" || seg.ident == "Result")
+        .then(|| first_type_arg(seg))
+        .flatten()
 }
 
 /// `impl Stream<Item = I> + ...` -> `I`
 fn stream_item(ty: &Type) -> Option<&Type> {
     let Type::ImplTrait(it) = ty else { return None };
     it.bounds.iter().find_map(|bound| {
-        let TypeParamBound::Trait(t) = bound else { return None };
+        let TypeParamBound::Trait(t) = bound else {
+            return None;
+        };
         let seg = t.path.segments.last()?;
         if seg.ident != "Stream" {
             return None;
         }
-        let PathArguments::AngleBracketed(args) = &seg.arguments else { return None };
+        let PathArguments::AngleBracketed(args) = &seg.arguments else {
+            return None;
+        };
         args.args.iter().find_map(|a| match a {
             GenericArgument::AssocType(at) if at.ident == "Item" => Some(&at.ty),
             _ => None,
@@ -628,7 +757,9 @@ fn doc(attrs: &[Attribute]) -> String {
         .filter(|a| a.path().is_ident("doc"))
         .filter_map(|a| match &a.meta {
             Meta::NameValue(nv) => match &nv.value {
-                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => Some(s.value().trim().to_string()),
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => Some(s.value().trim().to_string()),
                 _ => None,
             },
             _ => None,

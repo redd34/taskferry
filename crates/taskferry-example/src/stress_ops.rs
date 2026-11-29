@@ -6,9 +6,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::{stream, Stream, StreamExt};
-use tokio::sync::watch;
 use taskferry_core::{RustError, RustResult};
 use taskferry_macros::dotnet_export;
+use tokio::sync::watch;
 
 /// Increments `counter` when dropped while still armed.
 struct DropCounter {
@@ -54,12 +54,16 @@ pub struct StressOps {
 impl StressOps {
     fn xor(&self, data: &[u8]) -> Vec<u8> {
         let out: Vec<u8> = data.iter().map(|b| b ^ 0xFF).collect();
-        self.last_buffer.store(out.as_ptr() as usize, Ordering::SeqCst);
+        self.last_buffer
+            .store(out.as_ptr() as usize, Ordering::SeqCst);
         out
     }
 
     fn drop_counter(&self) -> DropCounter {
-        DropCounter { counter: self.stream_drops.clone(), armed: true }
+        DropCounter {
+            counter: self.stream_drops.clone(),
+            armed: true,
+        }
     }
 }
 
@@ -110,7 +114,10 @@ impl StressOps {
     /// Sleeps for `millis`, then returns it. Cancellation is counted by `aborted_count`.
     pub async fn delay_async(&self, millis: u64) -> u64 {
         self.started.fetch_add(1, Ordering::SeqCst);
-        let mut aborted = DropCounter { counter: self.aborted.clone(), armed: true };
+        let mut aborted = DropCounter {
+            counter: self.aborted.clone(),
+            armed: true,
+        };
         tokio::time::sleep(Duration::from_millis(millis)).await;
         aborted.armed = false;
         millis
@@ -250,7 +257,11 @@ impl Gate {
 #[dotnet_export]
 impl Gate {
     pub fn new() -> Self {
-        Self { open: watch::channel(false).0, epoch: *open_all_epoch().borrow(), in_flight: Arc::default() }
+        Self {
+            open: watch::channel(false).0,
+            epoch: *open_all_epoch().borrow(),
+            in_flight: Arc::default(),
+        }
     }
 
     /// Releases every parked call (and all later ones).
@@ -346,7 +357,12 @@ pub unsafe extern "C" fn taskferry_bench_xor_into(input: *const u8, output: *mut
         return;
     }
     // SAFETY: caller contract: both pointers are valid for `len` bytes and disjoint.
-    let (input, output) = unsafe { (std::slice::from_raw_parts(input, len), std::slice::from_raw_parts_mut(output, len)) };
+    let (input, output) = unsafe {
+        (
+            std::slice::from_raw_parts(input, len),
+            std::slice::from_raw_parts_mut(output, len),
+        )
+    };
     for (o, i) in output.iter_mut().zip(input) {
         *o = i ^ 0xFF;
     }

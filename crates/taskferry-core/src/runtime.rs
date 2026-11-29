@@ -49,7 +49,10 @@ pub extern "C" fn taskferry_live_cancel_cells() -> i64 {
 impl Default for CancelCell {
     fn default() -> Self {
         LIVE_CELLS.fetch_add(1, Ordering::Relaxed);
-        Self { cancelled: AtomicBool::new(false), waker: AtomicWaker::new() }
+        Self {
+            cancelled: AtomicBool::new(false),
+            waker: AtomicWaker::new(),
+        }
     }
 }
 

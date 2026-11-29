@@ -67,15 +67,25 @@ impl TypeOps {
     // ---- records
 
     pub fn translate(&self, p: Point, dx: f64, dy: f64) -> Point {
-        Point { x: p.x + dx, y: p.y + dy }
+        Point {
+            x: p.x + dx,
+            y: p.y + dy,
+        }
     }
 
     pub fn length(&self, s: Segment) -> f64 {
-        (s.to.x - s.from.x).hypot(s.to.y - s.from.y) + f64::from(s.kind) * 0.0 + f64::from(s.id) * 0.0
+        (s.to.x - s.from.x).hypot(s.to.y - s.from.y)
+            + f64::from(s.kind) * 0.0
+            + f64::from(s.id) * 0.0
     }
 
     pub fn segment(&self, from: Point, to: Point, id: u32) -> Segment {
-        Segment { kind: 7, from, to, id }
+        Segment {
+            kind: 7,
+            from,
+            to,
+            id,
+        }
     }
 
     pub fn centroid(&self, points: &[Point]) -> RustResult<Point> {
@@ -83,16 +93,30 @@ impl TypeOps {
             return Err(RustError::new("no points"));
         }
         let n = points.len() as f64;
-        Ok(Point { x: points.iter().map(|p| p.x).sum::<f64>() / n, y: points.iter().map(|p| p.y).sum::<f64>() / n })
+        Ok(Point {
+            x: points.iter().map(|p| p.x).sum::<f64>() / n,
+            y: points.iter().map(|p| p.y).sum::<f64>() / n,
+        })
     }
 
     pub fn grid(&self, n: u32) -> Vec<Point> {
-        (0..n * n).map(|i| Point { x: f64::from(i % n), y: f64::from(i / n) }).collect()
+        (0..n * n)
+            .map(|i| Point {
+                x: f64::from(i % n),
+                y: f64::from(i / n),
+            })
+            .collect()
     }
 
     pub async fn translate_all_async(&self, points: Vec<Point>, dx: f64) -> Vec<Point> {
         tokio::task::yield_now().await;
-        points.into_iter().map(|p| Point { x: p.x + dx, y: p.y }).collect()
+        points
+            .into_iter()
+            .map(|p| Point {
+                x: p.x + dx,
+                y: p.y,
+            })
+            .collect()
     }
 
     // ---- enums
@@ -245,7 +269,10 @@ mod tests {
     fn enums_validate_discriminants() {
         use taskferry_core::FfiValue;
         assert_eq!(Shape::from_ffi(5).unwrap(), Shape::Triangle);
-        assert!(Shape::from_ffi(2).unwrap_err().message.contains("not a valid `Shape`"));
+        assert!(Shape::from_ffi(2)
+            .unwrap_err()
+            .message
+            .contains("not a valid `Shape`"));
         assert_eq!(Level::from_ffi(0).unwrap(), Level::Mid);
     }
 }

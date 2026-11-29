@@ -56,7 +56,10 @@ mod tests {
             tokio::spawn(async move { tx.send(7u32).unwrap() });
             Ok(rx.recv().unwrap())
         });
-        assert_eq!((outcome.is_ok, unsafe { outcome.value.assume_init() }), (1, 7));
+        assert_eq!(
+            (outcome.is_ok, unsafe { outcome.value.assume_init() }),
+            (1, 7)
+        );
     }
 
     #[test]

@@ -30,25 +30,44 @@ use crate::parser::{Elem, EnumExport, ImplExport, Kind, Method, RecordExport, Ty
 /// `tfy_<crate>__<Struct>__free`. Crate-prefixed so exports of different crates linked into
 /// one cdylib cannot collide; `__` separators so `Foo::bar_baz` and `Foo_bar::baz` differ.
 pub fn free_symbol(ty: &Ident) -> Ident {
-    format_ident!("tfy_{}__{}__free", crate::codegen_meta::crate_name(), ty.unraw())
+    format_ident!(
+        "tfy_{}__{}__free",
+        crate::codegen_meta::crate_name(),
+        ty.unraw()
+    )
 }
 
 /// `tfy_<crate>__<Struct>__<fn>_<sighash8>`. The signature hash makes a stale .NET binding
 /// for a changed signature fail with "symbol not found" instead of calling the wrong ABI.
 pub fn method_symbol(ty: &Ident, m: &Method) -> Ident {
     let hash = crate::codegen_meta::signature_hash(m);
-    format_ident!("tfy_{}__{}__{}_{}", crate::codegen_meta::crate_name(), ty.unraw(), m.name.unraw(), hash)
+    format_ident!(
+        "tfy_{}__{}__{}_{}",
+        crate::codegen_meta::crate_name(),
+        ty.unraw(),
+        m.name.unraw(),
+        hash
+    )
 }
 
 /// `tfy_<crate>__fn__<fn>_<sighash8>` for a free function (`fn` cannot be a struct name).
 pub fn function_symbol(m: &Method) -> Ident {
     let hash = crate::codegen_meta::signature_hash(m);
-    format_ident!("tfy_{}__fn__{}_{}", crate::codegen_meta::crate_name(), m.name.unraw(), hash)
+    format_ident!(
+        "tfy_{}__fn__{}_{}",
+        crate::codegen_meta::crate_name(),
+        m.name.unraw(),
+        hash
+    )
 }
 
 /// `tfy_<crate>__<Record>__layout`: returns `[size_of, offset_of(field)..]` of the record.
 pub fn layout_symbol(ty: &Ident) -> Ident {
-    format_ident!("tfy_{}__{}__layout", crate::codegen_meta::crate_name(), ty.unraw())
+    format_ident!(
+        "tfy_{}__{}__layout",
+        crate::codegen_meta::crate_name(),
+        ty.unraw()
+    )
 }
 
 impl Elem {
@@ -66,9 +85,10 @@ impl Elem {
     /// data, so `&[SomeEnum]` fails with the `FfiPrimitive` diagnostic at the parameter.
     fn checked_tokens(&self, checks: &mut Vec<TokenStream>) -> TokenStream {
         if let Elem::Named(_, t) = self {
+            let core = crate::codegen_meta::core_path();
             checks.push(quote_spanned!(t.span()=>
                 const _: fn() = || {
-                    fn __plain_data<T: ::taskferry_core::FfiPrimitive>() {}
+                    fn __plain_data<T: #core::FfiPrimitive>() {}
                     __plain_data::<#t>();
                 };
             ));
@@ -90,7 +110,7 @@ impl Ty {
 }
 
 pub fn record_shims(r: &RecordExport) -> TokenStream {
-    let core = quote!(::taskferry_core);
+    let core = crate::codegen_meta::core_path();
     let name = &r.name;
     let layout = layout_symbol(name);
     let checks = r.fields.iter().map(|f| {
@@ -144,10 +164,13 @@ pub fn record_shims(r: &RecordExport) -> TokenStream {
 }
 
 pub fn enum_shims(e: &EnumExport) -> TokenStream {
-    let core = quote!(::taskferry_core);
+    let core = crate::codegen_meta::core_path();
     let (name, repr) = (&e.name, &e.repr);
     let variants: Vec<&Ident> = e.variants.iter().map(|v| &v.name).collect();
-    let values = e.variants.iter().map(|v| proc_macro2::Literal::i128_unsuffixed(v.value));
+    let values = e
+        .variants
+        .iter()
+        .map(|v| proc_macro2::Literal::i128_unsuffixed(v.value));
     let message = format!("{{}} is not a valid `{}` value", name.unraw());
     quote! {
         // The manifest (and so the C# enum) carries these values.
@@ -175,6 +198,7 @@ pub fn enum_shims(e: &EnumExport) -> TokenStream {
 
 pub fn struct_shims(name: &Ident) -> TokenStream {
     let free = free_symbol(name);
+    let core = crate::codegen_meta::core_path();
     let alias = format_ident!("__tfy_free__{}", name.unraw());
     quote! {
         // Handles are shared across .NET threads and Tokio workers.
@@ -191,7 +215,7 @@ pub fn struct_shims(name: &Ident) -> TokenStream {
             // SafeHandle.ReleaseHandle releases .NET's single reference exactly once.
             // In-flight async calls hold their own clones.
             let this = unsafe { ::std::sync::Arc::from_raw(this as *const #name) };
-            ::taskferry_core::panic::guarded_drop(move || drop(this));
+            #core::panic::guarded_drop(move || drop(this));
         }
 
         #[doc(hidden)]
@@ -201,7 +225,11 @@ pub fn struct_shims(name: &Ident) -> TokenStream {
 }
 
 pub fn impl_shims(export: &ImplExport) -> TokenStream {
-    export.methods.iter().map(|m| method_shim(Some(&export.name), m)).collect()
+    export
+        .methods
+        .iter()
+        .map(|m| method_shim(Some(&export.name), m))
+        .collect()
 }
 
 pub fn function_shim(m: &Method) -> TokenStream {
@@ -210,7 +238,7 @@ pub fn function_shim(m: &Method) -> TokenStream {
 
 /// `ty`: the impl's struct, or `None` for a free function.
 fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
-    let core = quote!(::taskferry_core);
+    let core = crate::codegen_meta::core_path();
     let void = quote!(::core::ffi::c_void);
     let symbol = match ty {
         Some(ty) => method_symbol(ty, m),
@@ -277,11 +305,13 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 };
                 ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#elem>));
                 // Owned payloads: copied before an async shim returns, else inside the body.
-                let copy = |scope: TokenStream| quote! {
-                    if #some != 0 {
-                        unsafe { #n.#borrow(&#scope) }.map(|v| ::core::option::Option::Some(#to_owned(v)))
-                    } else {
-                        ::core::result::Result::Ok(::core::option::Option::None)
+                let copy = |scope: TokenStream| {
+                    quote! {
+                        if #some != 0 {
+                            unsafe { #n.#borrow(&#scope) }.map(|v| ::core::option::Option::Some(#to_owned(v)))
+                        } else {
+                            ::core::result::Result::Ok(::core::option::Option::None)
+                        }
                     }
                 };
                 if is_async {
@@ -320,13 +350,18 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         (Some(ty), false) => quote!(#ty::#name(#(#args),*)),
         (None, _) => quote!(#name(#(#args),*)),
     };
-    let call = if m.kind == Kind::Async { quote!(#call.await) } else { call };
+    let call = if m.kind == Kind::Async {
+        quote!(#call.await)
+    } else {
+        call
+    };
 
     // `r_ty` is the Rust success type; its `IntoFfi::Ffi` is what crosses the boundary.
     let ret_syn = &m.ret_syn;
     let (r_ty, result) = match m.kind {
         Kind::Ctor => {
-            let into_handle = quote!(::std::sync::Arc::into_raw(::std::sync::Arc::new(v)) as *const #void);
+            let into_handle =
+                quote!(::std::sync::Arc::into_raw(::std::sync::Arc::new(v)) as *const #void);
             let result = if m.fallible {
                 quote!(#call.map_err(::core::convert::Into::into).map(|v| #into_handle))
             } else {
@@ -348,24 +383,26 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         }
     };
     let ffi_ret = quote!(<#r_ty as #core::IntoFfi>::Ffi);
-    let this_borrow = (m.has_self && !is_async).then(|| if m.arc_self {
-        quote! {
-            // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
-            // duration of this synchronous call, so the Arc allocation is alive. The
-            // method gets its own strong count, which keeps the object alive for as
-            // long as it (e.g. a returned stream) holds it, independent of the handle.
-            let __this = unsafe {
-                ::std::sync::Arc::increment_strong_count(__this as *const #ty);
-                ::std::sync::Arc::from_raw(__this as *const #ty)
-            };
-        }
-    } else {
-        quote! {
-            // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
-            // duration of this synchronous call, so the Arc allocation is alive.
-            // `borrow_handle` ties the borrow to `__scope`, so nothing returned from
-            // the call (e.g. a stream) can keep borrowing the object.
-            let __this = unsafe { #core::memory::borrow_handle::<#ty>(&__scope, __this) };
+    let this_borrow = (m.has_self && !is_async).then(|| {
+        if m.arc_self {
+            quote! {
+                // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
+                // duration of this synchronous call, so the Arc allocation is alive. The
+                // method gets its own strong count, which keeps the object alive for as
+                // long as it (e.g. a returned stream) holds it, independent of the handle.
+                let __this = unsafe {
+                    ::std::sync::Arc::increment_strong_count(__this as *const #ty);
+                    ::std::sync::Arc::from_raw(__this as *const #ty)
+                };
+            }
+        } else {
+            quote! {
+                // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
+                // duration of this synchronous call, so the Arc allocation is alive.
+                // `borrow_handle` ties the borrow to `__scope`, so nothing returned from
+                // the call (e.g. a stream) can keep borrowing the object.
+                let __this = unsafe { #core::memory::borrow_handle::<#ty>(&__scope, __this) };
+            }
         }
     });
     let body = quote! {
@@ -399,15 +436,17 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         } else {
             quote!(async move { #body })
         };
-        let this_clone = m.has_self.then(|| quote! {
-            // SAFETY: .NET holds a SafeHandle reference for the duration of this
-            // synchronous shim, so the Arc is alive; taking our own strong count
-            // here keeps the state alive until the Tokio task finishes even if
-            // .NET disposes the handle right after this call returns.
-            let __this = unsafe {
-                ::std::sync::Arc::increment_strong_count(__this as *const #ty);
-                ::std::sync::Arc::from_raw(__this as *const #ty)
-            };
+        let this_clone = m.has_self.then(|| {
+            quote! {
+                // SAFETY: .NET holds a SafeHandle reference for the duration of this
+                // synchronous shim, so the Arc is alive; taking our own strong count
+                // here keeps the state alive until the Tokio task finishes even if
+                // .NET disposes the handle right after this call returns.
+                let __this = unsafe {
+                    ::std::sync::Arc::increment_strong_count(__this as *const #ty);
+                    ::std::sync::Arc::from_raw(__this as *const #ty)
+                };
+            }
         });
         quote! {
             #attrs

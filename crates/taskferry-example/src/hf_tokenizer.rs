@@ -1,9 +1,9 @@
 //! Real-world showcase: Hugging Face `tokenizers` exposed to .NET.
 
 use futures::{stream, Stream};
-use tokenizers::Tokenizer;
 use taskferry_core::RustResult;
 use taskferry_macros::dotnet_export;
+use tokenizers::Tokenizer;
 
 /// A Hugging Face tokenizer owned on the Rust heap.
 #[dotnet_export]
@@ -21,7 +21,9 @@ impl TokenizerEngine {
 impl TokenizerEngine {
     /// Loads a tokenizer from the contents of a `tokenizer.json` file.
     pub fn new(vocab_json: &[u8]) -> RustResult<Self> {
-        Ok(Self { tokenizer: Tokenizer::from_bytes(vocab_json)? })
+        Ok(Self {
+            tokenizer: Tokenizer::from_bytes(vocab_json)?,
+        })
     }
 
     /// Encodes UTF-8 `text` on Tokio's blocking pool (tokenizing is CPU-bound and
