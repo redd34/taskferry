@@ -1,5 +1,8 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+
+[assembly: InternalsVisibleTo("Taskferry.Tests")]
 
 namespace Taskferry.Runtime;
 
@@ -18,9 +21,16 @@ public sealed unsafe class RustLibrary
     internal readonly delegate* unmanaged[Cdecl]<nint, void> StreamFree;
     private readonly delegate* unmanaged[Cdecl]<long> _liveBuffers;
 
+    /// <summary>Must equal <c>taskferry_core::ABI_VERSION</c> of every loaded library.</summary>
+    public const uint AbiVersion = 1;
+
     public RustLibrary(nint handle)
     {
         _handle = handle;
+        CheckAbiVersion(NativeLibrary.TryGetExport(handle, "taskferry_abi_version", out nint abiVersion)
+            // SAFETY: the export is `extern "C" fn() -> u32` in every taskferry-core version that has it.
+            ? ((delegate* unmanaged[Cdecl]<uint>)abiVersion)()
+            : null);
         CancelTokenNew = (delegate* unmanaged[Cdecl]<nint>)GetExport("taskferry_cancel_token_new");
         CancelTokenCancel = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_cancel_token_cancel");
         CancelTokenFree = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_cancel_token_free");
@@ -32,6 +42,16 @@ public sealed unsafe class RustLibrary
 
     /// <summary>Loads <paramref name="name"/> using the standard native-library probing for <paramref name="assembly"/>.</summary>
     public static RustLibrary Load(string name, Assembly assembly) => new(NativeLibrary.Load(name, assembly, null));
+
+    /// <summary>Throws unless <paramref name="nativeVersion"/> (null: export missing) matches <see cref="AbiVersion"/>.</summary>
+    internal static void CheckAbiVersion(uint? nativeVersion)
+    {
+        if (nativeVersion == AbiVersion) return;
+        string native = nativeVersion is { } v ? $"ABI version {v}" : "no taskferry_abi_version export (pre-handshake taskferry-core)";
+        throw new InvalidOperationException(
+            $"Taskferry ABI mismatch: the native library has {native}, but Taskferry.Runtime expects ABI version {AbiVersion}. " +
+            "Upgrade the Taskferry.Runtime package or the taskferry-core crate so both use the same ABI version, then rebuild.");
+    }
 
     public nint GetExport(string symbol) => NativeLibrary.GetExport(_handle, symbol);
 

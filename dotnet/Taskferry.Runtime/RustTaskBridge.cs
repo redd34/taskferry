@@ -56,10 +56,16 @@ public readonly struct OwnedSliceConverter<T> : IFfiConverter<FfiOwnedSlice, IMe
     public static IMemoryOwner<T> Convert(FfiOwnedSlice value) => new RustMemoryManager<T>(value);
 }
 
-/// <summary>An object Rust calls back exactly once through <see cref="RustTaskBridge.Callback"/>.</summary>
+/// <summary>
+/// An object Rust calls back exactly once through <see cref="RustTaskBridge.Callback"/>.
+/// Only this assembly can derive from it: <c>Complete</c> runs inside an
+/// <c>[UnmanagedCallersOnly]</c> callback, where an escaping exception kills the process.
+/// </summary>
 public abstract unsafe class RustCallContext
 {
     internal static long s_liveHandles;
+
+    private protected RustCallContext() { }
 
     /// <summary>
     /// Allocates the GCHandle passed to Rust as <c>state</c>. Every value returned
@@ -72,7 +78,16 @@ public abstract unsafe class RustCallContext
     }
 
     /// <summary>Handles the outcome. Runs on a Tokio worker thread and must not throw or block.</summary>
-    protected internal abstract void Complete(void* outcome);
+    private protected abstract void Complete(void* outcome);
+
+    internal void InvokeComplete(void* outcome) => Complete(outcome);
+
+    /// <summary>Returns a Rust-owned native value to Rust without converting it.</summary>
+    private protected static void FreeNative<TNative>(ref TNative value) where TNative : unmanaged
+    {
+        // FfiOwnedSlice is the only C-ABI value that owns memory; the check is a JIT-time constant.
+        if (typeof(TNative) == typeof(FfiOwnedSlice)) Unsafe.As<TNative, FfiOwnedSlice>(ref value).Free();
+    }
 }
 
 public static unsafe class RustTaskBridge
@@ -86,13 +101,22 @@ public static unsafe class RustTaskBridge
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnComplete(nint state, void* outcome)
     {
-        // SAFETY: `state` is a GCHandle from AllocState and Rust's CompletionGuard
-        // invokes this exactly once per handle, so it is freed exactly once.
-        GCHandle handle = GCHandle.FromIntPtr(state);
-        var context = (RustCallContext)handle.Target!;
-        handle.Free();
-        Interlocked.Decrement(ref RustCallContext.s_liveHandles);
-        context.Complete(outcome);
+        try
+        {
+            // SAFETY: `state` is a GCHandle from AllocState and Rust's CompletionGuard
+            // invokes this exactly once per handle, so it is freed exactly once.
+            GCHandle handle = GCHandle.FromIntPtr(state);
+            var context = (RustCallContext)handle.Target!;
+            handle.Free();
+            Interlocked.Decrement(ref RustCallContext.s_liveHandles);
+            context.InvokeComplete(outcome);
+        }
+        catch (Exception e)
+        {
+            // Every Complete catches everything, so reaching this is a runtime bug or a corrupted
+            // state pointer. Unwinding into Rust is undefined behaviour: fail with a clear message.
+            Environment.FailFast($"Taskferry: unhandled exception in the Rust completion callback: {e}", e);
+        }
     }
 }
 
@@ -136,18 +160,30 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext
         return new FfiReadOnlySlice(pin.Pointer, memory.Length);
     }
 
-    /// <summary>Releases resources when the native call was never started.</summary>
+    /// <summary>
+    /// Releases resources when the native call was never started. Best effort: the caller is
+    /// already propagating the exception that prevented the call, so cleanup failures are dropped.
+    /// </summary>
     public void Abort() => Cleanup();
 
-    private void Cleanup()
+    /// <summary>Releases every resource even if some throw; returns the first failure.</summary>
+    private Exception? Cleanup()
     {
-        for (int i = 0; i < _pinCount; i++) _pins[i].Dispose();
+        Exception? error = null;
+        for (int i = 0; i < _pinCount; i++)
+        {
+            try { _pins[i].Dispose(); }
+            catch (Exception e) { error ??= e; }
+        }
         _pinCount = 0;
-        _registration.Dispose();
-        _cancel?.Dispose();
+        try { _registration.Dispose(); }
+        catch (Exception e) { error ??= e; }
+        try { _cancel?.Dispose(); }
+        catch (Exception e) { error ??= e; }
+        return error;
     }
 
-    protected internal override void Complete(void* outcome)
+    private protected override void Complete(void* outcome)
     {
         // SAFETY: Rust passes a pointer to a live FfiOutcome<TNative> for the
         // duration of the callback; we copy it out before returning.
@@ -155,21 +191,32 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext
         try
         {
             // Rust has dropped the future, so the pinned inputs are no longer referenced.
-            Cleanup();
-            if (result.IsOk != 0)
+            if (Cleanup() is { } cleanupError)
+            {
+                // E.g. a user MemoryManager.Unpin that throws: report it, and still return
+                // whatever Rust handed over so nothing leaks.
+                if (result.IsOk != 0) FreeNative(ref result.Value);
+                else result.Err.Message.Free();
+                _tcs.TrySetException(cleanupError);
+            }
+            else if (result.IsOk != 0)
             {
                 _tcs.TrySetResult(TConv.Convert(result.Value));
             }
+            else if (result.Err.Code == (int)RustErrorCode.Cancelled)
+            {
+                // No exception object needed: the TCS builds its own TaskCanceledException.
+                result.Err.Message.Free();
+                _tcs.TrySetCanceled(_cancellationToken);
+            }
             else
             {
-                Exception error = result.Err.ToException(_cancellationToken);
-                if (error is OperationCanceledException) _tcs.TrySetCanceled(_cancellationToken);
-                else _tcs.TrySetException(error);
+                _tcs.TrySetException(result.Err.ToException(_cancellationToken));
             }
         }
         catch (Exception e)
         {
-            // Nothing may escape into Rust (e.g. a user MemoryManager.Unpin that throws).
+            // Nothing may escape into Rust.
             _tcs.TrySetException(e);
         }
     }

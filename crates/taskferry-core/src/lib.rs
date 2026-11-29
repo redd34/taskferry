@@ -12,3 +12,13 @@ pub use memory::{
     RustError, RustResult,
 };
 pub use task_bridge::{spawn_task, CompletionCallback, CompletionGuard};
+
+/// Version of the C ABI shared by `taskferry-core` and `Taskferry.Runtime`.
+/// Bump on any `#[repr(C)]` layout or call-protocol change; .NET refuses to load
+/// a library whose version differs from the one it was built for.
+pub const ABI_VERSION: u32 = 1;
+
+#[no_mangle]
+pub extern "C" fn taskferry_abi_version() -> u32 {
+    ABI_VERSION
+}
