@@ -699,6 +699,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "taskferry"
+version = "0.1.0"
+dependencies = [
+ "taskferry-core",
+ "taskferry-macros",
+]
+
+[[package]]
 name = "taskferry-core"
 version = "0.1.0"
 dependencies = [

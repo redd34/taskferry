@@ -56,4 +56,5 @@
              Code="TASKFERRY002"
              Text="taskferry: native library '%(_TaskferryNativeFile.Identity)' not found, so it will not be copied to the output. Run `cargo build --release` (or the cargo profile matching TaskferryCargoProfile) first, or fix TaskferryCargoTargetDir / TaskferryCargoProfile / TaskferryLibrary." />
   </Target>
+  <Import Project="$(MSBuildThisFileDirectory)Taskferry.Pack.targets" />
 </Project>

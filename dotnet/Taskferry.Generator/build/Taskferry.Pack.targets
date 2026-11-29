@@ -1,0 +1,61 @@
+<Project>
+  <!--
+    Opt-in: ship the Rust native library inside the NuGet package of a library built on taskferry, so that
+    consumers need no Rust toolchain. Files land in runtimes/<rid>/native/, which NuGet and the .NET host
+    resolve per platform (RustLibrary.Load uses NativeLibrary.Load(name, assembly, null), which honours it).
+
+    Either list files explicitly (any path, any RID):
+      <TaskferryNativeAsset Include="native/linux-x64/libmy_engine.so" RuntimeIdentifier="linux-x64" />
+
+    or set TaskferryPackRids and build each RID with cargo build in the release profile and the RID's target triple:
+      <TaskferryPackRids>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</TaskferryPackRids>
+    which packs <TaskferryCargoTargetDir>/<triple>/<TaskferryPackCargoProfile>/<lib file> for each RID.
+      - TaskferryPackCargoProfile defaults to release. It is separate from TaskferryCargoProfile, which a build of
+        cross-compiled output sets to <triple>/release to find the manifest and the library it copies to the output.
+      - TaskferryLibrary must name a single cdylib here.
+      - Known RIDs are mapped below; for any other RID use a TaskferryNativeAsset item.
+    See docs/PACKAGING.md for a multi-RID CI recipe.
+
+    `dotnet pack` fails with TASKFERRY003 if a listed file does not exist.
+  -->
+  <PropertyGroup>
+    <TaskferryPackCargoProfile Condition="'$(TaskferryPackCargoProfile)' == ''">release</TaskferryPackCargoProfile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TaskferryPackRids)' != '' And '$(TaskferryCargoTargetDir)' != ''">
+    <_TaskferryPackRid Include="$(TaskferryPackRids)" />
+    <_TaskferryPackRid Update="linux-x64" RuntimeIdentifier="linux-x64" Triple="x86_64-unknown-linux-gnu" Prefix="lib" Suffix=".so" />
+    <_TaskferryPackRid Update="linux-arm64" RuntimeIdentifier="linux-arm64" Triple="aarch64-unknown-linux-gnu" Prefix="lib" Suffix=".so" />
+    <_TaskferryPackRid Update="linux-musl-x64" RuntimeIdentifier="linux-musl-x64" Triple="x86_64-unknown-linux-musl" Prefix="lib" Suffix=".so" />
+    <_TaskferryPackRid Update="linux-musl-arm64" RuntimeIdentifier="linux-musl-arm64" Triple="aarch64-unknown-linux-musl" Prefix="lib" Suffix=".so" />
+    <_TaskferryPackRid Update="osx-x64" RuntimeIdentifier="osx-x64" Triple="x86_64-apple-darwin" Prefix="lib" Suffix=".dylib" />
+    <_TaskferryPackRid Update="osx-arm64" RuntimeIdentifier="osx-arm64" Triple="aarch64-apple-darwin" Prefix="lib" Suffix=".dylib" />
+    <_TaskferryPackRid Update="win-x64" RuntimeIdentifier="win-x64" Triple="x86_64-pc-windows-msvc" Prefix="" Suffix=".dll" />
+    <_TaskferryPackRid Update="win-arm64" RuntimeIdentifier="win-arm64" Triple="aarch64-pc-windows-msvc" Prefix="" Suffix=".dll" />
+    <_TaskferryPackRid Update="win-x86" RuntimeIdentifier="win-x86" Triple="i686-pc-windows-msvc" Prefix="" Suffix=".dll" />
+    <TaskferryNativeAsset Include="@(_TaskferryPackRid->'$(_TaskferryTargetDir)%(Triple)/$(TaskferryPackCargoProfile)/%(Prefix)$(TaskferryLibrary)%(Suffix)')" />
+  </ItemGroup>
+
+  <!--
+    Added from an inner (per target framework) build, because the outer build of a multi-targeted project does
+    not import package targets. Only the first target framework adds them, so the files are not duplicated.
+  -->
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);TaskferryPackNativeAssets</TargetsForTfmSpecificContentInPackage>
+    <_TaskferryFirstTfm>$([System.Text.RegularExpressions.Regex]::Match('$(TargetFrameworks)', '[^;\s]+').Value)</_TaskferryFirstTfm>
+  </PropertyGroup>
+
+  <Target Name="TaskferryPackNativeAssets"
+          Condition="'@(TaskferryNativeAsset)' != '' And ('$(TargetFrameworks)' == '' Or '$(TargetFramework)' == '$(_TaskferryFirstTfm)')">
+    <Error Condition="'%(TaskferryNativeAsset.RuntimeIdentifier)' == ''"
+           Code="TASKFERRY003"
+           Text="taskferry: cannot pack '%(TaskferryNativeAsset.Identity)': no RuntimeIdentifier metadata, or an unknown RID in TaskferryPackRids (use a TaskferryNativeAsset item for it)." />
+    <Error Condition="!Exists('%(TaskferryNativeAsset.Identity)')"
+           Code="TASKFERRY003"
+           Text="taskferry: native library '%(TaskferryNativeAsset.Identity)' for RID '%(TaskferryNativeAsset.RuntimeIdentifier)' not found. Build it first (cargo build --release --target &lt;triple&gt;) or fix TaskferryNativeAsset / TaskferryPackRids." />
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(TaskferryNativeAsset)"
+                              PackagePath="runtimes/%(TaskferryNativeAsset.RuntimeIdentifier)/native/%(TaskferryNativeAsset.Filename)%(TaskferryNativeAsset.Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>
