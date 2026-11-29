@@ -13,3 +13,4 @@ readme = "../../README.md"
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
+pin-project-lite = "0.2"

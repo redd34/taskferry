@@ -1,0 +1,5 @@
+error: borrowed parameters must use an elided lifetime (`&[T]` / `&str`): .NET only pins the memory for the call; take `Vec<T>` / `String` to keep the data
+ --> tests/ui/static_str_param.rs:8:31
+  |
+8 |     pub fn keep(&self, text: &'static str) -> usize {
+  |                               ^^^^^^^

@@ -1,0 +1,5 @@
+error: borrowed parameters must use an elided lifetime (`&[T]` / `&str`): .NET only pins the memory for the call; take `Vec<T>` / `String` to keep the data
+ --> tests/ui/async_static_slice_param.rs:8:37
+  |
+8 |     pub async fn keep(&self, data: &'static [u8]) -> usize {
+  |                                     ^^^^^^^

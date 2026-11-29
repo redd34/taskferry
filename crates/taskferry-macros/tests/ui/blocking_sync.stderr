@@ -1,0 +1,5 @@
+error: `Blocking<..>` only applies to `async fn` methods
+  --> tests/ui/blocking_sync.rs:10:31
+   |
+10 |     pub fn add(&self, x: i32) -> Blocking<RustResult<i32>> {
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
