@@ -1,25 +1,151 @@
 //! Emits the FFI schema consumed by `Taskferry.Generator`.
 //!
-//! Each macro invocation rewrites `<target>/taskferry-bindings/<crate>.json`
-//! with the crate's exports seen so far in this compilation (sorted, so the
-//! result is deterministic), then rebuilds `<target>/taskferry-bindings.json`
-//! from all per-crate files.
+//! # When and where the manifest is written
+//!
+//! A proc macro runs inside rustc, so `std::env::args()` is rustc's command line. The manifest
+//! must describe the binary cargo actually ships, so it is only written when that command line
+//! is a real code-generating build of a library crate:
+//!
+//! * `--emit` includes `link` (skips `cargo check`, `clippy`, `cargo doc`'s metadata builds),
+//! * no `--test` (skips unit-test harness builds),
+//! * a library `--crate-type` and an `--out-dir` are present (skips rustdoc, rust-analyzer's
+//!   long-lived proc-macro server and anything else that is not rustc - see BUGS B1).
+//!
+//! It is written next to the artifact: cargo's out dir is `<target>/[<triple>/]<profile>/deps`
+//! (or `.../<profile>/build/<pkg>/<hash>/out` in cargo's newer layout), so the manifest lands in `<target>/[<triple>/]<profile>/taskferry-bindings.json`, built from
+//! per-crate fragments in `<target>/[<triple>/]<profile>/taskferry-bindings/<crate>.json`. That
+//! honours `--target-dir`, `build.target-dir`, profiles and cross builds, and a debug or
+//! feature-variant build can no longer overwrite the release manifest. (If cargo's `build-dir`
+//! is configured apart from the target dir, the manifest is in the build dir; point the MSBuild
+//! `TaskferryManifest` property at it.)
+//!
+//! What this cannot detect: a compile that fails *after* macro expansion still rewrites the
+//! manifest, and a crate whose last export was removed leaves its fragment behind (no macro
+//! runs to delete it). Both are contained on the .NET side: every export is resolved lazily
+//! (a missing one fails only the call that needs it, with a "rebuild" message), and symbol
+//! names carry a signature hash, so a stale entry can never call into a changed ABI.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use syn::ext::IdentExt;
 
 use crate::codegen_rust::{free_symbol, method_symbol};
-use crate::parser::{ImplExport, Kind, StructExport};
+use crate::parser::{ImplExport, Kind, Method, StructExport};
 
-pub fn emit_struct(export: &StructExport) {
-    let name = &export.name;
+/// Bumped whenever the manifest shape changes; the generator rejects other versions.
+const VERSION: u32 = 2;
+
+/// What we learned from rustc's command line.
+#[derive(Debug, PartialEq)]
+struct Invocation {
+    crate_name: Option<String>,
+    cdylib: bool,
+    /// `<target>/[<triple>/]<profile>`, or `None` when this is not a build that ships a library.
+    out_root: Option<PathBuf>,
+}
+
+fn invocation() -> &'static Invocation {
+    static INV: OnceLock<Invocation> = OnceLock::new();
+    INV.get_or_init(|| parse_invocation(expand_argfiles(std::env::args().skip(1))))
+}
+
+/// rustc accepts `@path` argument files (cargo uses them for long command lines).
+fn expand_argfiles(args: impl Iterator<Item = String>) -> Vec<String> {
+    args.flat_map(|a| match a.strip_prefix('@').map(fs::read_to_string) {
+        Some(Ok(file)) => file.lines().map(str::to_owned).collect(),
+        _ => vec![a],
+    })
+    .collect()
+}
+
+fn parse_invocation(args: Vec<String>) -> Invocation {
+    let mut crate_name = None;
+    let (mut types, mut emit, mut out_dir, mut test) = (Vec::new(), Vec::new(), None, false);
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f.to_owned(), Some(v.to_owned())),
+            _ => (arg, None),
+        };
+        let mut value = || inline.clone().or_else(|| it.next());
+        match flag.as_str() {
+            "--crate-name" => crate_name = value(),
+            "--crate-type" => types.extend(value().iter().flat_map(|v| v.split(',').map(str::to_owned))),
+            // `--emit link=path` names the output; only the kind matters.
+            "--emit" => emit.extend(value().iter().flat_map(|v| {
+                v.split(',').map(|e| e.split('=').next().unwrap_or("").to_owned())
+            })),
+            "--out-dir" => out_dir = value().map(PathBuf::from),
+            "--test" => test = true,
+            _ => {}
+        }
+    }
+    let lib = types.iter().any(|t| matches!(t.as_str(), "lib" | "rlib" | "cdylib" | "dylib" | "staticlib"));
+    let ships = lib && !test && emit.iter().any(|e| e == "link");
+    let out_root = out_dir.filter(|_| ships).map(profile_dir);
+    Invocation { crate_name, cdylib: types.iter().any(|t| t == "cdylib"), out_root }
+}
+
+/// The `<target>/[<triple>/]<profile>` directory cargo uplifts the artifact into, from rustc's
+/// `--out-dir`: `<profile>/deps` (classic layout) or `<profile>/build/<pkg>/<hash>/out`
+/// (cargo's newer build-dir layout). Anything else (plain rustc) is used as is.
+fn profile_dir(out: PathBuf) -> PathBuf {
+    let up = |p: &Path, n: usize| p.ancestors().nth(n).map(Path::to_path_buf);
+    let named = |p: &Path, n: &str| p.file_name().is_some_and(|f| f == n);
+    if named(&out, "deps") {
+        return up(&out, 1).unwrap_or(out);
+    }
+    match up(&out, 3) {
+        Some(build) if named(&out, "out") && named(&build, "build") => up(&build, 1).unwrap_or(out),
+        _ => out,
+    }
+}
+
+/// Name of the crate being compiled (rustc's `--crate-name`, which is also the cdylib's name).
+pub fn crate_name() -> String {
+    invocation()
+        .crate_name
+        .clone()
+        .or_else(|| std::env::var("CARGO_CRATE_NAME").ok())
+        .unwrap_or_else(|| "crate".into())
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Ctor => "ctor",
+        Kind::Sync => "sync",
+        Kind::Async => "async",
+        Kind::Stream => "stream",
+    }
+}
+
+/// 8 hex digits over everything that shapes the method's C ABI (not parameter names).
+pub fn signature_hash(m: &Method) -> String {
+    let params: Vec<String> = m.params.iter().map(|p| p.ty.schema()).collect();
+    let sig = format!("{}|{}|{}|{}", kind_name(m.kind), m.has_self, params.join(","), m.ret.schema());
+    format!("{:08x}", fnv1a(sig.as_bytes()) as u32)
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// `library`: the `#[dotnet_export(library = "..")]` override, if any.
+pub fn emit_struct(export: &StructExport, library: Option<&str>) {
+    let name = export.name.unraw();
     let json = format!(
-        r#"{{"kind":"struct","library":"{}","name":"{}","free":"{}","doc":"{}"}}"#,
-        library(),
+        r#"{{"kind":"struct","crate":"{}","library":"{}","library_attr":{},"cdylib":{},"name":"{}","free":"{}","doc":"{}"}}"#,
+        crate_name(),
+        library.map(str::to_owned).unwrap_or_else(crate_name),
+        library.is_some(),
+        invocation().cdylib,
         name,
-        free_symbol(name),
+        free_symbol(&export.name),
         escape(&export.doc)
     );
     write_fragment(&format!("{name}.struct"), &json);
@@ -27,27 +153,21 @@ pub fn emit_struct(export: &StructExport) {
 
 pub fn emit_impl(export: &ImplExport) {
     let Some(first) = export.methods.first() else { return };
-    let name = &export.name;
+    let name = export.name.unraw();
     let methods: Vec<String> = export
         .methods
         .iter()
         .map(|m| {
-            let kind = match m.kind {
-                Kind::Ctor => "ctor",
-                Kind::Sync => "sync",
-                Kind::Async => "async",
-                Kind::Stream => "stream",
-            };
             let params: Vec<String> = m
                 .params
                 .iter()
-                .map(|p| format!(r#"{{"name":"{}","type":"{}"}}"#, p.name, p.ty.schema()))
+                .map(|p| format!(r#"{{"name":"{}","type":"{}"}}"#, p.name.unraw(), p.ty.schema()))
                 .collect();
             format!(
                 r#"{{"name":"{}","symbol":"{}","kind":"{}","has_self":{},"params":[{}],"ret":"{}","doc":"{}"}}"#,
-                m.name,
-                method_symbol(name, &m.name),
-                kind,
+                m.name.unraw(),
+                method_symbol(&export.name, m),
+                kind_name(m.kind),
                 m.has_self,
                 params.join(","),
                 m.ret.schema(),
@@ -56,18 +176,13 @@ pub fn emit_impl(export: &ImplExport) {
         })
         .collect();
     let json = format!(
-        "{{\"kind\":\"impl\",\"library\":\"{}\",\"struct\":\"{}\",\"methods\":[\n  {}\n]}}",
-        library(),
+        "{{\"kind\":\"impl\",\"crate\":\"{}\",\"struct\":\"{}\",\"methods\":[\n  {}\n]}}",
+        crate_name(),
         name,
         methods.join(",\n  ")
     );
     // Keyed by the first method so several impl blocks of one struct don't collide.
-    write_fragment(&format!("{name}.impl.{}", first.name), &json);
-}
-
-/// cdylib name of the crate being compiled (what .NET loads).
-fn library() -> String {
-    std::env::var("CARGO_CRATE_NAME").unwrap_or_default()
+    write_fragment(&format!("{name}.impl.{}", first.name.unraw()), &json);
 }
 
 fn escape(s: &str) -> String {
@@ -84,44 +199,90 @@ fn escape(s: &str) -> String {
     out
 }
 
-/// `$CARGO_TARGET_DIR`, else `<workspace root>/target` (root = nearest ancestor with Cargo.lock).
-fn target_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
-        return Some(dir.into());
-    }
-    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
-    let root = manifest_dir.ancestors().find(|d| d.join("Cargo.lock").exists())?;
-    Some(root.join("target"))
-}
-
 /// Fragments emitted by this compiler process, keyed by stem. One rustc process
 /// expands every `#[dotnet_export]` of a crate, so after the last expansion this
 /// holds exactly the crate's current exports - nothing stale survives a rebuild.
 static FRAGMENTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-// Best effort: a failed write must not break compilation (e.g. read-only docs builds).
+// Best effort: a failed write must not break compilation (e.g. read-only target dirs).
 fn write_fragment(stem: &str, json: &str) {
-    let Some(target) = target_dir() else { return };
-    let dir = target.join("taskferry-bindings");
-    let _ = fs::create_dir_all(&dir);
-
+    let Some(root) = &invocation().out_root else { return };
     let entries = {
         let mut fragments = FRAGMENTS.lock().unwrap_or_else(|e| e.into_inner());
-        fragments.insert(format!("{}.{stem}", library()), json.to_string());
+        fragments.insert(stem.to_owned(), json.to_owned());
         fragments.values().cloned().collect::<Vec<_>>().join(",\n")
     };
-    write_if_changed(&dir.join(format!("{}.json", library())), &entries);
+    publish(root, &crate_name(), &entries);
+}
 
-    // Merge every library's entries (sorted by file name) into the manifest.
+/// Writes `<root>/taskferry-bindings/<krate>.json` and rebuilds `<root>/taskferry-bindings.json`
+/// from all fragments. Crates compile in parallel, so the read-merge-write runs under a lock.
+fn publish(root: &Path, krate: &str, entries: &str) {
+    let dir = root.join("taskferry-bindings");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let _lock = DirLock::acquire(&dir.join(".lock"));
+    write_if_changed(&dir.join(format!("{krate}.json")), entries);
+
     let Ok(files) = fs::read_dir(&dir) else { return };
     let mut paths: Vec<PathBuf> = files
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
     paths.sort();
-    let libraries: Vec<String> = paths.iter().filter_map(|p| fs::read_to_string(p).ok()).collect();
-    let manifest = format!("{{\"version\":1,\"entries\":[\n{}\n]}}\n", libraries.join(",\n"));
-    write_if_changed(&target.join("taskferry-bindings.json"), &manifest);
+    let fragments: Vec<String> = paths.iter().filter_map(|p| fs::read_to_string(p).ok()).collect();
+    let merged = fragments.join(",\n");
+    // The MSBuild targets default TaskferryLibrary to this: the first library that is a cdylib
+    // (or named explicitly), not an rlib that only exists to be re-exported.
+    let default_library = merged
+        .lines()
+        .filter(|l| l.contains(r#""kind":"struct""#) && (l.contains(r#""cdylib":true"#) || l.contains(r#""library_attr":true"#)))
+        .find_map(|l| l.split(r#""library":""#).nth(1)?.split('"').next())
+        .unwrap_or("");
+    let manifest = format!(
+        "{{\"version\":{VERSION},\"default_library\":\"{default_library}\",\"entries\":[\n{merged}\n]}}\n"
+    );
+    write_if_changed(&root.join("taskferry-bindings.json"), &manifest);
+}
+
+/// Cross-process lock: an exclusively created file, removed on drop. A lock older than
+/// `STALE` belongs to a crashed rustc and is broken; after `WAIT` we proceed without it
+/// (a lost update is better than a hung build).
+struct DirLock(Option<PathBuf>);
+
+impl DirLock {
+    const STALE: Duration = Duration::from_secs(30);
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn acquire(path: &Path) -> Self {
+        let start = Instant::now();
+        loop {
+            match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(_) => return Self(Some(path.to_owned())),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && start.elapsed() < Self::WAIT => {
+                    let age = fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| SystemTime::now().duration_since(t).ok());
+                    if age.is_some_and(|a| a > Self::STALE) {
+                        let _ = fs::remove_file(path);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                Err(_) => return Self(None),
+            }
+        }
+    }
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = fs::remove_file(p);
+        }
+    }
 }
 
 /// Atomic (temp file + rename), and a no-op when unchanged so .NET builds stay incremental.
@@ -132,5 +293,118 @@ fn write_if_changed(path: &Path, content: &str) {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     if fs::write(&tmp, content).is_ok() {
         let _ = fs::rename(&tmp, path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inv(cmd: &str) -> Invocation {
+        parse_invocation(cmd.split_whitespace().map(str::to_owned).collect())
+    }
+
+    #[test]
+    fn cargo_build_writes_next_to_artifact() {
+        let i = inv("--crate-name app --edition=2021 src/lib.rs --crate-type cdylib --emit=dep-info,link -C opt-level=3 --out-dir /t/release/deps");
+        assert_eq!(i.crate_name.as_deref(), Some("app"));
+        assert!(i.cdylib);
+        assert_eq!(i.out_root, Some(PathBuf::from("/t/release")));
+
+        let cross = inv("--crate-name app --crate-type=rlib --crate-type cdylib --emit=dep-info,metadata,link --out-dir=/alt/aarch64-apple-darwin/release/deps");
+        assert_eq!(cross.out_root, Some(PathBuf::from("/alt/aarch64-apple-darwin/release")));
+
+        // cargo's build-dir layout (cargo 1.9x+).
+        let new_layout = inv("--crate-name app --crate-type cdylib --emit=dep-info,link --out-dir /t/release/build/app/0123abcd/out");
+        assert_eq!(new_layout.out_root, Some(PathBuf::from("/t/release")));
+
+        let plain = inv("--crate-name app --crate-type lib --emit link=/x/libapp.rlib --out-dir /x");
+        assert!(!plain.cdylib);
+        assert_eq!(plain.out_root, Some(PathBuf::from("/x")));
+    }
+
+    #[test]
+    fn non_shipping_invocations_write_nothing() {
+        for cmd in [
+            // cargo check / clippy
+            "--crate-name app --crate-type cdylib --emit=dep-info,metadata --out-dir /t/debug/deps",
+            // cargo test (unit-test harness)
+            "--crate-name app --emit=dep-info,link --test --out-dir /t/debug/deps",
+            "--crate-name app --crate-type cdylib --emit=dep-info,link --test --out-dir /t/debug/deps",
+            // binaries, rust-analyzer's proc-macro server, rustdoc
+            "--crate-name app --crate-type bin --emit=dep-info,link --out-dir /t/debug/deps",
+            "",
+            "--crate-name app --crate-type lib -o /t/doc",
+        ] {
+            assert_eq!(inv(cmd).out_root, None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn argfiles_are_expanded() {
+        let dir = std::env::temp_dir().join(format!("tfy-argfile-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("args");
+        fs::write(&file, "--crate-type\ncdylib\n--emit=link\n--out-dir\n/t/release/deps\n").unwrap();
+        let args = expand_argfiles(vec![format!("@{}", file.display())].into_iter());
+        assert_eq!(parse_invocation(args).out_root, Some(PathBuf::from("/t/release")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symbols_are_crate_prefixed_unrawed_and_signature_hashed() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub fn r#type(&self, a: i32) -> i32 { a }
+                pub fn r#type2(&self, a: i64) -> i32 { 0 }
+                pub fn bar_baz(&self) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let name = crate_name();
+        let [t, t2, bb] = &export.methods[..] else { panic!() };
+        let sym = method_symbol(&export.name, t).to_string();
+        assert_eq!(sym, format!("tfy_{name}__Foo__type_{}", signature_hash(t)));
+        assert_eq!(signature_hash(t).len(), 8);
+        // Same shape, different name: same hash; different param type: different hash.
+        assert_ne!(signature_hash(t), signature_hash(t2));
+        assert!(method_symbol(&export.name, bb).to_string().starts_with(&format!("tfy_{name}__Foo__bar_baz_")));
+        assert_eq!(free_symbol(&export.name).to_string(), format!("tfy_{name}__Foo__free"));
+        // `Foo::bar_baz` and `Foo_bar::baz` no longer collide.
+        let other: syn::Ident = syn::parse_quote!(Foo_bar);
+        assert_ne!(free_symbol(&other).to_string(), free_symbol(&export.name).to_string());
+    }
+
+    #[test]
+    fn signature_hash_is_stable() {
+        // Pinned to the FNV-1a reference values: changing the hash silently renames every export.
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[test]
+    fn publish_merges_fragments_under_a_lock() {
+        let root = std::env::temp_dir().join(format!("tfy-publish-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let entry = format!(
+                        r#"{{"kind":"struct","crate":"c{i:02}","library":"c{i:02}","library_attr":false,"cdylib":{},"name":"S"}}"#,
+                        i == 7
+                    );
+                    publish(&root, &format!("c{i:02}"), &entry);
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let manifest = fs::read_to_string(root.join("taskferry-bindings.json")).unwrap();
+        for i in 0..16 {
+            assert!(manifest.contains(&format!(r#""crate":"c{i:02}""#)), "lost update for c{i:02}:\n{manifest}");
+        }
+        assert!(manifest.contains(r#""default_library":"c07""#));
+        assert!(!root.join("taskferry-bindings/.lock").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

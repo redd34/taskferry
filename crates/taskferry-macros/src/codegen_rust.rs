@@ -1,23 +1,31 @@
 //! Generates the `extern "C"` shims. ABI summary (mirrored by the C# generator):
 //!
-//! * `free_<Struct>(this)`
-//! * sync / ctor / stream-open: `<Struct>_<fn>([this,] args.., out: *mut FfiOutcome<T>)`
-//! * async: `<Struct>_<fn>([this,] args.., cancel, state, callback)`
+//! * `tfy_<crate>__<Struct>__free(this)`
+//! * sync / ctor / stream-open: `<method symbol>([this,] args.., out: *mut FfiOutcome<T>)`
+//! * async: `<method symbol>([this,] args.., cancel, state, callback)`
+//!
+//! Method symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>` (see `method_symbol`).
 //!
 //! `this` is `Arc::into_raw(Arc<Struct>)`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::Ident;
 
 use crate::parser::{ImplExport, Kind, Method, Ty};
 
+/// `tfy_<crate>__<Struct>__free`. Crate-prefixed so exports of different crates linked into
+/// one cdylib cannot collide; `__` separators so `Foo::bar_baz` and `Foo_bar::baz` differ.
 pub fn free_symbol(ty: &Ident) -> Ident {
-    format_ident!("free_{}", ty)
+    format_ident!("tfy_{}__{}__free", crate::codegen_meta::crate_name(), ty.unraw())
 }
 
-pub fn method_symbol(ty: &Ident, method: &Ident) -> Ident {
-    format_ident!("{}_{}", ty, method)
+/// `tfy_<crate>__<Struct>__<fn>_<sighash8>`. The signature hash makes a stale .NET binding
+/// for a changed signature fail with "symbol not found" instead of calling the wrong ABI.
+pub fn method_symbol(ty: &Ident, m: &Method) -> Ident {
+    let hash = crate::codegen_meta::signature_hash(m);
+    format_ident!("tfy_{}__{}__{}_{}", crate::codegen_meta::crate_name(), ty.unraw(), m.name.unraw(), hash)
 }
 
 pub fn struct_shims(name: &Ident) -> TokenStream {
@@ -49,7 +57,7 @@ pub fn impl_shims(export: &ImplExport) -> TokenStream {
 fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
     let core = quote!(::taskferry_core);
     let void = quote!(::core::ffi::c_void);
-    let symbol = method_symbol(ty, &m.name);
+    let symbol = method_symbol(ty, m);
     let name = &m.name;
 
     // Per parameter: C-ABI declaration, an owned copy made synchronously in the
