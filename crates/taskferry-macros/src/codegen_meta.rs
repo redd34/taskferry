@@ -33,12 +33,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use syn::ext::IdentExt;
+use syn::LitStr;
 
-use crate::codegen_rust::{free_symbol, method_symbol};
-use crate::parser::{ImplExport, Kind, Method, StructExport};
+use crate::codegen_rust::{free_symbol, function_symbol, layout_symbol, method_symbol};
+use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExport, StructExport};
 
 /// Bumped whenever the manifest shape changes; the generator rejects other versions.
-const VERSION: u32 = 2;
+/// 3: records, enums, free functions, `namespace`, `option<..>` / `vec<string>` / named types.
+const VERSION: u32 = 3;
 
 /// What we learned from rustc's command line.
 #[derive(Debug, PartialEq)]
@@ -135,15 +137,25 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// `library`: the `#[dotnet_export(library = "..")]` override, if any.
-pub fn emit_struct(export: &StructExport, library: Option<&str>) {
+/// `"crate":..,"library":..,"library_attr":..,"cdylib":..,"namespace":..` shared by every
+/// entry .NET binds to a library (structs, records, enums, functions). `namespace` is
+/// empty unless `#[dotnet_export(namespace = "..")]` sets it.
+fn library_fields(args: &ExportArgs) -> String {
+    format!(
+        r#""crate":"{}","library":"{}","library_attr":{},"cdylib":{},"namespace":"{}""#,
+        crate_name(),
+        args.library.as_ref().map(LitStr::value).unwrap_or_else(crate_name),
+        args.library.is_some(),
+        invocation().cdylib,
+        args.namespace.as_ref().map(LitStr::value).unwrap_or_default(),
+    )
+}
+
+pub fn emit_struct(export: &StructExport, args: &ExportArgs) {
     let name = export.name.unraw();
     let json = format!(
-        r#"{{"kind":"struct","crate":"{}","library":"{}","library_attr":{},"cdylib":{},"name":"{}","free":"{}","doc":"{}"}}"#,
-        crate_name(),
-        library.map(str::to_owned).unwrap_or_else(crate_name),
-        library.is_some(),
-        invocation().cdylib,
+        r#"{{"kind":"struct",{},"name":"{}","free":"{}","doc":"{}"}}"#,
+        library_fields(args),
         name,
         free_symbol(&export.name),
         escape(&export.doc)
@@ -151,30 +163,74 @@ pub fn emit_struct(export: &StructExport, library: Option<&str>) {
     write_fragment(&format!("{name}.struct"), &json);
 }
 
+pub fn emit_record(export: &RecordExport, args: &ExportArgs) {
+    let name = export.name.unraw();
+    let fields: Vec<String> = export
+        .fields
+        .iter()
+        .map(|f| format!(r#"{{"name":"{}","type":"{}","doc":"{}"}}"#, f.name.unraw(), f.ty.schema(), escape(&f.doc)))
+        .collect();
+    let json = format!(
+        r#"{{"kind":"record",{},"name":"{}","layout":"{}","fields":[{}],"doc":"{}"}}"#,
+        library_fields(args),
+        name,
+        layout_symbol(&export.name),
+        fields.join(","),
+        escape(&export.doc)
+    );
+    write_fragment(&format!("{name}.record"), &json);
+}
+
+/// Values are JSON strings: a `u64` / `i64` discriminant does not survive a JSON double.
+pub fn emit_enum(export: &EnumExport, args: &ExportArgs) {
+    let name = export.name.unraw();
+    let variants: Vec<String> = export
+        .variants
+        .iter()
+        .map(|v| format!(r#"{{"name":"{}","value":"{}","doc":"{}"}}"#, v.name.unraw(), v.value, escape(&v.doc)))
+        .collect();
+    let json = format!(
+        r#"{{"kind":"enum",{},"name":"{}","repr":"{}","variants":[{}],"doc":"{}"}}"#,
+        library_fields(args),
+        name,
+        export.repr,
+        variants.join(","),
+        escape(&export.doc)
+    );
+    write_fragment(&format!("{name}.enum"), &json);
+}
+
+/// `class`: the C# static class (`#[dotnet_export(class = "..")]`), empty for the default.
+pub fn emit_function(m: &Method, args: &ExportArgs) {
+    let json = format!(
+        r#"{{"kind":"function",{},"class":"{}","method":{}}}"#,
+        library_fields(args),
+        args.class.as_ref().map(LitStr::value).unwrap_or_default(),
+        method_json(m, &function_symbol(m).to_string())
+    );
+    write_fragment(&format!("fn.{}", m.name.unraw()), &json);
+}
+
+fn method_json(m: &Method, symbol: &str) -> String {
+    let params: Vec<String> =
+        m.params.iter().map(|p| format!(r#"{{"name":"{}","type":"{}"}}"#, p.name.unraw(), p.ty.schema())).collect();
+    format!(
+        r#"{{"name":"{}","symbol":"{}","kind":"{}","has_self":{},"params":[{}],"ret":"{}","doc":"{}"}}"#,
+        m.name.unraw(),
+        symbol,
+        kind_name(m.kind),
+        m.has_self,
+        params.join(","),
+        m.ret.schema(),
+        escape(&m.doc)
+    )
+}
+
 pub fn emit_impl(export: &ImplExport) {
     let Some(first) = export.methods.first() else { return };
     let name = export.name.unraw();
-    let methods: Vec<String> = export
-        .methods
-        .iter()
-        .map(|m| {
-            let params: Vec<String> = m
-                .params
-                .iter()
-                .map(|p| format!(r#"{{"name":"{}","type":"{}"}}"#, p.name.unraw(), p.ty.schema()))
-                .collect();
-            format!(
-                r#"{{"name":"{}","symbol":"{}","kind":"{}","has_self":{},"params":[{}],"ret":"{}","doc":"{}"}}"#,
-                m.name.unraw(),
-                method_symbol(&export.name, m),
-                kind_name(m.kind),
-                m.has_self,
-                params.join(","),
-                m.ret.schema(),
-                escape(&m.doc)
-            )
-        })
-        .collect();
+    let methods: Vec<String> =
+        export.methods.iter().map(|m| method_json(m, &method_symbol(&export.name, m).to_string())).collect();
     let json = format!(
         "{{\"kind\":\"impl\",\"crate\":\"{}\",\"struct\":\"{}\",\"methods\":[\n  {}\n]}}",
         crate_name(),
@@ -237,7 +293,7 @@ fn publish(root: &Path, krate: &str, entries: &str) {
     // (or named explicitly), not an rlib that only exists to be re-exported.
     let default_library = merged
         .lines()
-        .filter(|l| l.contains(r#""kind":"struct""#) && (l.contains(r#""cdylib":true"#) || l.contains(r#""library_attr":true"#)))
+        .filter(|l| l.contains(r#""library":""#) && (l.contains(r#""cdylib":true"#) || l.contains(r#""library_attr":true"#)))
         .find_map(|l| l.split(r#""library":""#).nth(1)?.split('"').next())
         .unwrap_or("");
     let manifest = format!(

@@ -1,0 +1,11 @@
+error: `namespace = ..` belongs on the #[dotnet_export] struct, not its impl block
+ --> tests/ui/misplaced_namespace.rs:6:29
+  |
+6 | #[dotnet_export(namespace = "Acme")]
+  |                             ^^^^^^
+
+error: expected a C# namespace such as "Acme.Tokenize"
+  --> tests/ui/misplaced_namespace.rs:14:29
+   |
+14 | #[dotnet_export(namespace = "Acme..Bad")]
+   |                             ^^^^^^^^^^^

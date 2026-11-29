@@ -10,7 +10,14 @@ namespace Taskferry.Generator;
 
 /// <summary>
 /// Reads <c>taskferry-bindings.json</c> (emitted by <c>#[dotnet_export]</c>, passed as
-/// AdditionalFiles) and generates one partial SafeHandle class per exported Rust struct.
+/// AdditionalFiles) and generates one partial SafeHandle class per exported Rust struct, a
+/// sequential struct per <c>#[repr(C)]</c> record, an enum per Rust enum, and a static class
+/// per group of free functions.
+///
+/// Namespaces: <c>#[dotnet_export(namespace = ..)]</c>, else the MSBuild property
+/// <c>TaskferryNamespace</c>, else the PascalCase library name. A type named like a segment of
+/// its namespace (crate <c>tokenizer</c>, struct <c>Tokenizer</c>) is reported as TFY005, since
+/// <c>Tokenizer.Create()</c> would bind to the namespace.
 ///
 /// Native calls use unmanaged function pointers instead of [LibraryImport]: a source generator
 /// cannot feed another generator, so emitted [LibraryImport] partials would never be
@@ -28,7 +35,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private const string Callback = "delegate* unmanaged[Cdecl]<nint, void*, void>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
-    private const int ManifestVersion = 2;
+    private const int ManifestVersion = 3;
 
     internal static readonly DiagnosticDescriptor InvalidManifest = new(
         "TFY001", "Invalid taskferry manifest", "Could not generate bindings from '{0}': {1}",
@@ -49,6 +56,33 @@ public sealed class BindingGenerator : IIncrementalGenerator
         "The manifest has no exports for TaskferryLibrary '{0}' (it has: {1}); fix TaskferryLibrary or the #[dotnet_export(library = ..)] attribute",
         "Taskferry", DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
+    internal static readonly DiagnosticDescriptor NamespaceClash = new(
+        "TFY005", "Generated type named like its namespace",
+        "The generated type '{0}' has the same name as a segment of its namespace '{1}', so code outside the namespace that writes '{0}.Member' binds to the namespace instead of the type; set the MSBuild property TaskferryNamespace or #[dotnet_export(namespace = \"..\")] to a different namespace",
+        "Taskferry", DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor UnknownType = new(
+        "TFY006", "Type without bindings",
+        "'{0}' uses the type '{1}', which is not a #[dotnet_export] record or enum of the same native library, so it is not bound",
+        "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor DuplicateType = new(
+        "TFY007", "Duplicate generated type",
+        "'{0}' maps to the C# type '{1}', which is already generated; rename it in Rust or move it with #[dotnet_export(namespace = \"..\")]",
+        "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>A manifest type name that is neither a primitive nor a record / enum of the library.</summary>
+    private sealed class UnknownTypeException(string type) : Exception(type)
+    {
+        public string Type { get; } = type;
+    }
+
+    /// <summary>Members of <c>object</c>: a generated member with one of these names would hide it.</summary>
+    private static readonly HashSet<string> ObjectMembers = new(StringComparer.Ordinal)
+    {
+        "Equals", "GetHashCode", "GetType", "ToString", "Finalize", "MemberwiseClone", "ReferenceEquals",
+    };
+
     /// <summary>
     /// Members of <c>SafeHandle</c> / <c>object</c>: a Rust method mapping to one would hide it
     /// (<c>Dispose</c> would call Rust and never release the handle) or fail to compile.
@@ -66,15 +100,17 @@ public sealed class BindingGenerator : IIncrementalGenerator
             .Where(static file => file.Path.EndsWith("taskferry-bindings.json", StringComparison.Ordinal))
             .Select(static (file, ct) => (file.Path, Text: file.GetText(ct)?.ToString() ?? ""));
         // build_property.TaskferryLibrary: see CompilerVisibleProperty in Taskferry.Generator.targets.
-        var libraries = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
-            o.GlobalOptions.TryGetValue("build_property.TaskferryLibrary", out var v) ? v : "");
+        // build_property.TaskferryNamespace: default C# namespace (else the PascalCase library name).
+        var properties = context.AnalyzerConfigOptionsProvider.Select(static (o, _) => (
+            Library: o.GlobalOptions.TryGetValue("build_property.TaskferryLibrary", out var l) ? l : "",
+            Namespace: o.GlobalOptions.TryGetValue("build_property.TaskferryNamespace", out var n) ? n : ""));
 
-        context.RegisterSourceOutput(manifests.Combine(libraries), static (spc, input) =>
+        context.RegisterSourceOutput(manifests.Combine(properties), static (spc, input) =>
         {
-            var ((path, text), library) = input;
+            var ((path, text), (library, ns)) = input;
             try
             {
-                Generate(spc, path, text, library);
+                Generate(spc, path, text, library, ns);
             }
             catch (ManifestException e)
             {
@@ -112,7 +148,18 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     private static bool Flag(Dictionary<string, object?> o, string key) => o.TryGetValue(key, out var v) && v is true;
 
-    private static void Generate(SourceProductionContext spc, string path, string json, string libraryProperty)
+    /// <summary>A record or enum the bindings can name in signatures.</summary>
+    private sealed class NamedType(string kind, string fullName)
+    {
+        public string Kind { get; } = kind;
+        public string FullName { get; } = fullName;
+    }
+
+    private static readonly string[] BoundKinds = { "struct", "record", "enum", "function" };
+
+    private static string Opt(Dictionary<string, object?> o, string key) => o.TryGetValue(key, out var v) && v is string s ? s : "";
+
+    private static void Generate(SourceProductionContext spc, string path, string json, string libraryProperty, string namespaceProperty)
     {
         if (Json.Parse(json) is not Dictionary<string, object?> root)
             throw new ManifestException("expected a JSON object");
@@ -124,12 +171,16 @@ public sealed class BindingGenerator : IIncrementalGenerator
         var location = FileLocation(path, json, 0);
 
         var wanted = libraryProperty.Split(';').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        string? nsProperty = namespaceProperty.Trim().Length > 0 ? namespaceProperty.Trim() : null;
+        if (nsProperty != null && !nsProperty.Split('.').All(IsIdentifier))
+            throw new ManifestException($"TaskferryNamespace '{nsProperty}' is not a C# namespace");
         // An rlib-only crate's exports live in whatever cdylib links it (`pub use core::*`), so with a
         // single TaskferryLibrary they bind to it unless #[dotnet_export(library = ..)] says otherwise.
         string LibraryOf(Dictionary<string, object?> s) =>
             !Flag(s, "library_attr") && !Flag(s, "cdylib") && wanted.Count == 1 ? wanted[0] : Str(s, "library");
 
-        var structs = entries.Where(e => Str(e, "kind") == "struct").ToList();
+        var bound = entries.Where(e => BoundKinds.Contains(Str(e, "kind"))).ToList();
+        var structs = bound.Where(e => Str(e, "kind") == "struct").ToList();
         var impls = entries.Where(e => Str(e, "kind") == "impl").ToList();
         var structKeys = new HashSet<(string, string)>(structs.Select(s => (Str(s, "crate"), Str(s, "name"))));
         foreach (var orphan in impls.Where(i => !structKeys.Contains((Str(i, "crate"), Str(i, "struct")))))
@@ -141,7 +192,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             .GroupBy(e => (Str(e, "crate"), Str(e, "struct")))
             .ToDictionary(g => g.Key, g => g.SelectMany(e => Objects(e["methods"])).ToList());
 
-        var byLibrary = structs.GroupBy(LibraryOf).ToList();
+        var byLibrary = bound.GroupBy(LibraryOf).ToList();
         if (wanted.Count > 0)
         {
             var kept = byLibrary.Where(g => wanted.Contains(g.Key)).ToList();
@@ -153,37 +204,49 @@ public sealed class BindingGenerator : IIncrementalGenerator
             byLibrary = kept;
         }
 
+        // `NativeMethods.Library` is kept for callers (leak diagnostics) once per namespace.
+        var nativeMethodsIn = new HashSet<string>(StringComparer.Ordinal);
         foreach (var library in byLibrary)
         {
-            string ns = Pascal(library.Key);
-            var native = new StringBuilder();
-            foreach (var s in library)
+            string defaultNs = nsProperty ?? Pascal(library.Key);
+            string NamespaceOf(Dictionary<string, object?> e) => Opt(e, "namespace") is { Length: > 0 } ns ? ns : defaultNs;
+            // One native class per library, in the global namespace so types of any namespace reach it.
+            string nativeClass = Native + "_" + Pascal(library.Key);
+            string header = $"{Header}\nusing {Native} = global::{nativeClass};";
+
+            var types = new Dictionary<string, NamedType>(StringComparer.Ordinal);
+            foreach (var e in library.Where(e => Str(e, "kind") is "record" or "enum"))
             {
-                string name = Str(s, "name"), free = Str(s, "free");
+                types[Str(e, "name")] = new NamedType(Str(e, "kind"), $"global::{NamespaceOf(e)}.{Str(e, "name")}");
+            }
+
+            var emitted = new HashSet<string>(StringComparer.Ordinal); // "Ns.Type"
+            bool Claim(string ns, string name, string rust)
+            {
+                if (emitted.Add($"{ns}.{name}"))
+                {
+                    if (ns.Split('.').Contains(name))
+                        spc.ReportDiagnostic(Diagnostic.Create(NamespaceClash, location, name, ns));
+                    return true;
+                }
+                spc.ReportDiagnostic(Diagnostic.Create(DuplicateType, location, rust, $"{ns}.{name}"));
+                return false;
+            }
+
+            var native = new StringBuilder();
+            var layoutChecks = new StringBuilder();
+            foreach (var s in structs.Where(library.Contains))
+            {
+                string name = Str(s, "name"), free = Str(s, "free"), ns = NamespaceOf(s);
+                if (!Claim(ns, name, name)) continue;
                 var methods = methodsOf.TryGetValue((Str(s, "crate"), name), out var m) ? m : new List<Dictionary<string, object?>>();
 
                 NativeField(native, free, new[] { "nint" });
                 var body = new StringBuilder();
-                var members = new HashSet<string> { name }; // CS0542: a member cannot be named like its type
-                foreach (var method in methods)
-                {
-                    string kind = Str(method, "kind"), rust = $"{name}::{Str(method, "name")}";
-                    string member = MemberName(Str(method, "name"), kind);
-                    string? clash =
-                        Reserved.Contains(member) ? "is a SafeHandle/object member it would hide" :
-                        member == name ? "is the class name" :
-                        !members.Add(member) || (kind == "stream" && !members.Add(member + "Open")) ? "is already taken" :
-                        null;
-                    if (clash != null)
-                    {
-                        spc.ReportDiagnostic(Diagnostic.Create(MemberClash, location, rust, member, clash));
-                        continue;
-                    }
-                    EmitMethod(body, native, name, method);
-                }
+                EmitMembers(spc, location, body, native, name, methods, types, Reserved);
 
                 spc.AddSource($"{ns}.{name}.g.cs", $$"""
-                    {{Header}}
+                    {{header}}
                     namespace {{ns}};
 
                     {{Doc(Str(s, "doc"), "")}}public sealed partial class {{name}} : {{Rt}}RustSafeHandle
@@ -210,24 +273,75 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     """);
             }
 
-            // `NativeMethods.Library` is kept for callers (leak diagnostics), unless a struct took the name.
-            string alias = library.Any(s => Str(s, "name") == "NativeMethods") ? "" : $$"""
-
-                /// <summary>The <c>{{library.Key}}</c> native library.</summary>
-                internal static class NativeMethods
+            foreach (var r in library.Where(e => Str(e, "kind") == "record"))
+            {
+                string name = Str(r, "name"), ns = NamespaceOf(r);
+                if (!Claim(ns, name, name)) continue;
+                if (EmitRecord(spc, location, r, ns, types) is { } source)
                 {
-                    internal static {{Rt}}RustLibrary Library => {{Native}}.Library;
+                    spc.AddSource($"{ns}.{name}.g.cs", $"{Header}\n{source}");
+                    layoutChecks.Append($"        {Rt}RecordLayout.Check(library, \"{Str(r, "layout")}\", \"{ns}.{name}\", global::{ns}.{name}.__TaskferryLayout());\n");
                 }
+            }
 
-                """;
-            spc.AddSource($"{ns}.{Native}.g.cs", $$"""
-                {{Header}}
-                namespace {{ns}};
+            foreach (var e in library.Where(e => Str(e, "kind") == "enum"))
+            {
+                string name = Str(e, "name"), ns = NamespaceOf(e);
+                if (!Claim(ns, name, name)) continue;
+                spc.AddSource($"{ns}.{name}.g.cs", $"{Header}\n{EmitEnum(e, ns)}");
+            }
+
+            // Free functions: one static class per (namespace, class).
+            var functions = library.Where(e => Str(e, "kind") == "function")
+                .GroupBy(e => (Ns: NamespaceOf(e), Class: Opt(e, "class") is { Length: > 0 } c ? c : Pascal(library.Key) + "Functions"));
+            foreach (var group in functions)
+            {
+                var (ns, cls) = group.Key;
+                if (!Claim(ns, cls, $"free functions of class {cls}")) continue;
+                var body = new StringBuilder();
+                // Static classes cannot hide object members, but the names would still be confusing.
+                EmitMembers(spc, location, body, native, cls, group.Select(f => (Dictionary<string, object?>)f["method"]!).ToList(), types, ObjectMembers);
+                spc.AddSource($"{ns}.{cls}.g.cs", $$"""
+                    {{header}}
+                    namespace {{ns}};
+
+                    /// <summary>Free functions exported by the <c>{{library.Key}}</c> native library.</summary>
+                    public static partial class {{cls}}
+                    {{{body}}}
+
+                    """);
+            }
+
+            string alias = "";
+            if (nativeMethodsIn.Add(defaultNs) && !emitted.Contains($"{defaultNs}.NativeMethods"))
+            {
+                alias = $$"""
+
+                    namespace {{defaultNs}}
+                    {
+                        /// <summary>The <c>{{library.Key}}</c> native library.</summary>
+                        internal static class NativeMethods
+                        {
+                            internal static {{Rt}}RustLibrary Library => global::{{nativeClass}}.Library;
+                        }
+                    }
+
+                    """;
+            }
+            spc.AddSource($"{nativeClass}.g.cs", $$"""
+                {{header}}
 
                 /// <summary>Function pointers into the <c>{{library.Key}}</c> native library, each resolved on first use.</summary>
-                internal static unsafe class {{Native}}
+                internal static unsafe class {{nativeClass}}
                 {
-                    internal static readonly {{Rt}}RustLibrary Library = {{Rt}}RustLibrary.Load("{{library.Key}}", typeof({{Native}}).Assembly);
+                    internal static readonly {{Rt}}RustLibrary Library = Load();
+
+                    private static {{Rt}}RustLibrary Load()
+                    {
+                        var library = {{Rt}}RustLibrary.Load("{{library.Key}}", typeof({{Native}}).Assembly);
+                        // Record mirrors must match the Rust layout exactly, or every call passing one corrupts memory.
+                {{layoutChecks}}        return library;
+                    }
 
                     private static nint Resolve(ref nint slot, string symbol)
                     {
@@ -254,6 +368,157 @@ public sealed class BindingGenerator : IIncrementalGenerator
         }
     }
 
+    /// <summary>Emits the methods of one class, reporting (and skipping) unusable ones.</summary>
+    private static void EmitMembers(SourceProductionContext spc, Location location, StringBuilder body, StringBuilder native,
+        string cls, List<Dictionary<string, object?>> methods, Dictionary<string, NamedType> types, HashSet<string> reserved)
+    {
+        var members = new HashSet<string> { cls }; // CS0542: a member cannot be named like its type
+        foreach (var method in methods)
+        {
+            string kind = Str(method, "kind"), rust = $"{cls}::{Str(method, "name")}";
+            string member = MemberName(Str(method, "name"), kind);
+            string? clash =
+                reserved.Contains(member) ? "is a SafeHandle/object member it would hide" :
+                member == cls ? "is the class name" :
+                !members.Add(member) || (kind == "stream" && !members.Add(member + "Open")) ? "is already taken" :
+                null;
+            if (clash != null)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(MemberClash, location, rust, member, clash));
+                continue;
+            }
+            // Emitted into scratch buffers first, so an unknown type drops the whole method.
+            var sb = new StringBuilder();
+            var nat = new StringBuilder();
+            try
+            {
+                EmitMethod(sb, nat, cls, method, types);
+            }
+            catch (UnknownTypeException e)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, rust, e.Type));
+                continue;
+            }
+            body.Append(sb);
+            native.Append(nat);
+        }
+    }
+
+    private static bool IsIdentifier(string s) =>
+        s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.All(c => char.IsLetterOrDigit(c) || c == '_');
+
+    /// <summary>A <c>#[repr(C)]</c> record: a sequential struct with the same fields, plus its layout table.</summary>
+    private static string? EmitRecord(SourceProductionContext spc, Location location, Dictionary<string, object?> r, string ns, Dictionary<string, NamedType> types)
+    {
+        string name = Str(r, "name");
+        var fields = Objects(r["fields"]);
+        var props = new HashSet<string> { name };
+        var sb = new StringBuilder();
+        var ctorParams = new List<string>();
+        var ctorBody = new StringBuilder();
+        var properties = new StringBuilder();
+        var offsets = new List<string> { $"(nuint)sizeof({name})" };
+        var equals = new List<string>();
+        var hash = new StringBuilder();
+        var show = new List<string>();
+        foreach (var f in fields)
+        {
+            string rust = Str(f, "name"), field = "_" + Camel(rust), prop = Pascal(rust), param = "@" + Camel(rust);
+            if (ObjectMembers.Contains(prop) || !props.Add(prop))
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(MemberClash, location, $"{name}.{rust}", prop,
+                    prop == name ? "is the struct name" : ObjectMembers.Contains(prop) ? "is an object member it would hide" : "is already taken"));
+                return null;
+            }
+            string type;
+            try
+            {
+                type = FieldType(Str(f, "type"), types);
+            }
+            catch (UnknownTypeException e)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
+                return null;
+            }
+            sb.Append($"    private {type} {field};\n");
+            ctorParams.Add($"{type} {param}");
+            ctorBody.Append($"        {field} = {param};\n");
+            properties.Append($"\n{Doc(Str(f, "doc"), "    ")}    public {type} {prop} {{ readonly get => {field}; set => {field} = value; }}\n");
+            offsets.Add($"(nuint)((byte*)&value.{field} - start)");
+            equals.Add($"{field}.Equals(other.{field})");
+            hash.Append($"        hash.Add({field});\n");
+            show.Add($"{prop} = {{{field}}}");
+        }
+        string self = $"global::{ns}.{name}";
+        // `$"Point {{ X = {_x}, Y = {_y} }}"`, like a C# record's ToString.
+        string toString = "$\"" + name + " {{ " + string.Join(", ", show) + " }}\"";
+        return $$"""
+            namespace {{ns}};
+
+            {{Doc(Str(r, "doc"), "")}}[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]
+            public partial struct {{name}} : global::System.IEquatable<{{self}}>
+            {
+            {{sb}}
+                public {{name}}({{string.Join(", ", ctorParams)}})
+                {
+            {{ctorBody}}    }
+            {{properties}}
+                public readonly bool Equals({{self}} other) => {{string.Join(" && ", equals)}};
+
+                public override readonly bool Equals(object? obj) => obj is {{self}} other && Equals(other);
+
+                public override readonly int GetHashCode()
+                {
+                    var hash = new global::System.HashCode();
+            {{hash}}        return hash.ToHashCode();
+                }
+
+                public override readonly string ToString() => {{toString}};
+
+                public static bool operator ==({{self}} left, {{self}} right) => left.Equals(right);
+
+                public static bool operator !=({{self}} left, {{self}} right) => !left.Equals(right);
+
+                /// <summary><c>[sizeof, field offsets..]</c>, checked against the Rust struct when the library loads.</summary>
+                internal static unsafe nuint[] __TaskferryLayout()
+                {
+                    {{name}} value = default;
+                    byte* start = (byte*)&value;
+                    return new nuint[] { {{string.Join(", ", offsets)}} };
+                }
+            }
+
+            """;
+    }
+
+    private static readonly Dictionary<string, string> EnumRepr = new(StringComparer.Ordinal)
+    {
+        ["u8"] = "byte", ["i8"] = "sbyte", ["u16"] = "ushort", ["i16"] = "short",
+        ["u32"] = "uint", ["i32"] = "int", ["u64"] = "ulong", ["i64"] = "long",
+    };
+
+    /// <summary>A fieldless Rust enum: a C# enum with the same underlying type and values.</summary>
+    private static string EmitEnum(Dictionary<string, object?> e, string ns)
+    {
+        string repr = EnumRepr.TryGetValue(Str(e, "repr"), out var r) ? r : throw new ManifestException($"unsupported enum repr '{Str(e, "repr")}'");
+        var sb = new StringBuilder();
+        foreach (var variant in Objects(e["variants"]))
+        {
+            string value = Str(variant, "value");
+            if (!(value.Length > 0 && (value[0] == '-' ? value.Length > 1 && value.Skip(1).All(char.IsDigit) : value.All(char.IsDigit))))
+                throw new ManifestException($"enum value '{value}' is not an integer");
+            sb.Append($"{Doc(Str(variant, "doc"), "    ")}    @{Str(variant, "name")} = {value},\n");
+        }
+        return $$"""
+            namespace {{ns}};
+
+            {{Doc(Str(e, "doc"), "")}}public enum {{Str(e, "name")}} : {{repr}}
+            {
+            {{sb}}}
+
+            """;
+    }
+
     private const string Header = """
         // <auto-generated by Taskferry.Generator />
         #nullable enable
@@ -266,7 +531,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         native.AppendLine($"    internal static {type} {symbol} => ({type})(__s_{symbol} != 0 ? __s_{symbol} : Resolve(ref __s_{symbol}, \"{symbol}\"));");
     }
 
-    private static void EmitMethod(StringBuilder sb, StringBuilder native, string cls, Dictionary<string, object?> m)
+    private static void EmitMethod(StringBuilder sb, StringBuilder native, string cls, Dictionary<string, object?> m, Dictionary<string, NamedType> types)
     {
         string name = Str(m, "name"), symbol = Str(m, "symbol"), kind = Str(m, "kind"), ret = Str(m, "ret");
         bool hasSelf = Flag(m, "has_self");
@@ -312,7 +577,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 }
                 nativeParams.Add($"{Rt}FfiReadOnlySlice");
             }
-            else if (Element(type) is { } element)
+            else if (OptionInner(type) is { } inner)
+            {
+                LowerOption(inner, n, local, types, decls, pres, fixeds, args, nativeParams);
+            }
+            else if (Element(type, types) is { } element)
             {
                 if (type.StartsWith("slice<", StringComparison.Ordinal) && isAsync)
                 {
@@ -329,22 +598,15 @@ public sealed class BindingGenerator : IIncrementalGenerator
             }
             else
             {
-                decls.Add($"{Prim(type)} {n}");
+                // Primitives, records (blittable structs) and enums (their underlying integer).
+                string t = ValueType(type, types);
+                decls.Add($"{t} {n}");
                 args.Add(n);
-                nativeParams.Add(Prim(type));
+                nativeParams.Add(t);
             }
         }
 
-        // (C-ABI type, managed type, converter) of the return value.
-        (string Native, string Managed, string Conv) r = ret switch
-        {
-            "unit" => ("byte", "byte", $"{Rt}IdentityConverter<byte>"),
-            "bool" => ("byte", "bool", $"{Rt}BoolConverter"),
-            "string" => ($"{Rt}FfiOwnedSlice", "string", $"{Rt}StringConverter"),
-            "self" => ("nint", cls, ""),
-            _ when Element(ret) is { } e => ($"{Rt}FfiOwnedSlice", $"global::System.Buffers.IMemoryOwner<{e}>", $"{Rt}OwnedSliceConverter<{e}>"),
-            _ => (Prim(ret), Prim(ret), $"{Rt}IdentityConverter<{Prim(ret)}>"),
-        };
+        (string Native, string Managed, string Conv) r = ReturnType(ret, cls, types);
 
         string member = MemberName(name, kind);
         // A Rust parameter may itself be called `cancellation_token`.
@@ -466,14 +728,96 @@ public sealed class BindingGenerator : IIncrementalGenerator
         return kind != "async" || name.EndsWith("Async", StringComparison.Ordinal) ? name : name + "Async";
     }
 
-    /// <summary>C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c>, else null.</summary>
-    private static string? Element(string type)
+    /// <summary><c>T</c> of <c>&lt;prefix&gt;&lt;T&gt;</c>, else null.</summary>
+    private static string? Generic(string type, string prefix) =>
+        type.StartsWith(prefix + "<", StringComparison.Ordinal) && type.EndsWith(">", StringComparison.Ordinal)
+            ? type.Substring(prefix.Length + 1, type.Length - prefix.Length - 2)
+            : null;
+
+    private static string? OptionInner(string type) => Generic(type, "option");
+
+    /// <summary>C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c> (a primitive or record), else null.</summary>
+    private static string? Element(string type, Dictionary<string, NamedType> types) =>
+        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? FieldType(e, types) : null;
+
+    /// <summary>A primitive or a record (record fields, slice / vec elements).</summary>
+    private static string FieldType(string type, Dictionary<string, NamedType> types) =>
+        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) && t.Kind == "record" ? t.FullName : throw new UnknownTypeException(type));
+
+    /// <summary>A by-value type: a primitive, record or enum.</summary>
+    private static string ValueType(string type, Dictionary<string, NamedType> types) =>
+        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) ? t.FullName : throw new UnknownTypeException(type));
+
+    private const string MemoryOwner = "global::System.Buffers.IMemoryOwner";
+
+    /// <summary>(C-ABI type, managed type, converter) of a return value or stream item.</summary>
+    private static (string Native, string Managed, string Conv) ReturnType(string ret, string cls, Dictionary<string, NamedType> types)
     {
-        int open = type.IndexOf('<');
-        return open < 0 ? null : Prim(type.Substring(open + 1, type.Length - open - 2));
+        switch (ret)
+        {
+            case "unit": return ("byte", "byte", $"{Rt}IdentityConverter<byte>");
+            case "bool": return ("byte", "bool", $"{Rt}BoolConverter");
+            case "string": return ($"{Rt}FfiOwnedSlice", "string", $"{Rt}StringConverter");
+            case "self": return ("nint", cls, "");
+            case "vec<string>": return ($"{Rt}FfiOwnedSlice", "string[]", $"{Rt}StringArrayConverter");
+        }
+        if (OptionInner(ret) is { } inner)
+        {
+            string slice = $"{Rt}FfiOption<{Rt}FfiOwnedSlice>";
+            if (inner == "bool") return ($"{Rt}FfiOption<byte>", "bool?", $"{Rt}NullableBoolConverter");
+            if (inner == "string") return (slice, "string?", $"{Rt}OptionalStringConverter");
+            if (Element(inner, types) is { } oe) return (slice, $"{MemoryOwner}<{oe}>?", $"{Rt}OptionalOwnedSliceConverter<{oe}>");
+            string v = ValueType(inner, types);
+            return ($"{Rt}FfiOption<{v}>", $"{v}?", $"{Rt}NullableConverter<{v}>");
+        }
+        if (Element(ret, types) is { } e) return ($"{Rt}FfiOwnedSlice", $"{MemoryOwner}<{e}>", $"{Rt}OwnedSliceConverter<{e}>");
+        string value = ValueType(ret, types);
+        return (value, value, $"{Rt}IdentityConverter<{value}>");
     }
 
-    private static string Prim(string rust) => rust switch
+    /// <summary>
+    /// <c>Option&lt;T&gt;</c> parameter: two native arguments, a <c>byte</c> has-value flag and the value
+    /// (<c>default</c> / an empty slice when null). Owned payloads are copied by Rust before the call returns.
+    /// </summary>
+    private static void LowerOption(string inner, string n, string local, Dictionary<string, NamedType> types,
+        List<string> decls, List<string> pres, List<string> fixeds, List<string> args, List<string> nativeParams)
+    {
+        nativeParams.Add("byte");
+        if (inner == "bool")
+        {
+            decls.Add($"bool? {n}");
+            args.Add($"(byte)({n}.HasValue ? 1 : 0)");
+            args.Add($"(byte)({n} == true ? 1 : 0)");
+            nativeParams.Add("byte");
+        }
+        else if (inner == "string")
+        {
+            decls.Add($"string? {n}");
+            pres.Add($"byte[]? {local} = {n} is null ? null : global::System.Text.Encoding.UTF8.GetBytes({n});");
+            fixeds.Add($"fixed (byte* {local}_ptr = {local})");
+            args.Add($"(byte)({n} is null ? 0 : 1)");
+            args.Add($"new {Rt}FfiReadOnlySlice({local}_ptr, {local}?.Length ?? 0)");
+            nativeParams.Add($"{Rt}FfiReadOnlySlice");
+        }
+        else if (Element(inner, types) is { } e)
+        {
+            decls.Add($"global::System.ReadOnlyMemory<{e}>? {n}");
+            fixeds.Add($"fixed ({e}* {local}_ptr = {n}.GetValueOrDefault().Span)");
+            args.Add($"(byte)({n}.HasValue ? 1 : 0)");
+            args.Add($"new {Rt}FfiReadOnlySlice({local}_ptr, {n}.GetValueOrDefault().Length)");
+            nativeParams.Add($"{Rt}FfiReadOnlySlice");
+        }
+        else
+        {
+            string t = ValueType(inner, types);
+            decls.Add($"{t}? {n}");
+            args.Add($"(byte)({n}.HasValue ? 1 : 0)");
+            args.Add($"{n}.GetValueOrDefault()");
+            nativeParams.Add(t);
+        }
+    }
+
+    private static string? PrimOrNull(string rust) => rust switch
     {
         "u8" => "byte",
         "i8" => "sbyte",
@@ -487,7 +831,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         "isize" => "nint",
         "f32" => "float",
         "f64" => "double",
-        _ => throw new ManifestException($"unsupported type '{rust}'"),
+        _ => null,
     };
 
     /// <summary><c>snake_case</c> (or <c>kebab-case</c> / <c>dotted.name</c>) to PascalCase.</summary>

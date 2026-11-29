@@ -153,11 +153,19 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `String`, `Vec<T>` parameters (copied into Rust) | `string`, `ReadOnlySpan<T>` | `string`, `ReadOnlyMemory<T>` |
 | `Vec<T>` return (not copied) | `IMemoryOwner<T>` | `Task<IMemoryOwner<T>>` |
 | `String` return (copied into a .NET string) | `string` | `Task<string>` |
+| `Vec<String>` return (copied) | `string[]` | `Task<string[]>` |
+| `Option<T>` (`T`: primitive, `bool`, `String`, `Vec<T>`, record, enum) | `T?` (`int?`, `string?`, `ReadOnlyMemory<T>?` / `IMemoryOwner<T>?`, …) | same |
+| `#[repr(C)] #[derive(Clone, Copy)]` record | `struct` with the same layout (by value; in `&[T]` / `Vec<T>`) | same |
+| fieldless enum with `#[repr(u8 / i32 / …)]` | `enum` with the same underlying type and values (out-of-range values are an error) | same |
 | `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `Task` |
 | `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | — |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
 
-Methods take `&self` or no receiver. `T` in slices and vectors is a numeric primitive.
+Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
+receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
+`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive or a record.
+`#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
+Tokio's blocking pool.
 
 ## Building and verifying
 
@@ -232,6 +240,10 @@ Versions: the crates and the NuGet packages share one version number; use the sa
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). [`samples/QuickStart`](samples/QuickStart) is a working
 template (it uses project references inside this repository; `-p:TaskferryUsePackages=true` switches it to
 the packages).
+
+The generated namespace is the cdylib name in PascalCase; set `<TaskferryNamespace>` (or
+`#[dotnet_export(namespace = "..")]` per item) to change it, e.g. when a type is named like its crate
+(`tokenizer::Tokenizer`, reported as warning TFY005).
 
 ## Contributing and security
 

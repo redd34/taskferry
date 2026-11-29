@@ -1,5 +1,5 @@
-error: unsupported parameter type (expected a primitive, bool, &[T], &str, String or Vec<T>)
- --> tests/ui/unsupported_type.rs:8:26
-  |
-8 |     pub fn add(&self, x: Option<i32>) -> i32 {
-  |                          ^^^^^^
+error: unsupported parameter type (expected a primitive, bool, &[T], &str, String, Vec<T>, Option<T> or a #[dotnet_export] record / enum)
+  --> tests/ui/unsupported_type.rs:10:26
+   |
+10 |     pub fn add(&self, x: HashMap<u32, u32>) -> i32 {
+   |                          ^^^^^^^

@@ -25,6 +25,30 @@ catch (Taskferry.Runtime.RustFfiException e) when (e.IsPanic && e.Message.Contai
 {
 }
 
+// Records, enums, Option, string arrays and free functions.
+using (var types = TypeOps.Create())
+{
+    if (types.Translate(new Point(1, 2), 1, 1) != new Point(2, 3)) return Fail("record by value");
+    using (var grid = types.Grid(2))
+    {
+        if (grid.Memory.Span[3] != new Point(1, 1)) return Fail("record slice");
+    }
+    if (types.NextShape(Shape.Square) != Shape.Triangle) return Fail("enum");
+    try
+    {
+        types.Sides((Shape)2);
+        return Fail("invalid enum value accepted");
+    }
+    catch (Taskferry.Runtime.RustFfiException e) when (e.Message.Contains("not a valid"))
+    {
+    }
+    if (types.Half(9) != 4 || types.Half(null) != null) return Fail("Option<i32>");
+    if (await types.ShoutAsync("aot") != "AOT" || await types.MirrorAsync(null) != null) return Fail("async Option");
+    if (!types.Words("a b").SequenceEqual(["a", "b"])) return Fail("Vec<String>");
+    if ((int)types.LevelOf(-3) != -1) return Fail("enum values");
+}
+if (TaskferryExample.Geometry.Geo.Distance(new Point(0, 0), new Point(3, 4)) != 5) return Fail("free function");
+
 Console.WriteLine("AOT OK");
 return 0;
 

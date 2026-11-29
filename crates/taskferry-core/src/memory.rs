@@ -90,7 +90,7 @@ unsafe impl<T: Sync> Send for FfiReadOnlySlice<T> {}
 // SAFETY: as above.
 unsafe impl<T: Sync> Sync for FfiReadOnlySlice<T> {}
 
-impl<T> FfiReadOnlySlice<T> {
+impl<T: FfiPrimitive> FfiReadOnlySlice<T> {
     /// Borrows the memory for no longer than `_scope`, checking the pointer first.
     /// `null` with `len == 0` is the empty slice (.NET's empty spans). A null or
     /// misaligned pointer with `len > 0` (e.g. `MemoryMarshal.Cast<byte, uint>` of
@@ -253,15 +253,46 @@ pub trait IntoFfi {
     fn into_ffi(self) -> Self::Ffi;
 }
 
-/// Element types allowed inside slices crossing the boundary.
-pub trait FfiPrimitive: Copy + Send + 'static {}
+/// Plain-data types: primitives and `#[dotnet_export]` `#[repr(C)]` records. They may be
+/// slice / `Vec` elements and record fields, and are read directly out of .NET memory.
+///
+/// # Safety
+/// The type must have a C-compatible layout (`#[repr(C)]` or a primitive) and every bit
+/// pattern of its non-padding bytes must be a valid value (no `bool`, `char`, enums,
+/// references or pointers). `#[dotnet_export]` implements it for records after checking
+/// that every field is itself `FfiPrimitive`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a plain-data FFI type",
+    label = "not a primitive or a #[dotnet_export] #[repr(C)] record",
+    note = "record fields and slice / Vec elements must be integer or float primitives or #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs (use `u8` instead of `bool`)"
+)]
+pub unsafe trait FfiPrimitive: Copy + Send + Sync + 'static {}
+
+/// Types passed *by value* from .NET: primitives, `bool`, records and enums.
+/// `from_ffi` validates what .NET sent (e.g. an enum discriminant), so an
+/// out-of-range value becomes an error instead of undefined behaviour.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be passed by value across the .NET boundary",
+    label = "not a primitive, bool, or #[dotnet_export] record / enum",
+    note = "add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]"
+)]
+pub trait FfiValue: Sized {
+    /// The C-ABI representation .NET passes.
+    type Ffi: Copy;
+    fn from_ffi(value: Self::Ffi) -> RustResult<Self>;
+}
 
 macro_rules! primitives {
     ($($t:ty),*) => {$(
-        impl FfiPrimitive for $t {}
+        // SAFETY: integers and floats are valid for every bit pattern.
+        unsafe impl FfiPrimitive for $t {}
         impl IntoFfi for $t {
             type Ffi = $t;
             fn into_ffi(self) -> $t { self }
+        }
+        impl FfiValue for $t {
+            type Ffi = $t;
+            fn from_ffi(value: $t) -> RustResult<$t> { Ok(value) }
         }
     )*};
 }
@@ -271,6 +302,14 @@ impl IntoFfi for bool {
     type Ffi = u8;
     fn into_ffi(self) -> u8 {
         self as u8
+    }
+}
+
+/// Any non-zero byte is `true` (a C# `bool` may hold other values than 0 / 1).
+impl FfiValue for bool {
+    type Ffi = u8;
+    fn from_ffi(value: u8) -> RustResult<bool> {
+        Ok(value != 0)
     }
 }
 
@@ -292,6 +331,60 @@ impl<T: FfiPrimitive> IntoFfi for Vec<T> {
     type Ffi = FfiOwnedSlice<T>;
     fn into_ffi(self) -> FfiOwnedSlice<T> {
         self.into()
+    }
+}
+
+/// `Vec<String>` -> one owned slice of UTF-8 slices. .NET decodes every string and
+/// then calls the outer `drop_fn` once, which frees the strings and the array; the
+/// inner `drop_fn`s are no-ops, so freeing an element on its own cannot double free.
+impl IntoFfi for Vec<String> {
+    type Ffi = FfiOwnedSlice<FfiString>;
+    fn into_ffi(self) -> FfiOwnedSlice<FfiString> {
+        let items: Vec<FfiString> = self
+            .into_iter()
+            .map(|s| {
+                let mut bytes = ManuallyDrop::new(s.into_bytes());
+                FfiOwnedSlice { ptr: bytes.as_mut_ptr(), len: bytes.len(), cap: bytes.capacity(), drop_fn: drop_nothing }
+            })
+            .collect();
+        let mut items = ManuallyDrop::new(items);
+        LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
+        FfiOwnedSlice { ptr: items.as_mut_ptr(), len: items.len(), cap: items.capacity(), drop_fn: drop_string_vec }
+    }
+}
+
+unsafe extern "C" fn drop_nothing(_: *mut u8, _: usize, _: usize) {}
+
+unsafe extern "C" fn drop_string_vec(ptr: *mut FfiString, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
+    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfi for Vec<String>` above
+    // and .NET calls this exactly once (guarded by its converter's try/finally).
+    let items = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+    for s in items {
+        // SAFETY: each element holds the raw parts of one `String`'s bytes, freed only here.
+        drop(unsafe { Vec::from_raw_parts(s.ptr, s.len, s.cap) });
+    }
+}
+
+/// C-ABI `Option<T>` (Rust -> C#): `value` is initialized when `has_value == 1` and
+/// zeroed otherwise. (`Option` parameters are passed as two arguments instead:
+/// a `u8` flag followed by the value.)
+#[repr(C)]
+pub struct FfiOption<T> {
+    pub has_value: u8,
+    pub value: MaybeUninit<T>,
+}
+
+impl<T: IntoFfi> IntoFfi for Option<T> {
+    type Ffi = FfiOption<T::Ffi>;
+    fn into_ffi(self) -> FfiOption<T::Ffi> {
+        match self {
+            Some(v) => FfiOption { has_value: 1, value: MaybeUninit::new(v.into_ffi()) },
+            None => FfiOption { has_value: 0, value: MaybeUninit::zeroed() },
+        }
     }
 }
 
@@ -321,6 +414,44 @@ mod tests {
         assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 80);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), 8);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 40);
+        // Must match `TypeSurfaceTests.OptionLayoutParity` in dotnet/Taskferry.Tests.
+        assert_eq!(size_of::<FfiOption<u8>>(), 2);
+        assert_eq!(offset_of!(FfiOption<u8>, value), 1);
+        assert_eq!(size_of::<FfiOption<i32>>(), 8);
+        assert_eq!(offset_of!(FfiOption<i32>, value), 4);
+        assert_eq!(size_of::<FfiOption<f64>>(), 16);
+        assert_eq!(offset_of!(FfiOption<f64>, value), 8);
+        assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 40);
+        assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), 8);
+        assert_eq!(size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(), 88);
+        assert_eq!(offset_of!(FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>, err), 48);
+    }
+
+    #[test]
+    fn string_vec_round_trips() {
+        let owned = vec!["a".to_string(), String::new(), "héllo".to_string()].into_ffi();
+        assert_eq!(owned.len, 3);
+        // SAFETY: `owned` is a live array of 3 UTF-8 slices until `drop_fn` below.
+        let items = unsafe { std::slice::from_raw_parts(owned.ptr, owned.len) };
+        let decoded: Vec<&str> = items
+            // SAFETY: each element is a live UTF-8 buffer owned by `owned`.
+            .iter()
+            .map(|s| std::str::from_utf8(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).unwrap())
+            .collect();
+        assert_eq!(decoded, ["a", "", "héllo"]);
+        // SAFETY: (ptr, len, cap) came from `into_ffi` and is freed exactly once.
+        unsafe { (owned.drop_fn)(owned.ptr, owned.len, owned.cap) };
+    }
+
+    #[test]
+    fn option_values_and_bool_validation() {
+        let some = Some(7u32).into_ffi();
+        assert_eq!(some.has_value, 1);
+        // SAFETY: `has_value == 1`.
+        assert_eq!(unsafe { some.value.assume_init() }, 7);
+        assert_eq!(None::<u32>.into_ffi().has_value, 0);
+        assert!(bool::from_ffi(2).unwrap());
+        assert!(!bool::from_ffi(0).unwrap());
     }
 }
 

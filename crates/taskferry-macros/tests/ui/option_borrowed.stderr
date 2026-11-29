@@ -1,0 +1,5 @@
+error: `Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`
+ --> tests/ui/option_borrowed.rs:8:36
+  |
+8 |     pub fn len(&self, data: Option<&[u8]>) -> usize {
+  |                                    ^^^^^

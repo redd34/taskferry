@@ -2,7 +2,6 @@
 
 use futures::{stream, Stream};
 use tokenizers::Tokenizer;
-use taskferry_core::task_bridge::Blocking;
 use taskferry_core::RustResult;
 use taskferry_macros::dotnet_export;
 
@@ -29,7 +28,8 @@ impl TokenizerEngine {
     /// would otherwise starve the async workers); never blocks a .NET ThreadPool
     /// thread. The ids are returned zero-copy; the input is copied once so that
     /// cancellation can resolve immediately while the encode runs to completion.
-    pub async fn encode_async(&self, text: &[u8]) -> Blocking<RustResult<Vec<u32>>> {
+    #[taskferry(blocking)]
+    pub async fn encode_async(&self, text: &[u8]) -> RustResult<Vec<u32>> {
         self.ids(std::str::from_utf8(text)?)
     }
 

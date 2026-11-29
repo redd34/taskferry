@@ -27,8 +27,52 @@ public class BindingGeneratorTests
 
     private static readonly string Ctor = M("new", "ctor", self: false, ret: "self");
 
+    private static string Lib(string library, string ns) =>
+        $"\"crate\":\"{library}\",\"library\":\"{library}\",\"library_attr\":false,\"cdylib\":true,\"namespace\":\"{ns}\"";
+
+    private static string Record(string name, string ns = "", params (string Name, string Type)[] fields) =>
+        $$"""{"kind":"record",{{Lib("demo", ns)}},"name":"{{name}}","layout":"tfy_demo__{{name}}__layout","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":"field <doc>"}"""))}}],"doc":"A record"}""";
+
+    private static string Enum(string name, string repr, string ns = "", params (string Name, string Value)[] variants) =>
+        $$"""{"kind":"enum",{{Lib("demo", ns)}},"name":"{{name}}","repr":"{{repr}}","variants":[{{string.Join(",", variants.Select(v => $$"""{"name":"{{v.Name}}","value":"{{v.Value}}","doc":""}"""))}}],"doc":""}""";
+
+    private static string Function(string method, string ns = "", string cls = "", string library = "demo") =>
+        $$"""{"kind":"function",{{Lib(library, ns)}},"class":"{{cls}}","method":{{method}}}""";
+
+    /// <summary>Records, enums, options, string arrays and free functions.</summary>
+    private static string[] TypeShapes() =>
+    [
+        Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+        Record("Segment", fields: [("kind", "u8"), ("from", "Point"), ("to", "Point")]),
+        Enum("Shape", "u8", variants: [("Circle", "1"), ("Square", "4")]),
+        Enum("Level", "i64", ns: "Demo.Levels", variants: [("Low", "-9223372036854775808"), ("High", "9223372036854775807")]),
+        Enum("Big", "u64", variants: [("Max", "18446744073709551615")]),
+        Struct("Engine"),
+        Impl("Engine", "demo",
+            Ctor,
+            M("move_by", ret: "Point", ps: [("p", "Point"), ("seg", "Segment")]),
+            M("points", ret: "vec<Point>", ps: [("ps", "slice<Point>"), ("more", "vec<Point>")]),
+            M("points_async", "async", ret: "vec<Point>", ps: [("ps", "slice<Point>"), ("more", "vec<Point>")]),
+            M("shape", ret: "Shape", ps: [("s", "Shape"), ("l", "Level")]),
+            M("level_async", "async", ret: "Level", ps: [("s", "Shape")]),
+            M("opt", ret: "option<i32>", ps: [("a", "option<i32>"), ("b", "option<bool>"), ("c", "option<string>"), ("d", "option<vec<u8>>"), ("e", "option<Point>"), ("f", "option<Shape>")]),
+            M("opt_async", "async", ret: "option<string>", ps: [("a", "option<i32>"), ("c", "option<string>"), ("d", "option<vec<u8>>")]),
+            M("opt_bool", ret: "option<bool>"),
+            M("opt_bytes", ret: "option<vec<u8>>"),
+            M("opt_points", ret: "option<vec<Point>>"),
+            M("opt_point_async", "async", ret: "option<Point>"),
+            M("opt_shape", ret: "option<Shape>"),
+            M("words", ret: "vec<string>", ps: [("s", "str")]),
+            M("words_async", "async", ret: "vec<string>"),
+            M("points_stream", "stream", ret: "Point", ps: [("n", "option<u32>")]),
+            M("names_stream", "stream", ret: "option<string>")),
+        Function(M("version", self: false, ret: "string")),
+        Function(M("add_async", "async", self: false, ret: "i32", ps: [("a", "i32"), ("b", "i32")])),
+        Function(M("origin", self: false, ret: "Point"), ns: "Demo.Geometry", cls: "Geo"),
+    ];
+
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":2,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":3,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -46,7 +90,7 @@ public class BindingGeneratorTests
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
         .ToArray();
 
-    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "")
+    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null)
     {
         var parse = new CSharpParseOptions(LanguageVersion.Latest);
         var compilation = CSharpCompilation.Create(
@@ -59,7 +103,7 @@ public class BindingGeneratorTests
             [new BindingGenerator().AsSourceGenerator()],
             [new Text(ManifestPath, manifest)],
             parse,
-            new Options(taskferryLibrary));
+            new Options(taskferryLibrary, taskferryNamespace));
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
         return new Result(output, diagnostics, driver.GetRunResult().GeneratedTrees);
     }
@@ -76,7 +120,7 @@ public class BindingGeneratorTests
         public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(text);
     }
 
-    private sealed class Options(string? library) : AnalyzerConfigOptionsProvider
+    private sealed class Options(string? library, string? ns) : AnalyzerConfigOptionsProvider
     {
         private sealed class Values(Dictionary<string, string> values) : AnalyzerConfigOptions
         {
@@ -85,8 +129,11 @@ public class BindingGeneratorTests
 
         private static readonly Values Empty = new([]);
 
-        public override AnalyzerConfigOptions GlobalOptions { get; } =
-            new Values(library is null ? [] : new() { ["build_property.TaskferryLibrary"] = library });
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Values(new Dictionary<string, string?>
+            {
+                ["build_property.TaskferryLibrary"] = library,
+                ["build_property.TaskferryNamespace"] = ns,
+            }.Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value!));
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => Empty;
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => Empty;
@@ -261,13 +308,159 @@ public class BindingGeneratorTests
         Assert.DoesNotContain("Orphan", r.Source);
     }
 
+    [Fact]
+    public void TypeSurface_Compiles_AndExposesIdiomaticApi()
+    {
+        const string user = """
+            using Demo;
+            using Demo.Geometry;
+            using Demo.Levels;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    var p = new Point(1, 2);
+                    p.X += 1;
+                    Point moved = e.MoveBy(p, new Segment(3, p, new Point { Y = 5 }));
+                    using System.Buffers.IMemoryOwner<Point> pts = e.Points(new[] { p }, new[] { moved });
+                    using var pts2 = await e.PointsAsync(new[] { p }, new[] { moved }, ct);
+                    Shape s = e.Shape(Shape.Square, Level.Low);
+                    Level l = await e.LevelAsync(Shape.Circle, ct);
+                    int? half = e.Opt(null, true, null, new byte[] { 1 }, p, Shape.Circle);
+                    half = e.Opt(3, null, "x", null, null, null);
+                    string? name = await e.OptAsync(1, null, new System.ReadOnlyMemory<byte>(new byte[2]), ct);
+                    bool? b = e.OptBool();
+                    using System.Buffers.IMemoryOwner<byte>? bytes = e.OptBytes();
+                    using System.Buffers.IMemoryOwner<Point>? optPoints = e.OptPoints();
+                    Point? op = await e.OptPointAsync(ct);
+                    Shape? os = e.OptShape();
+                    string[] words = e.Words("a b");
+                    words = await e.WordsAsync(ct);
+                    await foreach (Point q in e.PointsStream(null, ct)) { }
+                    await foreach (string? q in e.NamesStream(ct)) { }
+                    string v = DemoFunctions.Version();
+                    int sum = await DemoFunctions.AddAsync(1, 2, ct);
+                    Point o = Geo.Origin();
+                    System.GC.KeepAlive(NativeMethods.Library);
+                }
+            }
+            """;
+        var r = Run(Manifest(TypeShapes()), userCode: user);
+        AssertClean(r);
+    }
+
+    [Fact]
+    public void Records_AreSequentialStructs_CheckedAgainstRustAtLoad()
+    {
+        var r = Run(Manifest(TypeShapes()));
+        AssertClean(r);
+        Assert.Contains("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]\npublic partial struct Point", r.Source);
+        Assert.Contains("private global::Demo.Point _from;", r.Source);
+        Assert.Contains("public double X { readonly get => _x; set => _x = value; }", r.Source);
+        Assert.Contains("/// field &lt;doc&gt;", r.Source);
+        Assert.Contains("return new nuint[] { (nuint)sizeof(Segment), (nuint)((byte*)&value._kind - start), (nuint)((byte*)&value._from - start), (nuint)((byte*)&value._to - start) };", r.Source);
+        Assert.Contains("RecordLayout.Check(library, \"tfy_demo__Point__layout\", \"Demo.Point\", global::Demo.Point.__TaskferryLayout());", r.Source);
+        // Runtime layout of the generated struct.
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Fact]
+    public void Enums_KeepUnderlyingTypeAndValues()
+    {
+        var r = Run(Manifest(TypeShapes()));
+        AssertClean(r);
+        Assert.Contains("public enum Shape : byte\n{\n    @Circle = 1,\n    @Square = 4,\n}", r.Source);
+        Assert.Contains("public enum Level : long", r.Source);
+        Assert.Contains("@Low = -9223372036854775808,", r.Source);
+        Assert.Contains("@Max = 18446744073709551615,", r.Source);
+        // Enums cross as themselves (blittable), validated on the Rust side.
+        Assert.Contains("delegate* unmanaged[Cdecl]<nint, global::Demo.Shape, global::Demo.Levels.Level, global::Taskferry.Runtime.FfiOutcome<global::Demo.Shape>*, void>", r.Source);
+    }
+
+    [Fact]
+    public void OptionParameters_PassAFlagAndAValue()
+    {
+        var r = Run(Manifest(TypeShapes()));
+        AssertClean(r);
+        Assert.Contains("public unsafe int? Opt(int? @a, bool? @b, string? @c, global::System.ReadOnlyMemory<byte>? @d, global::Demo.Point? @e, global::Demo.Shape? @f)", r.Source);
+        Assert.Contains("(byte)(@a.HasValue ? 1 : 0), @a.GetValueOrDefault()", r.Source);
+        Assert.Contains("(byte)(@c is null ? 0 : 1), new global::Taskferry.Runtime.FfiReadOnlySlice(__p_c_ptr, __p_c?.Length ?? 0)", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.FfiOutcome<global::Taskferry.Runtime.FfiOption<int>>", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.StringArrayConverter", r.Source);
+    }
+
+    [Fact]
+    public void Namespaces_FromAttribute_ThenTaskferryNamespace_ThenLibrary()
+    {
+        string manifest = Manifest(TypeShapes());
+        var byDefault = Run(manifest);
+        Assert.Contains("namespace Demo;\n\n/// <summary>Free functions exported by the <c>demo</c> native library.</summary>\npublic static partial class DemoFunctions", byDefault.Source);
+        Assert.Contains("namespace Demo.Geometry;\n\n/// <summary>Free functions exported by the <c>demo</c> native library.</summary>\npublic static partial class Geo", byDefault.Source);
+
+        const string user = """
+            using Acme.Tokenize;
+            static class Use
+            {
+                static void Go()
+                {
+                    using var e = Engine.Create();
+                    Point p = Demo.Geometry.Geo.Origin();
+                    System.GC.KeepAlive(Demo.Levels.Level.High);
+                    string v = DemoFunctions.Version();
+                    System.GC.KeepAlive(NativeMethods.Library);
+                }
+            }
+            """;
+        var overridden = Run(manifest, userCode: user, taskferryNamespace: "Acme.Tokenize");
+        AssertClean(overridden);
+        Assert.DoesNotContain("namespace Demo;", overridden.Source);
+    }
+
+    [Fact]
+    public void TypeNamedLikeItsNamespace_ReportsTfy005()
+    {
+        // crate `tokenizer` + struct `Tokenizer`: `Tokenizer.Create()` would bind to the namespace.
+        string manifest = Manifest(Struct("Tokenizer", "tokenizer"), Impl("Tokenizer", "tokenizer", Ctor));
+        var r = Run(manifest);
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY005", d.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+        Assert.Contains("TaskferryNamespace", d.GetMessage());
+
+        // The suggested fix: `Tokenizer.Create()` now binds to the class.
+        const string user = "using Acme.Text; static class Use { static void Go() { using var t = Tokenizer.Create(); } }";
+        AssertClean(Run(manifest, userCode: user, taskferryNamespace: "Acme.Text"));
+    }
+
+    [Fact]
+    public void UnknownType_ReportsTfy006_AndSkipsOnlyThatMember()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("take", ps: [("p", "Ghost")]), M("add")),
+            Record("Holder", fields: [("g", "Ghost")]),
+            Function(M("ghost", self: false, ret: "option<Ghost>"))));
+        Assert.Equal(["TFY006", "TFY006", "TFY006"], r.GeneratorDiagnostics.Select(d => d.Id).Order());
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.Contains(" Add()", r.Source);
+        Assert.DoesNotContain("Take(", r.Source);
+        Assert.DoesNotContain("struct Holder", r.Source);
+    }
+
+    [Fact]
+    public void DuplicateType_ReportsTfy007()
+    {
+        var r = Run(Manifest(Struct("Engine"), Record("Engine", fields: [("x", "u8")]), Function(M("f", self: false), cls: "Engine")));
+        Assert.Equal(["TFY007", "TFY007"], r.GeneratorDiagnostics.Select(d => d.Id));
+        Assert.Empty(r.CompileDiagnostics);
+    }
+
     [Theory]
-    [InlineData("""{"version":2,"entries":[""", "truncated")]
-    [InlineData("""{"version":2,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":3,"entries":[""", "truncated")]
+    [InlineData("""{"version":3,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
-    [InlineData("""{"version":1,"entries":[]}""", "version 1 is not supported")]
-    [InlineData("""{"version":2,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":2,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
+    [InlineData("""{"version":3,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":3,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

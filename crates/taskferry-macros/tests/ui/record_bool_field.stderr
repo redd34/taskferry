@@ -1,0 +1,5 @@
+error: `bool` record fields are not FFI-safe (a C# bool may hold any byte); use `u8` (0 / 1)
+ --> tests/ui/record_bool_field.rs:7:13
+  |
+7 |     pub on: bool,
+  |             ^^^^

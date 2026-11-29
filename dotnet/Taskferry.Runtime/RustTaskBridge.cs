@@ -111,6 +111,11 @@ public abstract unsafe class RustCallContext
     {
         // FfiOwnedSlice is the only C-ABI value that owns memory; the check is a JIT-time constant.
         if (typeof(TNative) == typeof(FfiOwnedSlice)) Unsafe.As<TNative, FfiOwnedSlice>(ref value).Free();
+        else if (typeof(TNative) == typeof(FfiOption<FfiOwnedSlice>))
+        {
+            ref var option = ref Unsafe.As<TNative, FfiOption<FfiOwnedSlice>>(ref value);
+            if (option.HasValue != 0) option.Value.Free();
+        }
     }
 }
 

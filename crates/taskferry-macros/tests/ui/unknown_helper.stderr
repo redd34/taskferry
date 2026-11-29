@@ -1,0 +1,5 @@
+error: unknown #[taskferry(..)] option; expected `skip` or `blocking`
+ --> tests/ui/unknown_helper.rs:8:17
+  |
+8 |     #[taskferry(fast)]
+  |                 ^^^^
