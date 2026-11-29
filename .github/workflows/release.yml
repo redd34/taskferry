@@ -1,51 +1,169 @@
 name: Release
 
-# Publishes to crates.io and NuGet when a version tag (e.g. v0.1.0) is pushed.
-# Requires two repository secrets: CARGO_REGISTRY_TOKEN and NUGET_API_KEY.
+# Publishes to crates.io and NuGet, then creates a GitHub Release, when a version tag (e.g. v0.1.0) is pushed.
 # Publishing is permanent: crates.io versions can be yanked but never deleted.
+#
+# Credentials (see CONTRIBUTING.md, "Releasing"):
+#   - Preferred: trusted publishing (OIDC), no long-lived secrets.
+#       crates.io: add a trusted publisher for each crate (repository, workflow release.yml, environment release).
+#       nuget.org: add a trusted publishing policy (repository, workflow release.yml, environment release) and set
+#                  the repository variable NUGET_USER to the nuget.org account name that owns the policy.
+#   - Fallback (e.g. the very first crates.io publish, before the crates exist): set the repository variable
+#     CRATES_IO_TRUSTED_PUBLISHING=false and/or NUGET_TRUSTED_PUBLISHING=false, and provide the environment
+#     secrets CARGO_REGISTRY_TOKEN and/or NUGET_API_KEY.
+# Every publish step skips what is already published, so a failed run can simply be re-run.
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  # Published in dependency order.
+  CRATES: taskferry-core taskferry-macros taskferry
 
 jobs:
-  publish:
+  build:
+    name: verify + pack
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             8.0.x
             9.0.x
 
-      - name: Check the tag matches the crate and package versions
+      - name: Check tag == Cargo workspace version == Directory.Build.props Version
+        id: version
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          crate=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='taskferry-core'))")
-          nuget=$(grep -o '<Version>[^<]*' dotnet/Taskferry.Runtime/Taskferry.Runtime.csproj | cut -d'>' -f2)
+          crate=$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c "import json,sys; print(' '.join(sorted({p['version'] for p in json.load(sys.stdin)['packages'] if p['name'] in '$CRATES'.split()})))")
+          nuget=$(dotnet msbuild dotnet/Taskferry.Runtime -getProperty:Version)
           echo "tag=$tag crate=$crate nuget=$nuget"
           test "$tag" = "$crate" && test "$tag" = "$nuget"
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify (tests, sample, NativeAOT)
         run: ./scripts/verify.sh
 
+      - name: cargo publish --dry-run
+        run: |
+          args=(); for c in $CRATES; do args+=(-p "$c"); done
+          cargo publish --dry-run --locked "${args[@]}"
+
       - name: Pack NuGet packages
         run: |
-          dotnet pack dotnet/Taskferry.Runtime -c Release -o artifacts/nuget --nologo
-          dotnet pack dotnet/Taskferry.Generator -c Release -o artifacts/nuget --nologo
+          dotnet pack dotnet/Taskferry.Generator -c Release -o artifacts/nuget
+          dotnet pack dotnet/Taskferry.Runtime -c Release -o artifacts/nuget
+          unzip -p artifacts/nuget/Taskferry.Runtime.*.nupkg Taskferry.Runtime.nuspec | grep -q 'dependency id="Taskferry.Generator"'
+          ls -l artifacts/nuget
 
-      - name: Publish crates
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget
+          path: artifacts/nuget/
+          if-no-files-found: error
+
+  crates:
+    name: publish crates.io
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Authenticate (trusted publishing)
+        id: auth
+        if: vars.CRATES_IO_TRUSTED_PUBLISHING != 'false'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish crates not yet on crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          cargo publish -p taskferry-core
-          cargo publish -p taskferry-macros
+          args=()
+          for c in $CRATES; do
+            # Sparse index file of the crate (names of 4+ characters: <c[0:2]>/<c[2:4]>/<name>).
+            index=$(curl -fsS "https://index.crates.io/${c:0:2}/${c:2:2}/$c" 2>/dev/null || true)
+            if grep -q "\"vers\":\"$VERSION\"" <<<"$index"; then
+              echo "$c $VERSION is already published, skipping"
+            else
+              args+=(-p "$c")
+            fi
+          done
+          if [ ${#args[@]} -gt 0 ]; then cargo publish --locked "${args[@]}"; fi
 
-      - name: Publish NuGet packages
+  nuget:
+    name: publish nuget.org
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget
+          path: artifacts/nuget
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 9.0.x
+      - name: Authenticate (trusted publishing)
+        id: login
+        if: vars.NUGET_TRUSTED_PUBLISHING != 'false'
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      # Pushes the .snupkg symbol packages next to each .nupkg too; --skip-duplicate makes re-runs safe.
+      - name: Push packages
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-        run: dotnet nuget push "artifacts/nuget/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "artifacts/nuget/*.nupkg" --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+  github-release:
+    name: GitHub Release
+    needs: [build, crates, nuget]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload assets
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget
+          path: artifacts/nuget
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+          gh release upload "$TAG" artifacts/nuget/* --clobber

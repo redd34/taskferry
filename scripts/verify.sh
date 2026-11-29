@@ -30,9 +30,11 @@ if [ "${SKIP_AOT:-0}" != 1 ]; then
     arm64 | aarch64) ARCH=arm64 ;;
     *) ARCH=x64 ;;
   esac
-  AOT_OUT=target/aot-smoke
-  dotnet publish dotnet/Taskferry.AotSmoke -c Release -r "$RID_OS-$ARCH" -o "$AOT_OUT" --nologo -v quiet
-  "$AOT_OUT/Taskferry.AotSmoke"
+  for TFM in net8.0 net9.0; do
+    AOT_OUT=target/aot-smoke/$TFM
+    dotnet publish dotnet/Taskferry.AotSmoke -c Release -f "$TFM" -r "$RID_OS-$ARCH" -o "$AOT_OUT" --nologo -v quiet
+    "$AOT_OUT/Taskferry.AotSmoke"
+  done
 fi
 
 echo "==> verify OK"

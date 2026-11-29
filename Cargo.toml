@@ -5,6 +5,8 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# MSRV of the published crates; checked by the "msrv" CI job.
+rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/redd34/taskferry"
 keywords = ["dotnet", "csharp", "ffi", "tokio", "async"]
@@ -14,3 +16,6 @@ categories = ["development-tools::ffi", "asynchronous"]
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = "0.7"
 futures = "0.3"
+# Internal crates: path inside the workspace, version for crates.io (keep equal to [workspace.package]).
+taskferry-core = { path = "crates/taskferry-core", version = "0.1.0" }
+taskferry-macros = { path = "crates/taskferry-macros", version = "0.1.0" }
