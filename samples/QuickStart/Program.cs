@@ -12,7 +12,7 @@ byte[] tokenizerJson = Encoding.UTF8.GetBytes("""
 
 using var engine = TokenizerEngine.Create(tokenizerJson);
 
-// async fn -> Task<IMemoryOwner<uint>>: runs on Tokio, the result is Rust's buffer (no copy).
+// async fn -> ValueTask<IMemoryOwner<uint>> (#[taskferry(blocking)]: runs on Tokio's blocking pool); the result is Rust's buffer (no copy).
 byte[] text = Encoding.UTF8.GetBytes("hello async rust from dotnet");
 using (IMemoryOwner<uint> ids = await engine.EncodeAsync(text))
 {
