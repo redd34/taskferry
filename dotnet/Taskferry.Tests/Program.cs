@@ -4,4 +4,4 @@ using BenchmarkDotNet.Running;
 [assembly: Xunit.CollectionBehavior(DisableTestParallelization = true)]
 
 // `dotnet test` discovers the xUnit tests; running the executable runs the benchmarks.
-BenchmarkSwitcher.FromAssembly(typeof(Taskferry.Tests.FfiBenchmarks).Assembly).Run(args);
+BenchmarkSwitcher.FromAssembly(typeof(Taskferry.Tests.CallOverheadBenchmarks).Assembly).Run(args);
