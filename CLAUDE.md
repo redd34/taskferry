@@ -25,7 +25,8 @@ pub struct TokenizerEngine {
 impl TokenizerEngine {
     pub fn new(vocab_json: &[u8]) -> RustResult<Self> { ... }
 
-    /// Runs asynchronously on Tokio; never blocks a .NET ThreadPool thread.
+    /// Runs on Tokio once it awaits something pending (the synchronous prefix runs on the
+    /// caller's thread; CPU-heavy bodies use `#[taskferry(blocking)]`).
     /// Input `text` is pinned zero-copy from C# `ReadOnlyMemory<byte>`.
     /// Output `Vec<u32>` is transferred zero-copy to C# as `Memory<uint>`.
     pub async fn encode_async(&self, text: &[u8]) -> RustResult<Vec<u32>> { ... }
@@ -72,9 +73,9 @@ await foreach (uint token in engine.StreamTokens("Hello world", cancellationToke
 │   ├── Taskferry.Runtime/                 # Core runtime library (net8.0;net9.0, AllowUnsafeBlocks=true)
 │   │   ├── RustSafeHandle.cs                # SafeHandleZeroOrMinusOneIsInvalid base class
 │   │   ├── RustMemoryManager.cs             # MemoryManager<T> wrapping Rust-owned FfiSlice<T>
-│   │   ├── RustTaskBridge.cs                # GCHandle + TaskCompletionSource<T> + [UnmanagedCallersOnly]
+│   │   ├── RustTaskBridge.cs                # pooled IValueTaskSource contexts + GCHandle + [UnmanagedCallersOnly]
 │   │   ├── RustAsyncEnumerable.cs           # IAsyncEnumerable<T> / IAsyncEnumerator<T> cursor wrapper
-│   │   ├── RustCancellationHandle.cs        # Cross-FFI CancellationToken registration bridge
+│   │   ├── RustCancellationHandle.cs        # RustLibrary: shared exports, ABI check, CancelCell bridge
 │   │   └── RustFfiException.cs              # Marshaled Rust error & panic stack trace exception
 │   ├── Taskferry.Generator/               # Roslyn IIncrementalGenerator (netstandard2.0)
 │   │   └── BindingGenerator.cs              # Reads emitted FFI schema JSON and generates partial C# classes
@@ -133,31 +134,66 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-11-25 (macOS arm64, rustc 1.100, .NET SDK 9.0.303).
+Last full `./scripts/verify.sh` pass: 2026-11-29 (macOS arm64, rustc 1.100, .NET SDK 9.0.303 + .NET 8 runtime):
+Rust 28 unit tests + 1 trybuild harness (22 compile-fail, 2 run-pass cases), `Taskferry.Tests` 53/53 on net8.0
+and on net9.0, `Taskferry.Generator.Tests` 41/41, quick-start sample, NativeAOT publish + run on net8.0 and net9.0.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
 - [x] Phase 2 — `#[dotnet_export]` + `Taskferry.Generator` + cancellation; NativeAOT gate: `dotnet/Taskferry.AotSmoke` (published and run by `verify.sh`)
 - [x] Phase 3 — `IAsyncEnumerable<T>` streaming; gate: `StreamingAndCancelTests.EarlyBreak_DropsRustStreamWithin50ms`
-- [x] Phase 4 — `hf_tokenizer` showcase, torture tests, `FfiBenchmarks` (`./scripts/bench.sh`)
+- [x] Phase 4 — `hf_tokenizer` showcase, torture tests (`GcCompactionTorture_10kCallsPendingAtOnce`,
+  `MidFlightDispose_500PendingCalls_KeepRustStateAlive`), `FfiBenchmarks` (`./scripts/bench.sh`)
+- [x] Pre-release audit (branch `audit-fixes`): soundness, runtime hardening, ABI handshake, manifest pipeline,
+  broader type surface, hot-path performance; record in `docs/BUGS.md`
 
 ### Deviations from this spec (deliberate)
 
 - **No `[LibraryImport]` in generated code.** A Roslyn source generator cannot feed another one, so emitted
   `[LibraryImport]` partials would never get implemented. Generated bindings call blittable
-  `delegate* unmanaged[Cdecl]` function pointers resolved once via `NativeLibrary` (no `DllImport`, no marshalling
-  stubs, NativeAOT-verified).
-- **No `FfiStreamItem<T>`.** A stream pull resolves an `FfiOutcome<T>`; end-of-stream is error code 4.
+  `delegate* unmanaged[Cdecl]` function pointers, each resolved lazily on first use via `NativeLibrary` (a missing
+  export throws `EntryPointNotFoundException` naming the symbol, for that call only; no `DllImport`, no
+  marshalling stubs, NativeAOT-verified).
+- **Async methods return `ValueTask` / `ValueTask<T>`, not `Task<T>`.** They are backed by pooled
+  `IValueTaskSource` contexts (`ManualResetValueTaskSourceCore` with `RunContinuationsAsynchronously`), each owning
+  one reused `GCHandle`, instead of a `TaskCompletionSource` and a `GCHandle` per call. Awaiting one twice throws.
+- **Async bodies are polled once inline.** The shim polls the future on the calling thread inside the Tokio
+  context; a future that is already ready completes synchronously without a Tokio task, otherwise it is spawned.
+  The synchronous prefix of an async body therefore runs on the caller's thread (like a C# `async` method before
+  its first `await`); CPU-heavy bodies should use `#[taskferry(blocking)]` (Tokio's blocking pool).
+- **Cancellation uses a one-shot Rust `CancelCell`** handed to .NET through an out-parameter, only when the token
+  can be cancelled, instead of a per-call `tokio_util` token wrapped in a finalizable `RustCancellationHandle`.
+  An already-cancelled token returns `ValueTask.FromCanceled` without native work. Streams still use a
+  `tokio_util` `CancellationToken` per cursor.
+- **`CompletionGuard` has no `AtomicBool`.** `complete` consumes the guard and suppresses `Drop`, so single-fire is
+  enforced by ownership.
+- **No `FfiStreamItem<T>`.** A stream pull resolves an `FfiOutcome<T>`; end-of-stream is error code 4. Streams of
+  primitives and records are pulled in batches (`taskferry_stream_next_batch`, up to 64 ready items per call).
 - **Completion callbacks take `*const FfiOutcome<T>`** (type-erased pointer) so a single non-generic
   `[UnmanagedCallersOnly]` method serves every `T` (such methods cannot be generic).
 - **C# mirrors `FfiOwnedSlice` / `FfiReadOnlySlice` are non-generic** (their layout does not depend on `T`).
 - **`RustMemoryManager<T>` has no finalizer** (CA2015: a `Span<T>` does not keep it alive). Undisposed owners leak.
-- **Extra project `dotnet/Taskferry.AotSmoke`** — the AOT gate needs an executable.
-- **`TokenizerEngine` lives in `hf_tokenizer.rs`**, `StressOps` in `stress_ops.rs`; `lib.rs` holds the hand-wired export.
+  Pins are ref-counted, so disposing an owner that an async call still has pinned defers the free.
+- **The manifest is not `target/taskferry-bindings.json`.** It is written only by real builds, next to the
+  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 3), merged from
+  per-crate fragments. Symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>`.
+- **ABI handshake:** `taskferry_abi_version` (ABI 2) is checked when `RustLibrary` loads a library.
+- **Extra projects:** `dotnet/Taskferry.AotSmoke` (the AOT gate needs an executable), `dotnet/Taskferry.Generator.Tests`,
+  the facade crate `crates/taskferry`.
+- **`TokenizerEngine` lives in `hf_tokenizer.rs`**, `StressOps` in `stress_ops.rs`; `lib.rs` holds the hand-wired
+  export. `TokenizerEngine::encode_async` is `#[taskferry(blocking)]`, so its input is copied, not pinned.
+- **`RustCancellationHandle.cs` holds `RustLibrary`** (the class `RustCancellationHandle` no longer exists).
 
 ### Supported `#[dotnet_export]` surface
 
-Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive). Returns: the same owned
-types, `()`, `Self` (sync constructors), each optionally in `RustResult<_>`; `impl Stream<Item = RustResult<T>>`.
-Methods take `&self` or no receiver. Stream methods cannot take borrowed params.
+Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive or record), `Option<T>`
+(T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `#[dotnet_export]` records and enums by value. Returns:
+the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), each optionally in
+`RustResult<_>`; `impl Stream<Item = RustResult<T>>`. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
+primitives/records (no `bool` fields; C# sequential struct, layout checked at load). Enums: fieldless with explicit
+`#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
+fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
+an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
+params must use elided lifetimes. Stream methods cannot take borrowed params; `Option` of borrowed types,
+`Vec<String>` params, and enums inside records or slices are unsupported.
 
 Open work items and known bugs are tracked in `docs/OPEN_ITEMS.md` and `docs/BUGS.md`.

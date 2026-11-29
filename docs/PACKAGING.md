@@ -133,9 +133,11 @@ Notes:
 - `upload-artifact` keeps paths relative to the deepest common directory of the matched files. Run the `find` step
   once and adjust `path:` (or the download `path:`) until the libraries land in
   `my-engine/target/<triple>/release/`.
-- Where the bindings manifest is written is controlled by the macro; point `TaskferryCargoTargetDir` and
-  `TaskferryCargoProfile` at the cargo output the pack job has, and the build reports **TASKFERRY001** if the
-  manifest is not found there.
+- Each `cargo build --target <triple>` writes its bindings manifest next to the library, in
+  `target/<triple>/release/taskferry-bindings.json`. The pack job reads the one under `TaskferryCargoProfile`
+  (above: the Linux x64 build) and reports **TASKFERRY001** if it is not there. The symbols carry a signature
+  hash, so a library built from a different commit fails loudly (`EntryPointNotFoundException`) instead of
+  being called with the wrong ABI.
 - Linux `-gnu` libraries link against the build machine's glibc. Build on the oldest distribution you support
   (or use `cargo zigbuild`, or the `-musl` triples) for wide compatibility.
 - macOS libraries are unsigned. If your users need notarized binaries, sign them in the `native` job.

@@ -1,6 +1,6 @@
 # Taskferry
 
-**Call async Rust from C#.** Taskferry turns a Tokio `async fn` into a `Task<T>` and a Rust `Stream` into an
+**Call async Rust from C#.** Taskferry turns a Tokio `async fn` into a `ValueTask<T>` and a Rust `Stream` into an
 `IAsyncEnumerable<T>`, with `CancellationToken` support, and is NativeAOT-compatible. Annotate Rust with
 `#[dotnet_export]`; the source generator in this package family writes the C# bindings at compile time.
 
@@ -28,13 +28,18 @@ Then `cargo build --release` in the Rust crate and `dotnet build` / `dotnet run`
 
 What crosses the boundary without a copy: `&[T]` parameters of async methods (the .NET memory is pinned until
 the call completes) and `Vec<T>` return values (handed over as an `IMemoryOwner<T>` over Rust's buffer, which you
-must `Dispose`). `String` and `Vec<T>` parameters and `String` returns are copied.
+must `Dispose`). `String` and `Vec<T>` parameters, `String` returns and the inputs of `#[taskferry(blocking)]`
+methods are copied.
+
+An async body is polled once on the calling thread first: if it is already complete, the `ValueTask` completes
+synchronously; otherwise the rest runs on Tokio. Mark CPU-heavy async methods `#[taskferry(blocking)]`. Each
+returned `ValueTask` must be awaited once.
 
 ## Links
 
 - Getting started (your own crate in five minutes): https://github.com/redd34/taskferry/blob/main/docs/GETTING_STARTED.md
 - Shipping the native library in your own NuGet package: https://github.com/redd34/taskferry/blob/main/docs/PACKAGING.md
-- Troubleshooting (TASKFERRY001/002/003, TFY001, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
+- Troubleshooting (TASKFERRY001/002/003, TFY001–TFY007, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
 - Supported types and design: https://github.com/redd34/taskferry#readme
 - Changelog: https://github.com/redd34/taskferry/blob/main/CHANGELOG.md
 - Known issues: https://github.com/redd34/taskferry/blob/main/docs/BUGS.md

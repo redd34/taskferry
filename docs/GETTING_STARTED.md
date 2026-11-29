@@ -31,9 +31,9 @@ taskferry-core = "0.1"
 taskferry-macros = "0.1"
 ```
 
-The facade crate `taskferry` re-exports both, but the code `#[dotnet_export]` generates refers to
-`::taskferry_core`, so `taskferry-core` must be a direct dependency either way. Before the crates are on crates.io,
-use git dependencies instead: `taskferry-core = { git = "https://github.com/redd34/taskferry" }` (same for
+Alternatively depend only on the facade crate `taskferry = "0.1"` and write `use taskferry::{dotnet_export,
+RustResult};` (the macro detects which crate you depend on). Before the crates are on crates.io, use git
+dependencies instead: `taskferry-core = { git = "https://github.com/redd34/taskferry" }` (same for
 `taskferry-macros`).
 
 `my-engine/src/lib.rs`:
@@ -54,8 +54,10 @@ impl Scaler {
         Scaler { factor }
     }
 
-    /// Becomes `Task<IMemoryOwner<uint>> ScaleAsync(ReadOnlyMemory<uint> input, CancellationToken ct = default)`.
-    /// Runs on Tokio. `input` is pinned .NET memory (not copied); the returned Vec is handed over without a copy.
+    /// Becomes `ValueTask<IMemoryOwner<uint>> ScaleAsync(ReadOnlyMemory<uint> input, CancellationToken ct = default)`.
+    /// `input` is pinned .NET memory (not copied); the returned Vec is handed over without a copy.
+    /// This body never awaits, so it completes inline on the calling thread; a body that awaits pending work
+    /// continues on Tokio, and a CPU-heavy one should be marked `#[taskferry(blocking)]`.
     pub async fn scale_async(&self, input: &[u32]) -> RustResult<Vec<u32>> {
         Ok(input.iter().map(|x| x * self.factor).collect())
     }
@@ -74,7 +76,8 @@ Exported structs must be `Send + Sync + 'static`. The supported parameter and re
 cd my-engine && cargo build --release
 ```
 
-This writes the native library and the bindings manifest (`taskferry-bindings.json`) under `my-engine/target`.
+This writes the native library and the bindings manifest next to it, in `my-engine/target/release/`
+(`taskferry-bindings.json`). Only a real build writes the manifest; `cargo check`, `clippy` and `cargo test` do not.
 
 ## 2. The .NET app
 
@@ -107,7 +110,9 @@ MSBuild properties you can set:
 |---|---|---|
 | `TaskferryCargoTargetDir` | (required) | Cargo target directory, absolute or relative to the project |
 | `TaskferryCargoProfile` | `release` | Cargo profile directory holding the cdylib (`debug`, `release`, or `<triple>/release` when cross-compiling) |
-| `TaskferryLibrary` | from the manifest | cdylib name(s), semicolon-separated |
+| `TaskferryLibrary` | from the manifest | cdylib name(s), semicolon-separated; only their exports are bound |
+| `TaskferryNamespace` | PascalCase library name | C# namespace of the bindings (`#[dotnet_export(namespace = "..")]` overrides it per item) |
+| `TaskferryManifest` | `<target>/<profile>/taskferry-bindings.json` | Manifest path; set it only when cargo's `build-dir` is configured apart from the target dir |
 | `TaskferryPackRids` | (none) | Pack native libraries into your own NuGet package; see [PACKAGING.md](PACKAGING.md) |
 
 `AllowUnsafeBlocks` is turned on for you (the generated code uses function pointers).
@@ -140,6 +145,8 @@ The build copies the native library next to the app; `dotnet publish -p:PublishA
   finalizer (a `Span<T>` would not keep it alive), so a forgotten owner leaks native memory.
   `NativeMethods.Library.LiveBuffers` (generated, internal) reports how many are outstanding.
 - **Do not use a `Span` or `Memory` from an owner after disposing it.**
+- **Await each returned `ValueTask` once.** The contexts behind them are pooled; awaiting twice throws. Call
+  `.AsTask()` if you need to await a result more than once.
 - **Dispose the exported object** (`using var`) when done. In-flight async calls keep their own reference, so
   disposing early is safe.
 - **Rebuild Rust first.** After changing exports, run `cargo build` before `dotnet build`, so the manifest and the

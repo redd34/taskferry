@@ -10,26 +10,29 @@ Legend: ✅ done · 🟡 prepared, waiting on a decision or credential · ⬜ no
 
 | # | Step | Status | Notes |
 |---|---|---|---|
-| 1.1 | CI on Linux, Windows, macOS | ✅ | `.github/workflows/ci.yml` runs `scripts/verify.sh` on all three |
-| 1.2 | Crate metadata for crates.io | ✅ | `cargo publish --dry-run` passes for `taskferry-core` and `taskferry-macros` |
+| 1.1 | CI on Linux, Windows, macOS | ✅ (new legs pending) | `.github/workflows/ci.yml` runs `scripts/verify.sh` on Linux x64/arm64, macOS arm64/x64, Windows x64, plus a package-consumer job; the updated workflow has not run on GitHub yet |
+| 1.2 | Crate metadata for crates.io | ✅ | `cargo publish --dry-run` passes for `taskferry-core`, `taskferry-macros` and the facade `taskferry` |
 | 1.3 | NuGet packages for runtime and generator | ✅ packable, not published | `dotnet pack` into `artifacts/nuget/` |
 | 1.4 | Decide the name | ✅ | **Taskferry** (crates `taskferry-core`, `taskferry-macros`; packages `Taskferry.Runtime`, `Taskferry.Generator`). See section 5 |
-| 1.5 | Publish to crates.io and NuGet | 🟡 one step away | `.github/workflows/release.yml` publishes on a `v*` tag. Needs two repository secrets; see below |
+| 1.5 | Publish to crates.io and NuGet | 🟡 one step away | `.github/workflows/release.yml` publishes on a `v*` tag via trusted publishing; needs one-time setup, see below |
 
 ### How to publish 0.1.0
 
 Publishing is permanent (a crates.io version can be yanked but never deleted), so it is triggered
-by you, not automatically.
+by you, not automatically. The full steps are in [CONTRIBUTING.md](../CONTRIBUTING.md), "Releasing"; in short:
 
-1. Create a crates.io API token (crates.io → Account Settings → API Tokens, scope "publish-new"
-   and "publish-update") and a NuGet API key (nuget.org → API Keys, scope "Push new packages").
-2. Add them to the repository as secrets named `CARGO_REGISTRY_TOKEN` and `NUGET_API_KEY`
-   (GitHub → Settings → Secrets and variables → Actions).
+1. One-time setup: a protected GitHub environment `release`; trusted publishing policies on crates.io and
+   nuget.org for workflow `release.yml` and environment `release`, and the repository variable `NUGET_USER`.
+   crates.io only allows trusted publishing once a crate exists, so the very first release uses the token
+   fallback (`CRATES_IO_TRUSTED_PUBLISHING=false` plus an environment secret `CARGO_REGISTRY_TOKEN`, removed
+   afterwards).
+2. Bump the version in `Cargo.toml` and `Directory.Build.props`, move the CHANGELOG entries, merge to `main`.
 3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`.
 
-The release workflow checks that the tag matches the crate and package versions, runs the full
-verification, then publishes `taskferry-core`, `taskferry-macros`, `Taskferry.Runtime` and
-`Taskferry.Generator`. The bare crate name `taskferry` is not published by this and stays unreserved.
+The release workflow checks that the tag matches both versions, runs the full verification, then
+publishes `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`,
+`Taskferry.Runtime` (with symbol packages) to nuget.org, and creates the GitHub Release. Anything
+already published is skipped, so a failed run can be re-run.
 
 ## 2. Make the repository findable
 
@@ -68,7 +71,7 @@ with their own rules, and should be timed for when someone can actually install 
 > **Title:** Bridging async Rust to .NET Task/IAsyncEnumerable: the lifetime bugs I hit (and one the compiler didn't)
 >
 > I wrote a proc-macro + Roslyn source generator that exposes `async fn` and `impl Stream` from Rust as
-> `Task<T>` and `IAsyncEnumerable<T>` in C#, with zero-copy buffers and cancellation. The write-up covers
+> `ValueTask<T>` and `IAsyncEnumerable<T>` in C#, with zero-copy buffers and cancellation. The write-up covers
 > the parts that were hard: keeping pinned .NET memory alive exactly as long as the Rust future, making
 > the completion callback fire exactly once, and a use-after-free where an unbounded `&*ptr` let the
 > compiler infer `&'static T`. [link to post]
@@ -77,12 +80,12 @@ with their own rules, and should be timed for when someone can actually install 
 
 ### Draft: Reddit (r/dotnet, r/csharp)
 
-> **Title:** Calling async Rust from C# as Task<T> / IAsyncEnumerable<T>, NativeAOT-compatible
+> **Title:** Calling async Rust from C# as ValueTask<T> / IAsyncEnumerable<T>, NativeAOT-compatible
 >
 > A source generator reads a manifest emitted by a Rust macro and generates SafeHandle-based classes:
 > `await engine.EncodeAsync(memory, ct)` returns an `IMemoryOwner<T>` over Rust's buffer (no copy),
 > `await foreach` pulls from a Rust stream with backpressure, and cancelling the token aborts the Rust
-> future. The post explains the GCHandle/pinning/TaskCompletionSource design and why the generator
+> future. The post explains the GCHandle/pinning/pooled-`IValueTaskSource` design and why the generator
 > cannot emit `[LibraryImport]`. [link to post]
 
 ### Draft: Show HN
@@ -113,8 +116,8 @@ Names are not reserved until something is published under them (step 1.5).
 
 | Deliverable | Where | Verified by |
 |---|---|---|
-| CI on Ubuntu, macOS, Windows | `.github/workflows/ci.yml` | Green on all three (tests, sample, NativeAOT) |
-| Crate metadata | `Cargo.toml`, `crates/*/Cargo.toml` | `cargo publish --dry-run` for both library crates |
+| CI on Ubuntu, macOS, Windows | `.github/workflows/ci.yml` | Green on all three at `73cd4c1`; the current workflow (more legs, package consumer) not yet run on GitHub |
+| Crate metadata | `Cargo.toml`, `crates/*/Cargo.toml` | `cargo publish --dry-run` for the three published crates |
 | NuGet packaging | `dotnet/Taskferry.Runtime`, `dotnet/Taskferry.Generator` (+ `build/*.targets`) | `dotnet pack`; a consumer using only the two `.nupkg` files built, ran and AOT-published on macOS |
 | One-property consumer setup | `TaskferryCargoTargetDir` | Used by the tests, the AOT smoke app and the sample |
 | Quick-start sample | `samples/QuickStart` | Run by `verify.sh` locally and in CI |
