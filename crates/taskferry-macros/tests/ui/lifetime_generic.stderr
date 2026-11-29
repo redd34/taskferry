@@ -1,0 +1,5 @@
+error: exported methods cannot be generic (including lifetime parameters: borrowed parameters must use elided lifetimes)
+ --> tests/ui/lifetime_generic.rs:8:16
+  |
+8 |     pub fn keep<'a>(&self, data: &'a [u8]) -> usize {
+  |                ^^^^

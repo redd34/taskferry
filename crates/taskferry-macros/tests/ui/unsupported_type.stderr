@@ -1,0 +1,5 @@
+error: unsupported parameter type (expected a primitive, bool, &[T], &str, String or Vec<T>)
+ --> tests/ui/unsupported_type.rs:8:26
+  |
+8 |     pub fn add(&self, x: Option<i32>) -> i32 {
+  |                          ^^^^^^

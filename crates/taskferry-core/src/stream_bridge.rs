@@ -5,14 +5,15 @@
 //! `CODE_CANCELLED` = cancelled, anything else = stream error.
 
 use std::ffi::c_void;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures::{Stream, StreamExt};
+use futures::{FutureExt, Stream, StreamExt};
 use tokio::sync::Mutex;
 
-use crate::panic::guarded_drop;
-use crate::memory::{IntoFfi, RustError, RustResult, CODE_CANCELLED};
+use crate::memory::{IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_PANIC};
+use crate::panic::{guarded_drop, panic_message};
 use crate::runtime::CancellationToken;
 use crate::task_bridge::{spawn_task, CompletionCallback, CompletionGuard};
 
@@ -43,13 +44,19 @@ impl<T: IntoFfi + Send + 'static> Cursor for TypedCursor<T> {
                 Some(stream) => tokio::select! {
                     biased;
                     _ = self.token.cancelled() => Some(Err(RustError::cancelled())),
-                    item = stream.next() => item,
+                    // Caught here (not only by `spawn_task`) so a panicking stream is
+                    // dropped below instead of being polled again by the next pull.
+                    item = AssertUnwindSafe(stream.next()).catch_unwind() => match item {
+                        Ok(item) => item,
+                        Err(p) => Some(Err(RustError::panic(panic_message(p)))),
+                    },
                 },
             };
             match item {
                 Some(Ok(value)) => Ok(value),
                 Some(Err(e)) => {
-                    if e.code == CODE_CANCELLED {
+                    // Cancelled or panicked: drop the stream, later pulls end.
+                    if e.code == CODE_CANCELLED || e.code == CODE_PANIC {
                         *slot = None;
                     }
                     Err(e)
@@ -129,4 +136,48 @@ pub unsafe extern "C" fn taskferry_stream_free(cursor: *const FfiStreamCursor) {
         cursor.0.cancel();
         drop(cursor);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::{FfiOutcome, CODE_END_OF_STREAM};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    unsafe extern "C" fn record(state: *mut c_void, outcome: *const c_void) {
+        // SAFETY: `pull` boxes one `Sender` per pull and the callback fires once,
+        // so it owns the box; items are `u32`.
+        let tx = unsafe { Box::from_raw(state as *mut mpsc::Sender<(u8, i32)>) };
+        let o = unsafe { &*(outcome as *const FfiOutcome<u32>) };
+        let _ = tx.send((o.is_ok, o.err.code));
+    }
+
+    fn pull(cursor: *const c_void) -> (u8, i32) {
+        let (tx, rx) = mpsc::channel();
+        let state = Box::into_raw(Box::new(tx)) as *mut c_void;
+        // SAFETY: live cursor; `record` takes ownership of `state`.
+        unsafe { taskferry_stream_next(cursor as *const FfiStreamCursor, state, record) };
+        rx.recv().unwrap()
+    }
+
+    #[test]
+    fn panicking_stream_is_dropped_and_later_pulls_end() {
+        static POLLS: AtomicUsize = AtomicUsize::new(0);
+        let stream = futures::stream::poll_fn(|_| -> std::task::Poll<Option<RustResult<u32>>> {
+            if POLLS.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::task::Poll::Ready(Some(Ok(1)))
+            } else {
+                panic!("stream boom")
+            }
+        });
+        let cursor = FfiStreamCursor::new(stream);
+        assert_eq!(pull(cursor), (1, 0));
+        assert_eq!(pull(cursor), (0, CODE_PANIC));
+        assert_eq!(pull(cursor), (0, CODE_END_OF_STREAM));
+        assert_eq!(pull(cursor), (0, CODE_END_OF_STREAM));
+        assert_eq!(POLLS.load(Ordering::SeqCst), 2, "poisoned stream was polled again");
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
+    }
 }

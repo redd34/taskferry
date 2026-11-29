@@ -63,6 +63,8 @@ pub struct Method {
     pub ret_syn: Type,
     /// Whether the method (or stream item) is a `Result`.
     pub fallible: bool,
+    /// Returns `Blocking<..>`: run the async body on Tokio's blocking pool.
+    pub blocking: bool,
     pub doc: String,
 }
 
@@ -105,7 +107,10 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
 fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
     let sig = &f.sig;
     if !sig.generics.params.is_empty() {
-        return Err(Error::new_spanned(&sig.generics, "exported methods cannot be generic"));
+        return Err(Error::new_spanned(
+            &sig.generics,
+            "exported methods cannot be generic (including lifetime parameters: borrowed parameters must use elided lifetimes)",
+        ));
     }
 
     let mut has_self = false;
@@ -117,6 +122,12 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
                     return Err(Error::new_spanned(
                         r,
                         "exported methods must take `&self` (state is shared through an Arc; use interior mutability)",
+                    ));
+                }
+                if let Some((_, Some(lt))) = &r.reference {
+                    return Err(Error::new_spanned(
+                        lt,
+                        "`self` must be borrowed with an elided lifetime (`&self`): .NET may release the object right after the call",
                     ));
                 }
                 has_self = true;
@@ -133,11 +144,16 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
         }
     }
 
-    let (mut kind, out) = match &sig.output {
-        ReturnType::Default => (Kind::Sync, None),
-        ReturnType::Type(_, t) => match stream_item(t) {
+    let output = match &sig.output {
+        ReturnType::Default => None,
+        ReturnType::Type(_, t) => Some(&**t),
+    };
+    let blocking = output.and_then(blocking_inner);
+    let (mut kind, out) = match blocking.or(output) {
+        None => (Kind::Sync, None),
+        Some(t) => match stream_item(t) {
             Some(item) => (Kind::Stream, Some(item)),
-            None => (Kind::Sync, Some(&**t)),
+            None => (Kind::Sync, Some(t)),
         },
     };
     let (fallible, inner) = match out.map(|t| (result_inner(t), t)) {
@@ -157,6 +173,10 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
         }
         kind = Kind::Async;
     }
+    let blocking = blocking.is_some();
+    if blocking && kind != Kind::Async {
+        return Err(Error::new_spanned(&sig.output, "`Blocking<..>` only applies to `async fn` methods"));
+    }
     if ret == Ty::Handle {
         if has_self || kind != Kind::Sync {
             return Err(Error::new_spanned(&sig.output, "only synchronous constructors may return Self"));
@@ -175,7 +195,12 @@ fn parse_method(f: &ImplItemFn, self_name: &Ident) -> Result<Method> {
         }
     }
 
-    Ok(Method { name: sig.ident.clone(), kind, has_self, params, ret, ret_syn, fallible, doc: doc(&f.attrs) })
+    Ok(Method { name: sig.ident.clone(), kind, has_self, params, ret, ret_syn, fallible, blocking, doc: doc(&f.attrs) })
+}
+
+/// `Blocking<T>` (the `taskferry_core::task_bridge::Blocking` marker alias) -> `T`
+fn blocking_inner(ty: &Type) -> Option<&Type> {
+    last_segment(ty).filter(|s| s.ident == "Blocking").and_then(first_type_arg)
 }
 
 fn last_segment(ty: &Type) -> Option<&PathSegment> {
@@ -214,6 +239,16 @@ fn owned_ty(ty: &Type) -> Option<Ty> {
 }
 
 fn param_ty(ty: &Type) -> Result<Ty> {
+    // A named lifetime (`&'static [u8]`) would let safe code keep .NET-pinned
+    // memory after the call unpins it.
+    if let Type::Reference(r) = ty {
+        if let Some(lt) = &r.lifetime {
+            return Err(Error::new_spanned(
+                lt,
+                "borrowed parameters must use an elided lifetime (`&[T]` / `&str`): .NET only pins the memory for the call; take `Vec<T>` / `String` to keep the data",
+            ));
+        }
+    }
     let parsed = match ty {
         Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
             Type::Slice(s) => prim(&s.elem).map(Ty::Slice),

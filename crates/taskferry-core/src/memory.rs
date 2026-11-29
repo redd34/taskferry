@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicI64, Ordering};
 pub type DropCallback<T> = unsafe extern "C" fn(*mut T, usize, usize);
 
 /// Number of Rust-owned buffers currently held by .NET (leak diagnostics).
+/// `Relaxed`: a statistic, not a synchronization point.
 static LIVE_BUFFERS: AtomicI64 = AtomicI64::new(0);
 
 #[no_mangle]
 pub extern "C" fn taskferry_live_buffers() -> i64 {
-    LIVE_BUFFERS.load(Ordering::SeqCst)
+    LIVE_BUFFERS.load(Ordering::Relaxed)
 }
 
 /// Borrows the object behind an exported handle for no longer than `_scope`.
@@ -82,28 +83,70 @@ impl<T> Clone for FfiReadOnlySlice<T> {
 }
 impl<T> Copy for FfiReadOnlySlice<T> {}
 
+// SAFETY: the slice is a read-only view (like `&[T]`), so sharing or sending it
+// is sound exactly when `&[T]` is, i.e. when `T: Sync`. Validity of the memory
+// itself is the contract of `borrow` / `as_slice`, not of these impls.
+unsafe impl<T: Sync> Send for FfiReadOnlySlice<T> {}
+// SAFETY: as above.
+unsafe impl<T: Sync> Sync for FfiReadOnlySlice<T> {}
+
 impl<T> FfiReadOnlySlice<T> {
+    /// Borrows the memory for no longer than `_scope`, checking the pointer first.
+    /// `null` with `len == 0` is the empty slice (.NET's empty spans). A null or
+    /// misaligned pointer with `len > 0` (e.g. `MemoryMarshal.Cast<byte, uint>` of
+    /// an odd offset) is an error rather than UB. Like `borrow_handle`, the explicit
+    /// scope stops a generated shim from ever inferring `&'static [T]`.
+    ///
     /// # Safety
-    /// `ptr` must point to `len` initialized, aligned `T`s that stay valid and
-    /// unmodified for the caller-chosen lifetime `'a` (the .NET side keeps the
-    /// memory pinned until the call or its completion callback finishes).
-    pub unsafe fn as_slice<'a>(self) -> &'a [T] {
+    /// If `ptr` is non-null and aligned it must point to `len` initialized `T`s
+    /// that stay valid and unmodified for `'a` (the .NET side keeps the memory
+    /// pinned until the call or its completion callback finishes).
+    #[allow(clippy::needless_lifetimes)] // explicit on purpose: the lifetime is the point
+    pub unsafe fn borrow<'a>(self, _scope: &'a ()) -> RustResult<&'a [T]> {
         if self.len == 0 {
-            // .NET hands out a null pointer for empty spans.
-            &[]
-        } else {
-            // SAFETY: guaranteed by the caller contract above.
-            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+            return Ok(&[]);
+        }
+        if self.ptr.is_null() {
+            return Err(RustError::new(format!("null slice pointer with length {}", self.len)));
+        }
+        if !self.ptr.is_aligned() {
+            return Err(RustError::new(format!(
+                "misaligned slice pointer {:p}: `{}` requires {}-byte alignment",
+                self.ptr,
+                std::any::type_name::<T>(),
+                std::mem::align_of::<T>()
+            )));
+        }
+        // SAFETY: non-null and aligned (checked above); validity for `'a` is the
+        // caller contract.
+        Ok(unsafe { std::slice::from_raw_parts(self.ptr, self.len) })
+    }
+
+    /// Unscoped [`borrow`](Self::borrow) for hand-written shims.
+    ///
+    /// # Panics
+    /// On a null or misaligned pointer with `len > 0` (never for `u8` from .NET).
+    ///
+    /// # Safety
+    /// Same contract as [`borrow`](Self::borrow), for the caller-chosen `'a`.
+    pub unsafe fn as_slice<'a>(self) -> &'a [T] {
+        // SAFETY: forwarded caller contract; `'static` scope stands in for `'a`.
+        match unsafe { self.borrow(&()) } {
+            Ok(s) => s,
+            Err(e) => panic!("{}", e.message),
         }
     }
 }
 
 impl FfiReadOnlySlice<u8> {
+    /// [`borrow`](Self::borrow), then UTF-8 validation.
+    ///
     /// # Safety
-    /// Same contract as [`FfiReadOnlySlice::as_slice`].
-    pub unsafe fn as_str<'a>(self) -> RustResult<&'a str> {
+    /// Same contract as [`FfiReadOnlySlice::borrow`].
+    #[allow(clippy::needless_lifetimes)] // explicit on purpose: the lifetime is the point
+    pub unsafe fn borrow_str<'a>(self, scope: &'a ()) -> RustResult<&'a str> {
         // SAFETY: forwarded caller contract.
-        Ok(std::str::from_utf8(unsafe { self.as_slice() })?)
+        Ok(std::str::from_utf8(unsafe { self.borrow(scope) }?)?)
     }
 }
 
@@ -133,7 +176,7 @@ impl<T> FfiOwnedSlice<T> {
 impl<T> From<Vec<T>> for FfiOwnedSlice<T> {
     fn from(v: Vec<T>) -> Self {
         let mut v = ManuallyDrop::new(v);
-        LIVE_BUFFERS.fetch_add(1, Ordering::SeqCst);
+        LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
         Self { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity(), drop_fn: drop_vec::<T> }
     }
 }
@@ -142,7 +185,7 @@ unsafe extern "C" fn drop_vec<T>(ptr: *mut T, len: usize, cap: usize) {
     if ptr.is_null() {
         return;
     }
-    LIVE_BUFFERS.fetch_sub(1, Ordering::SeqCst);
+    LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
     // SAFETY: (ptr, len, cap) came from `Vec::<T>` in `From<Vec<T>>` above and
     // the .NET side calls this exactly once (guarded by Interlocked.Exchange).
     drop(unsafe { Vec::from_raw_parts(ptr, len, cap) });
@@ -278,5 +321,39 @@ mod tests {
         assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 80);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), 8);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 40);
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    #[test]
+    fn borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null() {
+        let scope = ();
+        let empty = FfiReadOnlySlice::<u32> { ptr: std::ptr::null(), len: 0 };
+        assert!(unsafe { empty.borrow(&scope) }.unwrap().is_empty());
+
+        let words = [1u32, 2, 3];
+        let ok = FfiReadOnlySlice { ptr: words.as_ptr(), len: 3 };
+        assert_eq!(unsafe { ok.borrow(&scope) }.unwrap(), &words);
+
+        let bytes = [0u8; 16];
+        let base = bytes.as_ptr().wrapping_add(bytes.as_ptr().align_offset(4));
+        let odd = FfiReadOnlySlice { ptr: base.wrapping_add(1) as *const u32, len: 2 };
+        let err = unsafe { odd.borrow(&scope) }.unwrap_err();
+        assert_eq!(err.code, CODE_ERROR);
+        assert!(err.message.contains("misaligned"), "{}", err.message);
+
+        let null = FfiReadOnlySlice::<u32> { ptr: std::ptr::null(), len: 1 };
+        assert!(unsafe { null.borrow(&scope) }.unwrap_err().message.contains("null"));
+    }
+
+    #[test]
+    fn borrow_str_validates_utf8() {
+        let scope = ();
+        let bad = [0xFFu8];
+        let s = FfiReadOnlySlice { ptr: bad.as_ptr(), len: 1 };
+        assert_eq!(unsafe { s.borrow_str(&scope) }.unwrap_err().code, CODE_ERROR);
     }
 }

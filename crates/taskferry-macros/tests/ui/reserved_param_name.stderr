@@ -1,0 +1,5 @@
+error: parameter names starting with `__` are reserved for the generated shim
+ --> tests/ui/reserved_param_name.rs:8:23
+  |
+8 |     pub fn add(&self, __out: i32) -> i32 {
+  |                       ^^^^^

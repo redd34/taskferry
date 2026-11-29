@@ -1,0 +1,5 @@
+error: exported methods must take `&self` (state is shared through an Arc; use interior mutability)
+ --> tests/ui/mut_self.rs:8:17
+  |
+8 |     pub fn bump(&mut self) {}
+  |                 ^^^^^^^^^

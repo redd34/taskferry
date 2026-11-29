@@ -52,51 +52,56 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
     let symbol = method_symbol(ty, &m.name);
     let name = &m.name;
 
-    // Per parameter: C-ABI declaration, a conversion that runs synchronously in
-    // the shim (`pre`), and a fallible unwrap that runs inside the caught body (`inner`).
+    // Per parameter: C-ABI declaration, an owned copy made synchronously in the
+    // async shim before it returns (`pre`), and a conversion inside the caught
+    // body (`inner`). Conversions are fallible (null / misaligned pointer, bad
+    // UTF-8) and surface as a `RustError`, i.e. a `RustFfiException` in .NET.
     //
-    // SAFETY (all `as_slice` / `as_str` below): .NET keeps the memory pinned for
-    // the whole synchronous call, and for borrowed async parameters until the
-    // completion callback has run - which `Bridged` only fires after dropping the
-    // future. Owned parameters (`String`, `Vec<T>`) are copied before the shim returns.
+    // SAFETY (all `borrow` / `borrow_str` below): .NET keeps the memory pinned for
+    // the whole synchronous call, and for async calls until the completion
+    // callback has run - which `Bridged` only fires after dropping the future.
+    // Borrows are tied to a local `()` scope (`__scope` in the body, `__copy_scope`
+    // in the shim), never to a caller-chosen lifetime, so a method that tried to
+    // keep the data (`&'static [u8]`) cannot type-check even if the parser's
+    // lifetime check were bypassed. `Blocking<..>` bodies may outlive a
+    // cancelled task, so their borrowed parameters are copied in the shim too.
+    let is_async = m.kind == Kind::Async;
+    let to_owned = quote!(::std::borrow::ToOwned::to_owned);
     let mut ffi_params = Vec::new();
     let mut pre = Vec::new();
     let mut inner = Vec::new();
     let mut args = Vec::new();
     for p in &m.params {
         let n = &p.name;
-        match &p.ty {
+        args.push(quote!(#n));
+        let (elem, borrow) = match &p.ty {
             Ty::Prim(t) => {
                 let t = format_ident!("{}", t);
                 ffi_params.push(quote!(#n: #t));
+                continue;
             }
             Ty::Bool => {
                 ffi_params.push(quote!(#n: u8));
-                pre.push(quote!(let #n = #n != 0;));
+                inner.push(quote!(let #n = #n != 0;));
+                continue;
             }
-            Ty::Slice(t) => {
-                let t = format_ident!("{}", t);
-                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#t>));
-                pre.push(quote!(let #n = unsafe { #n.as_slice() };));
-            }
-            Ty::Vec(t) => {
-                let t = format_ident!("{}", t);
-                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#t>));
-                pre.push(quote!(let #n = unsafe { #n.as_slice() }.to_vec();));
-            }
-            Ty::Str => {
-                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<u8>));
-                pre.push(quote!(let #n = unsafe { #n.as_str() };));
-                inner.push(quote!(let #n = #n?;));
-            }
-            Ty::String => {
-                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<u8>));
-                pre.push(quote!(let #n = unsafe { #n.as_str() }.map(::std::borrow::ToOwned::to_owned);));
-                inner.push(quote!(let #n = #n?;));
-            }
+            Ty::Slice(t) | Ty::Vec(t) => (format_ident!("{}", t), quote!(borrow)),
+            Ty::Str | Ty::String => (format_ident!("u8"), quote!(borrow_str)),
             Ty::Unit | Ty::Handle => unreachable!("rejected by the parser"),
+        };
+        ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#elem>));
+        let owned = matches!(p.ty, Ty::Vec(_) | Ty::String);
+        if is_async && (owned || m.blocking) {
+            pre.push(quote!(let #n = unsafe { #n.#borrow(&__copy_scope) }.map(#to_owned);));
+            inner.push(quote!(let #n = #n?;));
+            if !owned {
+                inner.push(quote!(let #n = &*#n;));
+            }
+        } else if owned {
+            inner.push(quote!(let #n = #to_owned(unsafe { #n.#borrow(&__scope) }?);));
+        } else {
+            inner.push(quote!(let #n = unsafe { #n.#borrow(&__scope) }?;));
         }
-        args.push(quote!(#n));
     }
 
     let this_param = m.has_self.then(|| quote!(__this: *const #void,));
@@ -133,7 +138,16 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
         }
     };
     let ffi_ret = quote!(<#r_ty as #core::IntoFfi>::Ffi);
+    let this_borrow = (m.has_self && !is_async).then(|| quote! {
+        // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
+        // duration of this synchronous call, so the Arc allocation is alive.
+        // `borrow_handle` ties the borrow to `__scope`, so nothing returned from
+        // the call (e.g. a stream) can keep borrowing the object.
+        let __this = unsafe { #core::memory::borrow_handle::<#ty>(&__scope, __this) };
+    });
     let body = quote! {
+        let __scope = ();
+        #this_borrow
         #(#inner)*
         let __result: #core::RustResult<#r_ty> = #result;
         __result
@@ -144,7 +158,12 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
         #[allow(non_snake_case, clippy::missing_safety_doc)]
     };
 
-    if m.kind == Kind::Async {
+    if is_async {
+        let work = if m.blocking {
+            quote!(#core::task_bridge::run_blocking(async move { #body }))
+        } else {
+            quote!(async move { #body })
+        };
         let this_clone = m.has_self.then(|| quote! {
             // SAFETY: .NET holds a SafeHandle reference for the duration of this
             // synchronous shim, so the Arc is alive; taking our own strong count
@@ -167,20 +186,13 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
                 // SAFETY: .NET passes a fresh GCHandle and its static completion callback.
                 let __guard = unsafe { #core::CompletionGuard::<#ffi_ret>::new(__state, __callback) };
                 #this_clone
+                let __copy_scope = ();
                 #(#pre)*
                 // SAFETY: `__cancel` is null or a token kept alive by .NET during this call.
-                unsafe { #core::spawn_task::<#r_ty, _>(__guard, __cancel, async move { #body }) };
+                unsafe { #core::spawn_task::<#r_ty, _>(__guard, __cancel, #work) };
             }
         }
     } else {
-        let this_borrow = m.has_self.then(|| quote! {
-            // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
-            // duration of this synchronous call, so the Arc allocation is alive.
-            // `borrow_handle` ties the borrow to `__scope`, so nothing returned from
-            // the call (e.g. a stream) can keep borrowing the object.
-            let __scope = ();
-            let __this = unsafe { #core::memory::borrow_handle::<#ty>(&__scope, __this) };
-        });
         quote! {
             #attrs
             pub unsafe extern "C" fn #symbol(
@@ -188,11 +200,7 @@ fn method_shim(ty: &Ident, m: &Method) -> TokenStream {
                 #(#ffi_params,)*
                 __out: *mut #core::FfiOutcome<#ffi_ret>,
             ) {
-                let __outcome = #core::panic::catch_sync::<#r_ty, _>(|| {
-                    #this_borrow
-                    #(#pre)*
-                    #body
-                });
+                let __outcome = #core::panic::catch_sync::<#r_ty, _>(|| { #body });
                 // SAFETY: `__out` points to caller stack storage for one outcome.
                 unsafe { __out.write(__outcome) };
             }
