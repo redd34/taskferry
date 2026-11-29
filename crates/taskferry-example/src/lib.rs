@@ -2,6 +2,7 @@
 
 mod hardening_ops;
 mod hf_tokenizer;
+mod perf_ops;
 mod stress_ops;
 
 use std::ffi::c_void;
