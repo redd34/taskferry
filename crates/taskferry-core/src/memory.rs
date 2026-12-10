@@ -536,7 +536,10 @@ mod tests {
         assert_eq!(size_of::<FfiOutcome<u8>>(), P + 8 + 12 * P);
         assert_eq!(offset_of!(FfiOutcome<u8>, value), 1);
         assert_eq!(offset_of!(FfiOutcome<u8>, err), P);
-        assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 5 * P + 8 + 12 * P);
+        assert_eq!(
+            size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(),
+            5 * P + 8 + 12 * P
+        );
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), P);
         assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 5 * P);
         // Must match `TypeSurfaceTests.OptionLayoutParity` in dotnet/Taskferry.Tests.

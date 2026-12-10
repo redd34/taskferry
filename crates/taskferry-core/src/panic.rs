@@ -285,6 +285,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "spawns a child process, which Miri's isolation forbids")]
     fn hook_keeps_shim_panics_off_stderr_and_chains_app_panics() {
         let stderr = child_stderr("panic::tests::hook_child", &[]);
         assert!(!stderr.contains("shim-panic"), "{stderr}");
@@ -293,6 +294,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "spawns a child process, which Miri's isolation forbids")]
     fn hook_prints_shim_panics_when_asked_and_captures_backtraces() {
         let stderr = child_stderr(
             "panic::tests::hook_child",

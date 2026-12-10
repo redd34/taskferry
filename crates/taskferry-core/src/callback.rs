@@ -297,13 +297,13 @@ mod tests {
     }
 
     /// Must match `CallbackTests.LayoutParity` in dotnet/Taskferry.Tests.
-    #[cfg(target_pointer_width = "64")]
     #[test]
     fn tuple_layouts() {
         use std::mem::{offset_of, size_of};
+        const P: usize = size_of::<usize>();
         type T = FfiTuple3<u8, FfiReadOnlySlice<u8>, i32>;
-        assert_eq!(size_of::<T>(), 32);
-        assert_eq!(offset_of!(T, 1), 8);
-        assert_eq!(offset_of!(T, 2), 24);
+        assert_eq!(size_of::<T>(), 4 * P);
+        assert_eq!(offset_of!(T, 1), P);
+        assert_eq!(offset_of!(T, 2), 3 * P);
     }
 }
