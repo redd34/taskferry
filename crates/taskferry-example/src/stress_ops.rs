@@ -312,12 +312,39 @@ fn fnv1a(data: &[u8]) -> u64 {
 /// Counts every byte the cdylib allocates, so benchmarks can report native allocations.
 struct CountingAlloc;
 
-static ALLOCATED_BYTES: AtomicU64 = AtomicU64::new(0);
+/// One counter per cache line, each thread adding to its own stripe: a single shared counter
+/// is a contended cache line that serialises every allocation across threads (it made the
+/// rayon-parallel `encode_batch` slower than a sequential loop).
+#[repr(align(128))]
+struct Stripe(AtomicU64);
+
+const STRIPES: usize = 64;
+static ALLOCATED_BYTES: [Stripe; STRIPES] = [const { Stripe(AtomicU64::new(0)) }; STRIPES];
+static NEXT_STRIPE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    // Const-initialised `Cell` without a destructor: no allocation and usable during teardown.
+    static STRIPE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+fn count_allocated(bytes: usize) {
+    let stripe = STRIPE
+        .try_with(|s| {
+            if s.get() == usize::MAX {
+                s.set(NEXT_STRIPE.fetch_add(1, Ordering::Relaxed) % STRIPES);
+            }
+            s.get()
+        })
+        .unwrap_or(0);
+    ALLOCATED_BYTES[stripe]
+        .0
+        .fetch_add(bytes as u64, Ordering::Relaxed);
+}
 
 // SAFETY: forwards every call to `System` unchanged; only adds a relaxed counter update.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        count_allocated(layout.size());
         // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract.
         unsafe { System.alloc(layout) }
     }
@@ -328,7 +355,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATED_BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
+        count_allocated(new_size);
         // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -340,7 +367,10 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 /// Total bytes ever allocated by this library.
 #[no_mangle]
 pub extern "C" fn taskferry_bench_allocated_bytes() -> u64 {
-    ALLOCATED_BYTES.load(Ordering::Relaxed)
+    ALLOCATED_BYTES
+        .iter()
+        .map(|s| s.0.load(Ordering::Relaxed))
+        .sum()
 }
 
 /// Does nothing: raw P/Invoke overhead.

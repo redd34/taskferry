@@ -5,4 +5,5 @@
   <Project Path="Taskferry.Generator.Tests/Taskferry.Generator.Tests.csproj" />
   <Project Path="Taskferry.AotSmoke/Taskferry.AotSmoke.csproj" />
   <Project Path="../samples/QuickStart/QuickStart.csproj" />
+  <Project Path="../samples/TokenizerShowcase/TokenizerShowcase.csproj" />
 </Solution>
