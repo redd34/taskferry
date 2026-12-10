@@ -72,7 +72,7 @@ public class BindingGeneratorTests
     ];
 
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":3,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":4,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -385,9 +385,144 @@ public class BindingGeneratorTests
         AssertClean(r);
         Assert.Contains("public unsafe int? Opt(int? @a, bool? @b, string? @c, global::System.ReadOnlyMemory<byte>? @d, global::Demo.Point? @e, global::Demo.Shape? @f)", r.Source);
         Assert.Contains("(byte)(@a.HasValue ? 1 : 0), @a.GetValueOrDefault()", r.Source);
-        Assert.Contains("(byte)(@c is null ? 0 : 1), new global::Taskferry.Runtime.FfiReadOnlySlice(__p_c_ptr, __p_c?.Length ?? 0)", r.Source);
+        // Option<String>: encoded like `string` (stack or pooled buffer), no byte[] per call (B12).
+        Assert.Contains("using var __p_c = new global::Taskferry.Runtime.Utf8Arg(@c ?? \"\", __p_c_stack);", r.Source);
+        Assert.Contains("(byte)(@c is null ? 0 : 1), new global::Taskferry.Runtime.FfiReadOnlySlice(__p_c_ptr, __p_c.Length)", r.Source);
+        Assert.DoesNotContain("Encoding.UTF8.GetBytes", r.Source);
         Assert.Contains("global::Taskferry.Runtime.FfiOutcome<global::Taskferry.Runtime.FfiOption<int>>", r.Source);
         Assert.Contains("global::Taskferry.Runtime.StringArrayConverter", r.Source);
+    }
+
+    /// <summary>Callbacks, string arrays and enums inside records / slices (manifest version 4).</summary>
+    private static string[] SurfaceShapes() =>
+    [
+        Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+        Enum("Shape", "u8", variants: [("Circle", "1"), ("Square", "4")]),
+        Record("Pixel", fields: [("at", "Point"), ("shape", "Shape"), ("weight", "u16")]),
+        Struct("Engine"),
+        Impl("Engine", "demo",
+            Ctor,
+            M("tick", ret: "unit", ps: [("cb", "callback<unit>")]),
+            M("count", ret: "unit", ps: [("n", "u32"), ("cb", "callback<u32>")]),
+            M("count_again", ret: "u32", ps: [("cb", "callback<u32>"), ("other", "callback<u32>")]),
+            M("describe", ret: "unit", ps: [("cb", "callback<Pixel,string,bool>")]),
+            M("labels", ret: "unit", ps: [("cb", "callback<Shape,string>")]),
+            M("fan_out", "async", ret: "u32", ps: [("cb", "callback<u32>"), ("n", "u32")]),
+            M("progress", "stream", ret: "u32", ps: [("cb", "callback<u32>")]),
+            M("join", ret: "string", ps: [("parts", "slice<str>"), ("more", "vec<string>")]),
+            M("join_async", "async", ret: "string", ps: [("parts", "slice<str>"), ("more", "vec<string>")]),
+            M("echo", "stream", ret: "string", ps: [("words", "vec<string>")]),
+            M("sides", ret: "u32", ps: [("shapes", "slice<Shape>")]),
+            M("shapes", ret: "vec<Shape>", ps: [("shapes", "vec<Shape>")]),
+            M("shapes_async", "async", ret: "vec<Shape>", ps: [("shapes", "slice<Shape>")]),
+            M("heaviest", ret: "Pixel", ps: [("pixels", "slice<Pixel>"), ("p", "option<Pixel>")])),
+        Function(M("call_back_with", self: false, ret: "u32", ps: [("cb", "callback<u32>")])),
+    ];
+
+    [Fact]
+    public void Callbacks_MapToActions_WithOneTrampolinePerShape()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    e.Tick(() => { });
+                    e.Count(3, (uint v) => { });
+                    uint n = e.CountAgain(v => { }, v => { });
+                    e.Describe((Pixel p, string s, bool b) => { });
+                    e.Labels((Shape s, string t) => { });
+                    System.Action<uint> stored = v => { };
+                    n = await e.FanOutAsync(stored, 10, ct);
+                    await foreach (uint i in e.Progress(stored, ct)) { }
+                    n = DemoFunctions.CallBackWith(stored);
+                }
+            }
+            """;
+        var r = Run(Manifest(SurfaceShapes()), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe void Tick(global::System.Action @cb)", r.Source);
+        Assert.Contains("public unsafe void Describe(global::System.Action<global::Demo.Pixel, string, bool> @cb)", r.Source);
+        // One trampoline per shape and library, however many methods use it.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_cb__u32\("));
+        Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);", r.Source);
+        Assert.Contains("internal struct __tfy_cbargs__Pixel__string__bool\n    {\n        public global::Demo.Pixel Item0;\n        public global::Taskferry.Runtime.FfiReadOnlySlice Item1;\n        public byte Item2;\n    }", r.Source);
+        Assert.Contains("(state)(((__tfy_cbargs__Pixel__string__bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs__Pixel__string__bool*)args)->Item1), ((__tfy_cbargs__Pixel__string__bool*)args)->Item2 != 0);", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.RustCallbacks.OnUnhandledException(e);", r.Source);
+        // Three native arguments per callback; the handle is freed only if the native call never started.
+        Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb__u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
+        Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, delegate* unmanaged[Cdecl]<nint, void>, global::Taskferry.Runtime.FfiOutcome<byte>*, void>", r.Source);
+        Assert.Contains("nint __p_cb = global::Taskferry.Runtime.RustCallbacks.Alloc(@cb);\n        nint __p_other = global::Taskferry.Runtime.RustCallbacks.Alloc(@other);", r.Source);
+        Assert.Contains("catch\n        {\n            // The native call never started: the delegates were not handed to Rust.\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_cb);\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_other);\n            throw;\n        }", r.Source);
+        Assert.Contains("__tfy_ctx.Abort();\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_cb);\n            throw;", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Fact]
+    public void CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("cb", "callback<u32,Ghost>")]), M("add"))));
+        Assert.Equal("TFY006", Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain("Ghost", r.Source);
+        Assert.Contains(" Add()", r.Source);
+    }
+
+    [Fact]
+    public void StringArrays_AreSpansOrArrays_EncodedForTheCallOnly()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go()
+                {
+                    using var e = Engine.Create();
+                    string s = e.Join(["a", "b"], new[] { "c" });
+                    s = await e.JoinAsync(["a"], []);
+                    await foreach (string w in e.Echo(new[] { "x" })) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(SurfaceShapes()), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe string Join(global::System.ReadOnlySpan<string> @parts, global::System.ReadOnlySpan<string> @more)", r.Source);
+        Assert.Contains("JoinAsync(global::System.ReadOnlySpan<string> @parts, global::System.ReadOnlySpan<string> @more, global::System.Threading.CancellationToken cancellationToken = default)", r.Source);
+        Assert.Contains("Echo(string[] @words,", r.Source);
+        Assert.Contains("using var __p_parts = new global::Taskferry.Runtime.Utf8ArrayArg(@parts);", r.Source);
+        Assert.Contains("(this.handle, __p_parts.Slice, __p_more.Slice, &__tfy_out)", r.Source);
+    }
+
+    [Fact]
+    public void EnumsInRecordsAndSlices_AreBlittableMirrors()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go()
+                {
+                    using var e = Engine.Create();
+                    var p = new Pixel(new Point(1, 2), Shape.Square, 3);
+                    p.Shape = Shape.Circle;
+                    uint sides = e.Sides([Shape.Circle, p.Shape]);
+                    using System.Buffers.IMemoryOwner<Shape> shapes = e.Shapes(new[] { Shape.Square });
+                    using var more = await e.ShapesAsync(new[] { Shape.Square });
+                    Pixel h = e.Heaviest([p], null);
+                }
+            }
+            """;
+        var r = Run(Manifest(SurfaceShapes()), userCode: user);
+        AssertClean(r);
+        Assert.Contains("private global::Demo.Shape _shape;", r.Source);
+        Assert.Contains("public unsafe uint Sides(global::System.ReadOnlySpan<global::Demo.Shape> @shapes)", r.Source);
+        Assert.Contains("fixed (global::Demo.Shape* __p_shapes_ptr = @shapes)", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.OwnedSliceConverter<global::Demo.Shape>", r.Source);
+        Assert.Contains("RecordLayout.Check(library, \"tfy_demo__Pixel__layout\", \"Demo.Pixel\", global::Demo.Pixel.__TaskferryLayout());", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
     }
 
     [Fact]
@@ -455,12 +590,13 @@ public class BindingGeneratorTests
     }
 
     [Theory]
-    [InlineData("""{"version":3,"entries":[""", "truncated")]
-    [InlineData("""{"version":3,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":4,"entries":[""", "truncated")]
+    [InlineData("""{"version":4,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
-    [InlineData("""{"version":3,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":3,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 4)")]
+    [InlineData("""{"version":4,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":4,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

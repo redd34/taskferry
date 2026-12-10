@@ -1,0 +1,264 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using Taskferry.Runtime;
+using TaskferryExample;
+using Xunit;
+
+namespace Taskferry.Tests;
+
+/// <summary>.NET delegates passed to Rust <c>Callback&lt;A&gt;</c> parameters (callback_ops.rs).</summary>
+/// <remarks>The only test class that creates callbacks, so <see cref="RustCallbacks.LiveCallbacks"/> is exact
+/// here (tests of one class run sequentially).</remarks>
+public class CallbackTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    private static async Task AssertReleased(long expected) =>
+        Assert.True(await Poll.Until(() => RustCallbacks.LiveCallbacks == expected, Timeout),
+            $"{RustCallbacks.LiveCallbacks} callbacks still held by Rust, expected {expected}");
+
+    /// <summary>Must match <c>callback_ops::tests::callback_arg_layouts</c>.</summary>
+    [Fact]
+    public unsafe void LayoutParity()
+    {
+        Assert.Equal(32, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool));
+        var three = default(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool);
+        Assert.Equal(24, (byte*)&three.Item1 - (byte*)&three);
+        Assert.Equal(25, (byte*)&three.Item2 - (byte*)&three);
+        Assert.Equal(24, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__i64__string));
+        var two = default(__TaskferryNative_TaskferryExample.__tfy_cbargs__i64__string);
+        Assert.Equal(8, (byte*)&two.Item1 - (byte*)&two);
+    }
+
+    [Fact]
+    public async Task InlineCalls_RunOnTheCallingThread_AndAreReleasedAfterTheCall()
+    {
+        using var ops = CallbackOps.Create();
+        long before = RustCallbacks.LiveCallbacks;
+        var seen = new List<uint>();
+        int caller = Environment.CurrentManagedThreadId;
+        bool sameThread = true;
+        ops.CountTo(5, v =>
+        {
+            seen.Add(v);
+            sameThread &= Environment.CurrentManagedThreadId == caller;
+        });
+        Assert.Equal([0u, 1, 2, 3, 4], seen);
+        Assert.True(sameThread);
+        await AssertReleased(before);
+
+        Assert.Equal(9u, TaskferryExampleFunctions.CallBackWith(9, v => seen.Add(v)));
+        Assert.Equal(9u, seen[^1]);
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task FanOut_10kCallsFromTokioWorkers_WhileCompactingGcsRun()
+    {
+        using var ops = CallbackOps.Create();
+        long before = RustCallbacks.LiveCallbacks;
+        int gen2Before = GC.CollectionCount(2);
+        using var stop = new CancellationTokenSource();
+        var gcThread = new Thread(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                Thread.Sleep(1);
+            }
+        }) { IsBackground = true };
+        gcThread.Start();
+        try
+        {
+            for (int round = 0; round < 3; round++)
+            {
+                long sum = 0;
+                int calls = 0;
+                var threads = new ConcurrentDictionary<int, byte>();
+                byte[]? garbage = null;
+                uint total = await ops.FanOutAsync(v =>
+                {
+                    Interlocked.Add(ref sum, v);
+                    Interlocked.Increment(ref calls);
+                    threads.TryAdd(Environment.CurrentManagedThreadId, 0);
+                    garbage = new byte[128]; // GC pressure from inside the callbacks
+                }, 10_000, 8);
+                Assert.Equal(10_000u, total);
+                Assert.Equal(10_000, calls);
+                Assert.Equal(49_995_000L, sum);
+                Assert.True(threads.Count > 1, $"all calls ran on {threads.Count} thread");
+                GC.KeepAlive(garbage);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            gcThread.Join();
+        }
+        Assert.True(GC.CollectionCount(2) > gen2Before);
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task StoredCallback_SurvivesGc_FiresFromRustLater_AndIsReleasedByClear()
+    {
+        using var ops = CallbackOps.Create();
+        long before = RustCallbacks.LiveCallbacks;
+        var fired = new TaskCompletionSource<(uint Value, int Thread)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        WeakReference weak = StoreNewDelegate(ops, fired);
+        Assert.Equal(before + 1, RustCallbacks.LiveCallbacks);
+
+        // Only Rust's GCHandle roots the delegate now.
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        Assert.True(weak.IsAlive);
+
+        Assert.True(ops.FireLater(42, 5));
+        var (value, thread) = await fired.Task.WaitAsync(Timeout);
+        Assert.Equal(42u, value);
+        Assert.NotEqual(Environment.CurrentManagedThreadId, thread);
+
+        ops.Clear();
+        await AssertReleased(before);
+        Assert.False(ops.FireLater(1, 0));
+        // Released: the delegate is collectable.
+        Assert.True(await Poll.Until(() =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            return !weak.IsAlive;
+        }, Timeout));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference StoreNewDelegate(CallbackOps ops, TaskCompletionSource<(uint, int)> fired)
+    {
+        Action<uint> callback = v => fired.TrySetResult((v, Environment.CurrentManagedThreadId));
+        ops.Store(callback);
+        return new WeakReference(callback);
+    }
+
+    [Fact]
+    public async Task DisposingTheObject_ReleasesItsStoredCallback()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        var ops = CallbackOps.Create();
+        ops.Store(_ => { });
+        Assert.Equal(before + 1, RustCallbacks.LiveCallbacks);
+        ops.Dispose();
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task ThrowingDelegate_RaisesUnhandledException_AndRustContinues()
+    {
+        using var ops = CallbackOps.Create();
+        long before = RustCallbacks.LiveCallbacks;
+        var raised = new ConcurrentQueue<(Exception Error, bool Terminating)>();
+        UnhandledExceptionEventHandler record = (_, e) => raised.Enqueue(((Exception)e.ExceptionObject, e.IsTerminating));
+        UnhandledExceptionEventHandler throwing = (_, _) => throw new InvalidOperationException("a broken handler");
+        RustCallbacks.UnhandledException += record;
+        RustCallbacks.UnhandledException += throwing;
+        try
+        {
+            var calls = new ConcurrentQueue<int>();
+            uint returned = await ops.CallThriceAsync(i =>
+            {
+                calls.Enqueue(i);
+                if (i == 1) throw new InvalidOperationException("boom 1");
+            });
+            Assert.Equal(3u, returned);
+            Assert.Equal([0, 1, 2], calls);
+            var (error, terminating) = Assert.Single(raised);
+            Assert.Equal("boom 1", error.Message);
+            Assert.False(terminating);
+
+            // Inline (sync) calls too: nothing escapes into Rust or to the caller.
+            ops.CountTo(2, _ => throw new FormatException("sync boom"));
+            Assert.Equal(3, raised.Count);
+            Assert.All(raised.Skip(1), r => Assert.IsType<FormatException>(r.Error));
+        }
+        finally
+        {
+            RustCallbacks.UnhandledException -= record;
+            RustCallbacks.UnhandledException -= throwing;
+        }
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task Arguments_RoundTrip_StringsRecordsEnumsTuplesAndUnit()
+    {
+        using var ops = CallbackOps.Create();
+        long before = RustCallbacks.LiveCallbacks;
+
+        string? greeting = null;
+        ops.Greet("Wörld", s => greeting = s);
+        Assert.Equal("Hello, Wörld!", greeting);
+        ops.Greet("", s => greeting = s);
+        Assert.Equal("Hello, !", greeting);
+
+        var pixel = new Pixel(new Point(1, 2), Shape.Triangle, 7);
+        (Pixel, Shape, bool)? described = null;
+        ops.Describe(pixel, (p, s, b) => described = (p, s, b));
+        Assert.Equal((pixel, Shape.Triangle, true), described);
+        ops.Describe(new Pixel(default, Shape.Circle, 0), (p, s, b) => described = (p, s, b));
+        Assert.Equal((new Pixel(default, Shape.Circle, 0), Shape.Circle, false), described);
+
+        (long, string)? pair = null;
+        ops.Pair((n, s) => pair = (n, s));
+        Assert.Equal((-7L, "seven"), pair);
+
+        int ticks = 0;
+        ops.Tick(3, () => ticks++);
+        Assert.Equal(3, ticks);
+
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task Stream_OwnsItsCallback_UntilTheStreamIsDropped()
+    {
+        using var ops = CallbackOps.Create();
+        long before = RustCallbacks.LiveCallbacks;
+        var progress = new ConcurrentQueue<uint>();
+        var items = new List<uint>();
+        await foreach (uint i in ops.WithProgress(5, progress.Enqueue)) items.Add(i);
+        Assert.Equal([0u, 1, 2, 3, 4], items);
+        Assert.Equal(items, progress);
+        await AssertReleased(before);
+
+        await foreach (uint i in ops.WithProgress(1000, _ => { }))
+        {
+            Assert.Equal(before + 1, RustCallbacks.LiveCallbacks);
+            if (i == 2) break;
+        }
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task CallsThatFailOrNeverStart_StillReleaseTheCallback()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        using (var ops = CallbackOps.Create())
+        {
+            var e = Assert.Throws<RustFfiException>(() => ops.FailWith(_ => { }, "nope"));
+            Assert.Equal("nope", e.Message);
+            Assert.Throws<ArgumentNullException>(() => ops.CountTo(1, null!));
+            // Rust error from an async method's argument check.
+            await Assert.ThrowsAsync<RustFfiException>(async () => await ops.FanOutAsync(_ => { }, 3, 2));
+        }
+        await AssertReleased(before);
+
+        var disposed = CallbackOps.Create();
+        disposed.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => disposed.CountTo(1, _ => { }));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await disposed.FanOutAsync(_ => { }, 1, 1));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+        {
+            await foreach (uint _ in disposed.WithProgress(1, _ => { })) { }
+        });
+        await AssertReleased(before);
+    }
+}

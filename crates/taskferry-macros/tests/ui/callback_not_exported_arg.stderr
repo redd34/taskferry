@@ -1,0 +1,34 @@
+error[E0277]: `(u32, Plain)` cannot be a callback argument
+  --> tests/ui/callback_not_exported_arg.rs:15:37
+   |
+15 |     pub fn each(&self, cb: Callback<(u32, Plain)>) {
+   |                                     ^^^^^^^^^^^^ not a primitive, bool, String, #[dotnet_export] record / Copy enum, or a tuple of up to 3 of those
+   |
+   = help: the trait `CallbackArg` is not implemented for `(u32, Plain)`
+   = note: `Callback<A>` takes A = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, or a tuple of up to 3 of them
+help: the following other types implement trait `CallbackArg`
+  --> $WORKSPACE/crates/taskferry-core/src/callback.rs
+   |
+   |   impl CallbackArg for () {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^ `()`
+...
+   | / impl<A: CallbackArg, B: CallbackArg> CallbackArg for (A, B)
+   | | where
+   | |     A::Ffi: Copy,
+   | |     B::Ffi: Copy,
+   | |_________________^ `(A, B)`
+...
+   | / impl<A: CallbackArg, B: CallbackArg, C: CallbackArg> CallbackArg for (A, B, C)
+   | | where
+   | |     A::Ffi: Copy,
+   | |     B::Ffi: Copy,
+   | |     C::Ffi: Copy,
+   | |_________________^ `(A, B, C)`
+note: required by a bound in `__callback_arg`
+  --> tests/ui/callback_not_exported_arg.rs:13:1
+   |
+13 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__callback_arg`
+14 | impl Calc {
+15 |     pub fn each(&self, cb: Callback<(u32, Plain)>) {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -1,0 +1,5 @@
+error: take callbacks by value (`Callback<A>`): it is a cheap, cloneable handle that Rust may keep
+ --> tests/ui/callback_by_ref.rs:9:28
+  |
+9 |     pub fn tick(&self, cb: &mut Callback<u32>) {
+  |                            ^^^^^^^^^^^^^^^^^^
