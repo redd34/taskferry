@@ -404,15 +404,16 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
                 // E.g. a user MemoryManager.Unpin that throws: report it, and still return
                 // whatever Rust handed over so nothing leaks.
                 if (result.IsOk != 0) FreeNative(ref result.Value);
-                else result.Err.Message.Free();
+                else result.Err.Free();
             }
             else if (result.IsOk != 0)
             {
                 value = TConv.Convert(result.Value);
             }
-            else if (result.Err.Code == (int)RustErrorCode.Cancelled)
+            else if (result.Err.Code == (int)RustErrorCode.Cancelled
+                || (result.Err.Code == (int)RustErrorCode.Aborted && _cancellationToken.IsCancellationRequested))
             {
-                result.Err.Message.Free();
+                result.Err.Free();
                 error = new TaskCanceledException(null, null, _cancellationToken);
             }
             else

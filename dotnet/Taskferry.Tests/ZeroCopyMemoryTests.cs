@@ -14,14 +14,17 @@ public class ZeroCopyMemoryTests
         Assert.Equal(8, sizeof(nint));
         Assert.Equal(16, sizeof(FfiReadOnlySlice));
         Assert.Equal(32, sizeof(FfiOwnedSlice));
-        Assert.Equal(40, sizeof(FfiError));
-        Assert.Equal(48, sizeof(FfiOutcome<byte>));
-        Assert.Equal(80, sizeof(FfiOutcome<FfiOwnedSlice>));
+        Assert.Equal(104, sizeof(FfiError));
+        Assert.Equal(112, sizeof(FfiOutcome<byte>));
+        Assert.Equal(144, sizeof(FfiOutcome<FfiOwnedSlice>));
 
         FfiOutcome<byte> small = default;
         Assert.Equal(1, (byte*)&small.Value - (byte*)&small);
         Assert.Equal(8, (byte*)&small.Err - (byte*)&small);
+        Assert.Equal(4, (byte*)&small.Err.ErrorCode - (byte*)&small.Err);
         Assert.Equal(8, (byte*)&small.Err.Message - (byte*)&small.Err);
+        Assert.Equal(40, (byte*)&small.Err.Location - (byte*)&small.Err);
+        Assert.Equal(72, (byte*)&small.Err.Backtrace - (byte*)&small.Err);
         FfiOutcome<FfiOwnedSlice> large = default;
         Assert.Equal(8, (byte*)&large.Value - (byte*)&large);
         Assert.Equal(40, (byte*)&large.Err - (byte*)&large);

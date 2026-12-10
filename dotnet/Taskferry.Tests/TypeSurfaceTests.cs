@@ -18,7 +18,7 @@ public class TypeSurfaceTests
         Assert.Equal(8, sizeof(FfiOption<int>));
         Assert.Equal(16, sizeof(FfiOption<double>));
         Assert.Equal(40, sizeof(FfiOption<FfiOwnedSlice>));
-        Assert.Equal(88, sizeof(FfiOutcome<FfiOption<FfiOwnedSlice>>));
+        Assert.Equal(152, sizeof(FfiOutcome<FfiOption<FfiOwnedSlice>>));
 
         FfiOption<byte> b = default;
         Assert.Equal(1, (byte*)&b.Value - (byte*)&b);
