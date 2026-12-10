@@ -14,7 +14,7 @@ namespace Taskferry.Runtime;
 /// A loaded Rust cdylib plus the <c>taskferry-core</c> exports every such library contains.
 /// Calls go through unmanaged function pointers: no marshalling stubs, NativeAOT-safe.
 /// </summary>
-public sealed unsafe class RustLibrary
+public sealed unsafe partial class RustLibrary
 {
     private readonly nint _handle;
     internal readonly delegate* unmanaged[Cdecl]<nint, void> CancelCellCancel;
@@ -44,6 +44,7 @@ public sealed unsafe class RustLibrary
         StreamFree = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_stream_free");
         _liveBuffers = (delegate* unmanaged[Cdecl]<long>)GetExport("taskferry_live_buffers");
         _liveCancelCells = (delegate* unmanaged[Cdecl]<long>)GetExport("taskferry_live_cancel_cells");
+        RustDiagnostics.Register(handle, this);
     }
 
     /// <summary>Loads <paramref name="name"/> using the standard native-library probing for <paramref name="assembly"/>.</summary>
@@ -61,9 +62,9 @@ public sealed unsafe class RustLibrary
 
     public nint GetExport(string symbol) => NativeLibrary.GetExport(_handle, symbol);
 
-    /// <summary>Rust buffers currently owned by .NET (leak diagnostics).</summary>
+    /// <summary>Rust buffers of this library currently owned by .NET (all libraries: <see cref="RustDiagnostics.LiveBuffers"/>).</summary>
     public long LiveBuffers => _liveBuffers();
 
-    /// <summary>Rust cancel cells currently allocated, by either side (leak diagnostics).</summary>
+    /// <summary>Cancel cells of this library currently allocated, by either side (all libraries: <see cref="RustDiagnostics.LiveCancelCells"/>).</summary>
     public long LiveCancelCells => _liveCancelCells();
 }
