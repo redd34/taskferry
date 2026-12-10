@@ -43,7 +43,8 @@ public unsafe struct FfiOwnedSlice
 /// Disposing returns the buffer to Rust once every outstanding <see cref="Pin"/> is released,
 /// so an async call that pinned the memory keeps it alive past <c>Dispose</c>.
 /// The memory must not be used through <see cref="GetSpan"/> after <c>Dispose</c>.
-/// There is no finalizer: an owner that is never disposed leaks its buffer.
+/// There is no finalizer: an owner that is never disposed leaks its buffer
+/// (<see cref="RustDiagnostics.TrackLeaks"/> reports where it was created).
 /// </summary>
 public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unmanaged
 {
@@ -51,8 +52,14 @@ public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unm
     private int _disposed;
     // One reference for the owner plus one per outstanding pin; the buffer is freed at 0.
     private int _refs = 1;
+    // Only while RustDiagnostics.TrackLeaks is on: reports this owner if it is collected undisposed.
+    private readonly LeakSentinel? _sentinel;
 
-    public RustMemoryManager(FfiOwnedSlice slice) => _slice = slice;
+    public RustMemoryManager(FfiOwnedSlice slice)
+    {
+        _slice = slice;
+        if (RustDiagnostics.TrackLeaks) _sentinel = new LeakSentinel(typeof(T), (long)slice.Len);
+    }
 
     public override Span<T> GetSpan()
     {
@@ -84,7 +91,9 @@ public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unm
 
     protected override void Dispose(bool disposing)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0) Release();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _sentinel?.Disposed();
+        Release();
     }
 
     private void Release()
@@ -95,5 +104,6 @@ public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unm
     }
 
     // Deliberately no finalizer (CA2015): a Span<T> does not keep this object alive,
-    // so finalizing could free memory still in use. A forgotten Dispose leaks instead.
+    // so finalizing could free memory still in use. A forgotten Dispose leaks instead; the
+    // optional LeakSentinel only reports it.
 }
