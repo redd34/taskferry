@@ -415,7 +415,7 @@ impl IntoFfi for String {
     }
 }
 
-impl<T: FfiPrimitive> IntoFfi for Vec<T> {
+impl<T: crate::elements::FfiField> IntoFfi for Vec<T> {
     type Ffi = FfiOwnedSlice<T>;
     fn into_ffi(self) -> FfiOwnedSlice<T> {
         self.into()

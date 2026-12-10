@@ -1,12 +1,16 @@
 //! FFI ABI structs, the global Tokio runtime, and the task/stream bridges
 //! used by `#[dotnet_export]`-generated shims.
 
+pub mod callback;
+pub mod elements;
 pub mod memory;
 pub mod panic;
 pub mod runtime;
 pub mod stream_bridge;
 pub mod task_bridge;
 
+pub use callback::{Callback, CallbackArg};
+pub use elements::FfiField;
 pub use memory::{
     ErrorCode, FfiBytes, FfiError, FfiOption, FfiOutcome, FfiOwnedSlice, FfiPrimitive,
     FfiReadOnlySlice, FfiSlice, FfiString, FfiValue, IntoFfi, RustError, RustResult,

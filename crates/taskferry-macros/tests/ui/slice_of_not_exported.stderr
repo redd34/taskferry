@@ -1,0 +1,48 @@
+error[E0599]: the method `borrow_valid` exists for struct `FfiReadOnlySlice<Plain>`, but its trait bounds were not satisfied
+  --> tests/ui/slice_of_not_exported.rs:11:1
+   |
+ 4 | pub struct Plain {
+   | ---------------- doesn't satisfy `Plain: FfiField`
+...
+11 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: the following trait bounds were not satisfied:
+           `Plain: FfiField`
+note: the trait `FfiField` must be implemented
+  --> $WORKSPACE/crates/taskferry-core/src/elements.rs
+   |
+   | pub unsafe trait FfiField: Sized + Send + Sync + 'static {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Plain` cannot be a slice / Vec element or record field across the .NET boundary
+  --> tests/ui/slice_of_not_exported.rs:13:34
+   |
+13 |     pub fn count(&self, items: &[Plain]) -> usize {
+   |                                  ^^^^^ not a primitive or a #[dotnet_export] record / enum
+   |
+help: the trait `FfiField` is not implemented for `Plain`
+  --> tests/ui/slice_of_not_exported.rs:4:1
+   |
+ 4 | pub struct Plain {
+   | ^^^^^^^^^^^^^^^^
+   = note: record fields and slice / Vec elements must be integer or float primitives, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums (use `u8` instead of `bool`)
+   = help: the following other types implement trait `FfiField`:
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+             u16
+           and $N others
+note: required by a bound in `__ffi_field`
+  --> tests/ui/slice_of_not_exported.rs:11:1
+   |
+11 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__ffi_field`
+12 | impl Calc {
+13 |     pub fn count(&self, items: &[Plain]) -> usize {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

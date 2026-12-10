@@ -40,7 +40,9 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 
 /// Bumped whenever the manifest shape changes; the generator rejects other versions.
 /// 3: records, enums, free functions, `namespace`, `option<..>` / `vec<string>` / named types.
-const VERSION: u32 = 3;
+/// 4: `callback<..>`, `slice<str>` and `vec<string>` parameters, enums as record fields and
+///    slice / vec elements.
+const VERSION: u32 = 4;
 
 /// What we learned from rustc's command line.
 #[derive(Debug, PartialEq)]
@@ -579,6 +581,40 @@ mod tests {
         assert_ne!(
             free_symbol(&other).to_string(),
             free_symbol(&export.name).to_string()
+        );
+    }
+
+    #[test]
+    fn callback_and_string_array_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub fn f(
+                    &self,
+                    a: Callback<()>,
+                    b: Callback<u32>,
+                    c: Callback<(Point, String, bool)>,
+                    d: &[&str],
+                    e: Vec<String>,
+                    g: &[Shape],
+                ) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "callback<unit>",
+                "callback<u32>",
+                "callback<Point,string,bool>",
+                "slice<str>",
+                "vec<string>",
+                "slice<Shape>"
+            ]
         );
     }
 

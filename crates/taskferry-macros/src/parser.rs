@@ -2,7 +2,7 @@
 //!
 //! The macro cannot see other items, so a plain path type it does not know (`Point`)
 //! is taken to be a `#[dotnet_export]` record or enum (`Ty::Named`); the generated shim
-//! then requires `FfiValue` / `FfiPrimitive` of it, which only those exports implement.
+//! then requires `FfiValue` / `FfiField` of it, which only those exports implement.
 
 use proc_macro2::Span;
 use syn::punctuated::Punctuated;
@@ -57,8 +57,16 @@ pub enum Ty {
     /// `&[T]` (borrowed from .NET-pinned memory)
     Slice(Elem),
     Vec(Elem),
-    /// `Vec<String>` (returns only)
+    /// `Vec<String>`
     VecString,
+    /// `&[&str]` (borrowed from .NET-owned UTF-8 for the call)
+    StrSlice,
+    /// `Callback<A>`: a .NET delegate. `args` is empty for `Callback<()>`, else the
+    /// argument(s) (`A`, or the elements of a 2- or 3-tuple `A`); `arg` is `A` as written.
+    Callback {
+        args: Vec<Ty>,
+        arg: Box<Type>,
+    },
     Handle,
     /// A `#[dotnet_export]` record or enum, passed by value.
     Named(String, Box<Type>),
@@ -78,6 +86,12 @@ impl Ty {
             Ty::Slice(e) => format!("slice<{}>", e.schema()),
             Ty::Vec(e) => format!("vec<{}>", e.schema()),
             Ty::VecString => "vec<string>".into(),
+            Ty::StrSlice => "slice<str>".into(),
+            Ty::Callback { args, .. } if args.is_empty() => "callback<unit>".into(),
+            Ty::Callback { args, .. } => format!(
+                "callback<{}>",
+                args.iter().map(Ty::schema).collect::<Vec<_>>().join(",")
+            ),
             Ty::Handle => "self".into(),
             Ty::Named(n, _) => n.clone(),
             Ty::Option(t) => format!("option<{}>", t.schema()),
@@ -267,7 +281,7 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
             ));
         }
         let elem = elem_ty(ty).ok_or_else(|| {
-            Error::new_spanned(ty, "record fields must be integer / float primitives or other #[dotnet_export] records")
+            Error::new_spanned(ty, "record fields must be integer / float primitives or #[dotnet_export] records / enums")
         })?;
         fields.push(Field {
             name: f.ident.clone().expect("named field"),
@@ -519,11 +533,11 @@ fn parse_sig(
         }
         if params
             .iter()
-            .any(|p| matches!(p.ty, Ty::Slice(_) | Ty::Str))
+            .any(|p| matches!(p.ty, Ty::Slice(_) | Ty::Str | Ty::StrSlice))
         {
             return Err(Error::new_spanned(
                 &sig.inputs,
-                "stream methods outlive the call: take `String` / `Vec<T>` instead of borrowed parameters",
+                "stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` instead of borrowed parameters",
             ));
         }
     }
@@ -591,6 +605,7 @@ const NOT_NAMED: &[&str] = &[
     "Rc",
     "Result",
     "RustResult",
+    "Callback",
 ];
 
 /// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
@@ -611,14 +626,8 @@ fn elem_ty(ty: &Type) -> Option<Elem> {
     named(ty).map(|n| Elem::Named(n, Box::new(ty.clone())))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Pos {
-    Param,
-    Ret,
-}
-
 /// Types valid both as owned parameters and as return values.
-fn owned_ty(ty: &Type, pos: Pos) -> Result<Option<Ty>> {
+fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
     if let Some(p) = prim(ty) {
         return Ok(Some(Ty::Prim(p)));
     }
@@ -630,9 +639,6 @@ fn owned_ty(ty: &Type, pos: Pos) -> Result<Option<Ty>> {
         ("bool", None) => Some(Ty::Bool),
         ("String", None) => Some(Ty::String),
         ("Vec", Some(e)) if last_segment(e).is_some_and(|s| s.ident == "String") => {
-            if pos == Pos::Param {
-                return Err(Error::new_spanned(ty, "`Vec<String>` parameters are not supported yet (only returns); pass one `String` with a separator"));
-            }
             Some(Ty::VecString)
         }
         ("Vec", Some(e)) => {
@@ -651,7 +657,7 @@ fn owned_ty(ty: &Type, pos: Pos) -> Result<Option<Ty>> {
                     "`Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`",
                 ));
             }
-            match owned_ty(inner, pos)? {
+            match owned_ty(inner)? {
                 Some(t @ (Ty::Prim(_) | Ty::Bool | Ty::String | Ty::Vec(_) | Ty::Named(..))) => Some(Ty::Option(Box::new(t))),
                 _ => {
                     return Err(Error::new_spanned(
@@ -682,21 +688,85 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
             "exported structs cannot be passed as parameters (only `&self`)",
         ));
     }
+    if let Type::Reference(r) = ty {
+        if last_segment(&r.elem).is_some_and(|s| s.ident == "Callback") {
+            return Err(Error::new_spanned(
+                ty,
+                "take callbacks by value (`Callback<A>`): it is a cheap, cloneable handle that Rust may keep",
+            ));
+        }
+    }
+    if let Some(seg) = last_segment(ty).filter(|s| s.ident == "Callback") {
+        return callback_ty(ty, seg);
+    }
     let parsed = match ty {
         Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
-            Type::Slice(s) => elem_ty(&s.elem).map(Ty::Slice),
+            Type::Slice(s) => match &*s.elem {
+                Type::Reference(inner)
+                    if inner.mutability.is_none()
+                        && last_segment(&inner.elem).is_some_and(|s| s.ident == "str") =>
+                {
+                    if let Some(lt) = &inner.lifetime {
+                        return Err(Error::new_spanned(
+                            lt,
+                            "borrowed parameters must use an elided lifetime (`&[&str]`): .NET only keeps the strings for the call; take `Vec<String>` to keep them",
+                        ));
+                    }
+                    Some(Ty::StrSlice)
+                }
+                elem => elem_ty(elem).map(Ty::Slice),
+            },
             elem => last_segment(elem)
                 .filter(|s| s.ident == "str")
                 .map(|_| Ty::Str),
         },
-        _ => owned_ty(ty, Pos::Param)?,
+        _ => owned_ty(ty)?,
     };
     parsed.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported parameter type (expected a primitive, bool, &[T], &str, String, Vec<T>, Option<T> or a #[dotnet_export] record / enum)",
+            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A> or a #[dotnet_export] record / enum)",
         )
     })
+}
+
+const CALLBACK_ARGS: &str = "callback arguments must be (), a primitive, bool, String, a #[dotnet_export] record / enum, or a tuple of 2 or 3 of those";
+
+/// `Callback<A>`: `A` is `()`, one argument, or a 2- / 3-tuple of arguments.
+fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
+    let Some(arg) = first_type_arg(seg) else {
+        return Err(Error::new_spanned(ty, "expected `Callback<A>`"));
+    };
+    let args = match arg {
+        Type::Tuple(t) if t.elems.is_empty() => Vec::new(),
+        Type::Tuple(t) if (2..=3).contains(&t.elems.len()) => {
+            t.elems.iter().map(callback_arg).collect::<Result<_>>()?
+        }
+        Type::Tuple(t) => {
+            return Err(Error::new_spanned(
+                t,
+                "callbacks take at most 3 arguments (`Callback<A>` for one; a record for more)",
+            ))
+        }
+        other => vec![callback_arg(other)?],
+    };
+    Ok(Ty::Callback {
+        args,
+        arg: Box::new(arg.clone()),
+    })
+}
+
+fn callback_arg(ty: &Type) -> Result<Ty> {
+    if let Type::Reference(_) = ty {
+        return Err(Error::new_spanned(
+            ty,
+            "callback arguments are owned types (`String`, not `&str`); `Callback::<String>::call_str` passes a `&str` without allocating",
+        ));
+    }
+    match owned_ty(ty) {
+        Ok(Some(t @ (Ty::Prim(_) | Ty::Bool | Ty::String | Ty::Named(..)))) => Ok(t),
+        _ => Err(Error::new_spanned(ty, CALLBACK_ARGS)),
+    }
 }
 
 fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
@@ -714,7 +784,7 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         }
         return Ok(Ty::Handle);
     }
-    owned_ty(ty, Pos::Ret)?.ok_or_else(|| {
+    owned_ty(ty)?.ok_or_else(|| {
         Error::new(
             ty.span(),
             "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self or a #[dotnet_export] record / enum)",
