@@ -581,6 +581,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 var (action, trampoline, source) = CallbackShape(callback, types);
                 shapes[trampoline] = source;
                 decls.Add($"{action} {n}");
+                // Checked up front: a null second delegate must not strand the first one's handle.
+                pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
                 cbAllocs.Add($"nint {local} = {Rt}RustCallbacks.Alloc({n});");
                 cbFrees.Add($"{Rt}RustCallbacks.Free({local});");
                 args.Add(local);

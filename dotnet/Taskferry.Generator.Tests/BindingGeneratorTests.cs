@@ -455,6 +455,10 @@ public class BindingGeneratorTests
         // Three native arguments per callback; the handle is freed only if the native call never started.
         Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb__u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
         Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, delegate* unmanaged[Cdecl]<nint, void>, global::Taskferry.Runtime.FfiOutcome<byte>*, void>", r.Source);
+        // Every delegate is null-checked before any handle is allocated (no stranded first handle).
+        int nullCheck = r.Source.IndexOf("ArgumentNullException.ThrowIfNull(@other);", StringComparison.Ordinal);
+        int allocFirst = r.Source.IndexOf("nint __p_cb = global::Taskferry.Runtime.RustCallbacks.Alloc(@cb);\n        nint __p_other", StringComparison.Ordinal);
+        Assert.InRange(nullCheck, 0, allocFirst);
         Assert.Contains("nint __p_cb = global::Taskferry.Runtime.RustCallbacks.Alloc(@cb);\n        nint __p_other = global::Taskferry.Runtime.RustCallbacks.Alloc(@other);", r.Source);
         Assert.Contains("catch\n        {\n            // The native call never started: the delegates were not handed to Rust.\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_cb);\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_other);\n            throw;\n        }", r.Source);
         Assert.Contains("__tfy_ctx.Abort();\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_cb);\n            throw;", r.Source);

@@ -246,6 +246,11 @@ public class CallbackTests
             var e = Assert.Throws<RustFfiException>(() => ops.FailWith(_ => { }, "nope"));
             Assert.Equal("nope", e.Message);
             Assert.Throws<ArgumentNullException>(() => ops.CountTo(1, null!));
+            Assert.Throws<ArgumentNullException>(() => ops.BothAsync(_ => { }, null!));
+            Assert.Equal(before, RustCallbacks.LiveCallbacks);
+            int both = 0;
+            await ops.BothAsync(v => both += (int)v, () => both += 10);
+            Assert.Equal(11, both);
             // Rust error from an async method's argument check.
             await Assert.ThrowsAsync<RustFfiException>(async () => await ops.FanOutAsync(_ => { }, 3, 2));
         }

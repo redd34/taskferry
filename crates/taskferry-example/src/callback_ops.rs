@@ -109,6 +109,12 @@ impl CallbackOps {
         cb.call((-7, "seven".to_owned()));
     }
 
+    /// Two delegates in one call: a null second one must not strand the first.
+    pub async fn both_async(&self, first: Callback<u32>, second: Callback<()>) {
+        first.call(1);
+        second.invoke();
+    }
+
     pub fn tick(&self, times: u32, cb: Callback<()>) {
         (0..times).for_each(|_| cb.invoke());
     }
