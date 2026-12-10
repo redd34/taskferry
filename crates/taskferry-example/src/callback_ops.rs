@@ -258,7 +258,9 @@ mod tests {
     /// Must match `StringAndEnumSurfaceTests.PixelLayoutParity`.
     #[test]
     fn pixel_layout() {
-        assert_eq!(size_of::<Pixel>(), 24);
+        // Point (two f64), then u8 + u16; padded to f64 alignment (4 on 32-bit x86 outside Windows).
+        let a = std::mem::align_of::<f64>();
+        assert_eq!(size_of::<Pixel>(), 20usize.next_multiple_of(a));
         assert_eq!(offset_of!(Pixel, shape), 16);
         assert_eq!(offset_of!(Pixel, weight), 18);
     }
@@ -268,12 +270,16 @@ mod tests {
     fn callback_arg_layouts() {
         use taskferry_core::callback::{FfiTuple2, FfiTuple3};
         use taskferry_core::{CallbackArg, FfiReadOnlySlice};
+        let a = std::mem::align_of::<f64>();
+        let p = size_of::<usize>();
+        let pixel = size_of::<Pixel>();
         type Described = <(Pixel, Shape, bool) as CallbackArg>::Ffi;
-        assert_eq!(size_of::<Described>(), 32);
-        assert_eq!(offset_of!(FfiTuple3<Pixel, Shape, u8>, 1), 24);
-        assert_eq!(offset_of!(FfiTuple3<Pixel, Shape, u8>, 2), 25);
+        assert_eq!(size_of::<Described>(), (pixel + 2).next_multiple_of(a));
+        assert_eq!(offset_of!(FfiTuple3<Pixel, Shape, u8>, 1), pixel);
+        assert_eq!(offset_of!(FfiTuple3<Pixel, Shape, u8>, 2), pixel + 1);
+        // i64 then a borrowed string (2 pointers).
         type Pair = <(i64, String) as CallbackArg>::Ffi;
-        assert_eq!(size_of::<Pair>(), 24);
+        assert_eq!(size_of::<Pair>(), 8 + 2 * p);
         assert_eq!(offset_of!(FfiTuple2<i64, FfiReadOnlySlice<u8>>, 1), 8);
     }
 

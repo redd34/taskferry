@@ -21,10 +21,12 @@ public class CallbackTests
     [Fact]
     public unsafe void LayoutParity()
     {
-        Assert.Equal(32, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool));
+        int a = Abi.DoubleAlign;
+        int pixel = sizeof(Pixel);
+        Assert.Equal((pixel + 2 + a - 1) / a * a, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool));
         var three = default(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool);
-        Assert.Equal(24, (byte*)&three.Item1 - (byte*)&three);
-        Assert.Equal(25, (byte*)&three.Item2 - (byte*)&three);
+        Assert.Equal(pixel, (byte*)&three.Item1 - (byte*)&three);
+        Assert.Equal(pixel + 1, (byte*)&three.Item2 - (byte*)&three);
         // i64 then a borrowed string (2 pointers): 8 + 2 * P on 64-bit and 32-bit.
         Assert.Equal(8 + 2 * Abi.P, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__i64__string));
         var two = default(__TaskferryNative_TaskferryExample.__tfy_cbargs__i64__string);

@@ -14,7 +14,8 @@ public class StringAndEnumSurfaceTests
     public void PixelLayoutParity()
     {
         // [size, offset(at), offset(shape), offset(weight)]; also checked against Rust when the library loads.
-        Assert.Equal([24, 0, 16, 18], Pixel.__TaskferryLayout().Select(v => (int)v));
+        int size = (20 + Abi.DoubleAlign - 1) / Abi.DoubleAlign * Abi.DoubleAlign; // Point (2 x f64), u8, u16, padded
+        Assert.Equal([size, 0, 16, 18], Pixel.__TaskferryLayout().Select(v => (int)v));
     }
 
     [Fact]
