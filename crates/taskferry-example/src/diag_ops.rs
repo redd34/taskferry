@@ -22,3 +22,10 @@ pub async fn worker_thread_name() -> String {
 pub fn buffer(len: u32) -> Vec<u8> {
     vec![0xAB; len as usize]
 }
+
+/// Hand-wired probe with a stable symbol (no signature hash) for tests that load a second copy
+/// of this library: starts that copy's runtime, if needed, and returns its worker count.
+#[no_mangle]
+pub extern "C" fn taskferry_example_runtime_workers() -> u32 {
+    taskferry_core::runtime::runtime().metrics().num_workers() as u32
+}

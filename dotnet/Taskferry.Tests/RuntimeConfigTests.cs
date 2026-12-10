@@ -22,6 +22,32 @@ public class RuntimeConfigTests
     }
 
     [Fact]
+    public unsafe void ConfigureRuntime_BeforeStart_AppliesToAFreshLibraryCopy()
+    {
+        // This process's library started its runtime long ago; a copy under another file name is a
+        // separate image with its own, unstarted runtime (and its own counters).
+        string original = Directory.EnumerateFiles(AppContext.BaseDirectory)
+            .Single(f => Path.GetFileNameWithoutExtension(f) is "libtaskferry_example" or "taskferry_example"
+                         && Path.GetExtension(f) is ".dylib" or ".so" or ".dll");
+        string copy = Path.Combine(Path.GetTempPath(), $"tfy_runtime_probe_{Guid.NewGuid():N}{Path.GetExtension(original)}");
+        File.Copy(original, copy);
+        var library = new RustLibrary(System.Runtime.InteropServices.NativeLibrary.Load(copy));
+
+        library.ConfigureRuntime(new RustRuntimeOptions { WorkerThreads = 7, ThreadName = "ignored" });
+        library.ConfigureRuntime(new RustRuntimeOptions { WorkerThreads = 3 }); // later calls win
+        // SAFETY: hand-wired `extern "C" fn() -> u32` in diag_ops.rs; starts the copy's runtime.
+        var workers = (delegate* unmanaged[Cdecl]<uint>)library.GetExport("taskferry_example_runtime_workers");
+        Assert.Equal(3u, workers());
+        Assert.Throws<InvalidOperationException>(
+            () => library.ConfigureRuntime(new RustRuntimeOptions { WorkerThreads = 2 }));
+        Assert.Equal(3u, workers());
+
+        // Both libraries are counted.
+        Assert.Equal(NativeMethods.Library.LiveBuffers + library.LiveBuffers, RustDiagnostics.LiveBuffers);
+        try { File.Delete(copy); } catch (IOException) { } catch (UnauthorizedAccessException) { } // loaded on Windows
+    }
+
+    [Fact]
     public void Diagnostics_AggregateTheExistingCounters()
     {
         long buffers = RustDiagnostics.LiveBuffers;
