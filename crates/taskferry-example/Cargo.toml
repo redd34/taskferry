@@ -14,4 +14,4 @@ taskferry-macros = { path = "../taskferry-macros" }
 tokio.workspace = true
 futures.workspace = true
 # Pure-Rust regex backend: no C toolchain needed for cross-platform linking.
-tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }

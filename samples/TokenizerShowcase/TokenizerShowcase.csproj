@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Real-workload comparison: the Rust Hugging Face tokenizer through taskferry versus
+    Microsoft.ML.Tokenizers on the same models and corpus. See docs/SHOWCASE.md.
+    Run it with scripts/showcase.sh (fetches the data, builds Release, runs).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <TaskferryCargoTargetDir>../../target</TaskferryCargoTargetDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers.Data.Gpt2" Version="3.0.0" />
+    <PackageReference Include="BenchmarkDotNet" Version="0.14.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../dotnet/Taskferry.Runtime/Taskferry.Runtime.csproj" />
+    <ProjectReference Include="../../dotnet/Taskferry.Generator/Taskferry.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="../../dotnet/Taskferry.Generator/build/Taskferry.Generator.targets" />
+</Project>
