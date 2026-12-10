@@ -17,6 +17,25 @@ First public release.
 - Types: primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>`, `Option<T>`, `#[repr(C)]` `Copy` records (C#
   sequential structs, layout checked when the library loads), fieldless enums with an explicit `#[repr(..)]`
   (incoming values validated), `Vec<String>` returns as `string[]`, `self: Arc<Self>` receivers.
+- `&[&str]` / `Vec<String>` parameters (`ReadOnlySpan<string>`; `string[]` on stream methods); enums as record
+  fields and as `&[T]` / `Vec<T>` elements, validated when they come from .NET.
+- `Callback<A>` parameters: .NET `Action<..>` delegates that Rust can store, clone and call from any thread,
+  released when the last clone drops. Delegate exceptions are raised on `RustCallbacks.UnhandledException`;
+  `RustCallbacks.LiveCallbacks` counts held delegates.
+- Error reporting: `RustFfiException.RustLocation` (panic `file:line:col`) and `RustBacktrace` (when enabled by
+  `RUST_BACKTRACE`, `TASKFERRY_BACKTRACE` or `RustLibrary.SetBacktraceCapture`); a chained panic hook keeps
+  caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` prints them); typed error codes (`RustError::with_code`,
+  the `ErrorCode` trait with `RustError::from_coded`, `RustFfiException.ErrorCode`); `RustErrorCode.Aborted` /
+  `IsAborted` for a Rust task dropped without completing. Rust API: `panic::install_panic_hook`,
+  `set_backtrace_capture`, `catch`, `catch_future`.
+- Configurable Tokio runtime: `taskferry_core::runtime::configure`, `TASKFERRY_WORKER_THREADS` /
+  `TASKFERRY_MAX_BLOCKING_THREADS`, `RustLibrary.ConfigureRuntime(RustRuntimeOptions)` (native export
+  `taskferry_runtime_configure`). See docs/CONFIGURATION.md.
+- `RustDiagnostics`: live handles, buffers and cancel cells across loaded libraries, context pool statistics, and
+  opt-in leak tracking for undisposed `IMemoryOwner<T>` (`TrackLeaks`, `TASKFERRY_TRACK_LEAKS=1` or the AppContext
+  switch `Taskferry.TrackLeaks`; `LeakDetected` event with the creation stack trace).
+- Configurable call context pool: `RustTaskBridge.MaxPooledContexts`, runtimeconfig `Taskferry.MaxPooledContexts`,
+  `TASKFERRY_MAX_POOLED_CONTEXTS`.
 - Attribute options: `library = ".."`, `namespace = ".."`, `class = ".."` (free functions; default
   `<Library>Functions`); `#[taskferry(skip)]`; `#[taskferry(blocking)]` runs an async body on Tokio's blocking pool.
 - Roslyn source generator (`Taskferry.Generator`) and MSBuild targets: one `TaskferryCargoTargetDir` property adds
@@ -26,10 +45,28 @@ First public release.
 - Opt-in packing of native libraries into `runtimes/<rid>/native/` of a library's own NuGet package
   (`TaskferryPackRids` or `TaskferryNativeAsset` items), with a TASKFERRY003 error for missing files.
 - Facade crate `taskferry` re-exporting `taskferry-core` and `dotnet_export`; it works as the only dependency.
-- ABI handshake: `taskferry_abi_version` (ABI 2) is checked when a library is loaded.
+- ABI handshake: `taskferry_abi_version` (ABI 3) is checked when a library is loaded.
 - Docs: getting started, packaging (multi-RID CI recipe), troubleshooting, contributing, security policy.
 - `rust-version` (MSRV 1.85) for the published crates; symbol packages (`.snupkg`) and Source Link repository
   metadata for the NuGet packages.
+- Example and showcase: `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` (rayon), `samples/TokenizerShowcase`
+  comparing it with Microsoft.ML.Tokenizers (`scripts/showcase.sh`, `scripts/fetch-showcase-data.sh`,
+  docs/SHOWCASE.md).
+
+### Changed (breaking for builds from earlier commits)
+
+- ABI 3: `FfiError` is `{ code, error_code, message, location, backtrace }` (8 + 12P bytes) and outcome code 5
+  (`CODE_ABORTED`) was added. A `CompletionGuard` dropped without completing (task abort, runtime shutdown) now
+  reports aborted instead of cancelled, so .NET no longer sees it as a cancellation unless the caller's token
+  was cancelled.
+- `RustError` has new pub fields (`error_code`, `location`, `backtrace`); struct-literal construction breaks.
+- Manifest version 4 (new type strings `callback<..>`, `slice<str>`, `vec<string>` parameters, enums in records and
+  slices); the generator rejects version 3.
+- Records implement `FfiField` instead of `FfiPrimitive`; by-value records cross as `MaybeUninit<Record>` (same
+  C ABI).
+- The context pool is a lock-protected stack that grows on demand up to its bound, behind the lock-free single
+  slot. The default bound is unchanged.
+- The example uses `tokenizers` 0.23.2 (was 0.21) and `encode_fast`; its counting allocator is striped per thread.
 
 ### Performance
 
@@ -52,6 +89,7 @@ First public release.
   (`<target>/[<triple>/]<profile>/taskferry-bindings.json`, manifest version 3); exports are resolved lazily per
   method; symbols are crate-prefixed and signature-hashed (`tfy_<crate>__<Struct>__<fn>_<hash>`); generated C# is
   `global::`-qualified.
+- `Option<String>` parameters no longer allocate a `byte[]` per call (BUGS B12).
 - See [docs/BUGS.md](docs/BUGS.md) for the per-issue record and regression tests.
 
 ### Infrastructure
@@ -59,6 +97,10 @@ First public release.
 - CI: Linux x64/arm64, macOS arm64/x64, Windows x64; tests on .NET 8 and .NET 9; NativeAOT on both; the sample
   built from the packed NuGet packages on Linux, macOS and Windows; MSRV, rustfmt and clippy jobs; all actions
   pinned to commit SHAs.
+- Assurance: `scripts/miri.sh` (Miri, Tree and Stacked Borrows, also on i686 targets), `scripts/asan.sh` (the
+  .NET suite against an AddressSanitizer build), and `.github/workflows/assurance.yml` (Miri, Linux ASan, win-x86;
+  on pull requests, weekly and on demand). Layout-parity tests are written in terms of pointer size and cover
+  32-bit targets.
 - Release workflow: one version checked across the tag, `Cargo.toml` and `Directory.Build.props`; trusted
   publishing to crates.io and nuget.org from a protected `release` environment; re-runnable publish steps;
   GitHub Release with the packages attached.

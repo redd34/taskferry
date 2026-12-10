@@ -16,7 +16,12 @@ Thanks for helping. Bug reports with a minimal reproduction are as valuable as c
 ./scripts/verify.sh            # cargo build + test, dotnet build + test (net8.0, net9.0), sample, NativeAOT (net8.0, net9.0)
 SKIP_AOT=1 ./scripts/verify.sh # skip the slow NativeAOT publish
 ./scripts/bench.sh             # BenchmarkDotNet suite (Release); extra args go to BenchmarkDotNet
+./scripts/miri.sh              # Miri over taskferry-core (needs: rustup toolchain install nightly --component miri)
+./scripts/asan.sh              # .NET suite against an AddressSanitizer build (nightly; Linux / macOS)
 ```
+
+The last two are described in [docs/ASSURANCE.md](docs/ASSURANCE.md); CI runs them in
+`.github/workflows/assurance.yml` on pull requests.
 
 `verify.sh` must pass before a pull request is merged; CI runs it on Linux (x64, arm64), macOS (arm64, x64) and
 Windows (x64). CI also runs:

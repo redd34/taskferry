@@ -18,8 +18,9 @@ rustup toolchain install nightly --component miri   # once
 
 The script runs four passes, all with `-Zmiri-strict-provenance`:
 
-1. **Tree Borrows**, host target: all 19 tests.
-2. **Stacked Borrows**, host target: 17 tests. It skips the two tests whose test streams are
+1. **Tree Borrows**, host target: every test (in the unit tests, 30 run; 3 are ignored under Miri: `hook_child`
+   and the two `hook_*` tests that spawn it as a child process, which Miri's isolation forbids).
+2. **Stacked Borrows**, host target: the same, minus two tests. It skips the two tests whose test streams are
    `futures::stream::unfold` with a `tokio::task::yield_now().await` inside
    (`batches_take_ready_items_and_defer_a_trailing_error`, `ready_items_resolve_inline_and_pending_ones_on_tokio`).
    Under Stacked Borrows these fail inside `yield_now` with a "tag does not exist in the borrow stack" report.
@@ -27,7 +28,7 @@ The script runs four passes, all with `-Zmiri-strict-provenance`:
    `Pin<Box<dyn Stream>>` over that `unfold`, polled with `s.next().await`. That program passes under Tree
    Borrows. So this is a known Stacked Borrows limitation with self-referential futures, not a taskferry bug,
    and the tests run under Tree Borrows (pass 1).
-3. **Tree Borrows on `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`**: all 19 tests, cross-interpreted
+3. **Tree Borrows on `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`**: every test, cross-interpreted
    (no 32-bit toolchain or linker is needed). `layout_matches_csharp` checks the 32-bit layouts here, including
    the case where `f64` is 4-byte aligned (`i686-unknown-linux-gnu`). Set `MIRI_TARGETS` to change the targets.
 
@@ -36,10 +37,12 @@ Its worker threads are still running when the test harness returns, and Miri rep
 The cost is that Miri does not report memory leaks. The .NET suite's leak counters (`LiveBuffers`, live GCHandles,
 in-flight calls) cover buffer leaks instead.
 
-No test needed `#[cfg_attr(miri, ignore)]`. Miri runs the real multi-thread runtime, its timers and blocking pool.
-A run takes about 5 s per pass on an M1 Pro.
+Only the child-process panic-hook tests carry `#[cfg_attr(miri, ignore)]`. Miri runs the real multi-thread
+runtime, its timers and blocking pool. A run took about 5 s per pass on an M1 Pro (measured with 19 tests, before
+the callback, error-reporting and runtime tests were added).
 
-**Result (2026-12-11, nightly 2026-11-28, macOS arm64): all four passes pass. No undefined behaviour found.**
+**Result (2026-12-11, nightly 2026-11-28, macOS arm64, branch `next-wave`): all four passes pass. No undefined
+behaviour found.**
 
 ## AddressSanitizer
 
@@ -89,7 +92,7 @@ it. `./scripts/asan.sh --filter Output_IsTheRustBuffer` then aborted with an ASa
 
 | Platform | Result |
 |---|---|
-| macOS arm64 (local, 2026-12-11) | `Taskferry.Tests` 53/53 on net9.0 and 53/53 on net8.0, no ASan reports |
+| macOS arm64 (local, 2026-12-11, branch `next-wave`) | `Taskferry.Tests` 84/84, no ASan reports. (Before the callback, error-reporting and runtime tests were merged: 53/53 on net9.0 and on net8.0.) |
 | Linux x64 (CI `asan` job) | Not run yet. Local Docker was unavailable (its disk was full). The Linux leg (LD_PRELOAD of `libclang_rt.asan`) has not run anywhere yet. |
 
 ## 32-bit (B6)
@@ -103,12 +106,13 @@ the rules in `dotnet/Taskferry.Tests/Abi.cs`.
 |---|---|---|
 | `FfiReadOnlySlice` | 2P | |
 | `FfiOwnedSlice` | 4P | |
-| `FfiError` | 5P | `message` at P |
-| `FfiOutcome<u8>` | 6P | `value` at 1, `err` at P |
-| `FfiOutcome<FfiOwnedSlice>` | 10P | `value` at P, `err` at 5P |
+| `FfiError` (ABI 3) | 8 + 12P | `error_code` at 4, `message` at 8, `location` at 8 + 4P, `backtrace` at 8 + 8P |
+| `FfiOutcome<u8>` | 8 + 13P | `value` at 1, `err` at P |
+| `FfiOutcome<FfiOwnedSlice>` | 8 + 17P | `value` at P, `err` at 5P |
 | `FfiOption<f64>` | A + 8 | `value` at A (A = 4 on x86 outside Windows, else 8) |
 | `FfiOption<FfiOwnedSlice>` | 5P | `value` at P |
-| `FfiOutcome<FfiOption<FfiOwnedSlice>>` | 11P | `err` at 6P |
+| `FfiOutcome<FfiOption<FfiOwnedSlice>>` | 8 + 18P | `err` at 6P |
+| Callback argument tuples (example) | e.g. `(i64, String)`: 8 + 2P | see `callback_ops::tests::callback_arg_layouts` |
 | `Segment` (example record) | round_up(A + 36, A) | `from` A, `to` A + 16, `id` A + 32 |
 
 The CI `x86` job (windows-latest) does the following:

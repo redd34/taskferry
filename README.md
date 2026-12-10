@@ -5,7 +5,8 @@
 **Call async Rust from C#.** A NativeAOT-compatible Rust/.NET interop bridge that turns Tokio
 futures into `ValueTask<T>` and a Rust `Stream` into `IAsyncEnumerable<T>`, with `CancellationToken`
 support. Slice inputs (`&[T]`) are pinned rather than copied, and `Vec<T>` results are handed to
-.NET as an `IMemoryOwner<T>` over Rust's own buffer.
+.NET as an `IMemoryOwner<T>` over Rust's own buffer. Rust can also call back into .NET: a `Callback<A>`
+parameter becomes an `Action<..>` that Rust may keep and call from any thread.
 
 Annotate Rust with `#[dotnet_export]`; a Roslyn source generator emits the C# bindings at
 compile time. No hand-written P/Invoke, no serialization, no runtime reflection.
@@ -13,8 +14,8 @@ compile time. No hand-written P/Invoke, no serialization, no runtime reflection.
 > **Status:** experimental (0.x). CI is set up to run the full suite on .NET 8 and .NET 9, on Linux x64 and
 > arm64, macOS arm64 and x64, and Windows x64, and to build the sample from the packed NuGet packages; that
 > workflow has so far been verified locally on macOS arm64 only (the last GitHub run, on Linux x64, macOS arm64
-> and Windows x64, predates the audit fixes). See [docs/BUGS.md](docs/BUGS.md) and
-> [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md).
+> and Windows x64, predates the audit fixes). The assurance workflow (Miri, Linux ASan, win-x86) has not run on
+> GitHub yet either. See [docs/BUGS.md](docs/BUGS.md) and [docs/OPEN_ITEMS.md](docs/OPEN_ITEMS.md).
 
 ## Quick start
 
@@ -128,9 +129,12 @@ Key guarantees, each with the test that covers it (details in [docs/TESTING.md](
 - **No use-after-free on early dispose:** every async call holds its own `Arc` of the Rust object
   (`ConcurrencyAndGcTests.MidFlightDispose_500PendingCalls_KeepRustStateAlive`).
 - **Exactly one completion callback**, even if the Rust task is dropped or cancellation races completion
-  (`task_bridge::tests::dropped_guard_fires_cancelled_once`, `HotPathTests.CancellationRacingCompletion_10k_NoCrashNoLeak`).
-- **Panics never cross the boundary:** they become `RustFfiException`
-  (`PanicSafetyTests.AsyncPanic_BecomesRustFfiException_AndRuntimeSurvives`, `SyncPanic_BecomesRustFfiException`).
+  (`task_bridge::tests::dropped_guard_fires_aborted_once`, `HotPathTests.CancellationRacingCompletion_10k_NoCrashNoLeak`).
+- **Panics never cross the boundary:** they become `RustFfiException` with the panic's `file:line:col`
+  (`PanicSafetyTests.AsyncPanic_BecomesRustFfiException_AndRuntimeSurvives`, `SyncPanic_BecomesRustFfiException`,
+  `ErrorReportingTests.*Panic_CarriesLocation`).
+- **Every callback delegate is released exactly once**, also when the call fails or never starts
+  (`CallbackTests.CallsThatFailOrNeverStart_StillReleaseTheCallback`, `callback::tests::clones_share_one_release_and_calls_cross_threads`).
 - **Cancellation aborts the Rust future** rather than just abandoning the `Task`
   (`StreamingAndCancelTests.TaskCancellation_AbortsRustFutureImmediately`).
 - **Backpressure:** streams are pulled by `MoveNextAsync`, and leaving `await foreach` drops the Rust stream
@@ -171,6 +175,7 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `&[T]` | `ReadOnlySpan<T>` | `ReadOnlyMemory<T>` (pinned until completion; not allowed on streams) |
 | `&str` | `string` | `string` (not allowed on streams) |
 | `String`, `Vec<T>` parameters (copied into Rust) | `string`, `ReadOnlySpan<T>` | `string`, `ReadOnlyMemory<T>` |
+| `&[&str]`, `Vec<String>` parameters (copied into Rust during the call) | `ReadOnlySpan<string>` | `ReadOnlySpan<string>` (async), `string[]` (stream; `&[&str]` not allowed on streams) |
 | `Vec<T>` return (not copied) | `IMemoryOwner<T>` | `ValueTask<IMemoryOwner<T>>` |
 | `String` return (copied into a .NET string) | `string` | `ValueTask<string>` |
 | `Vec<String>` return (copied) | `string[]` | `ValueTask<string[]>` |
@@ -180,14 +185,82 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `ValueTask` |
 | `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | — |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
+| `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
-`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive or a record.
+`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive, a record or a
+`#[dotnet_export]` enum (enum values coming from .NET are validated); records may contain enum fields.
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
 Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
-methods cannot take borrowed parameters. Not supported yet: `Option` of borrowed types, `Vec<String>`
-parameters, enums inside records or slices, `bool` record fields, `&mut self`, overloads (TFY002).
+methods cannot take borrowed parameters. Not supported yet: `Option` of borrowed types, `bool` record fields,
+`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks that return a value, and
+callbacks inside records, `Option` or return types.
+
+## Callbacks
+
+```rust
+use taskferry_core::{Callback, RustResult};
+
+#[dotnet_export]
+impl Ops {
+    /// Calls `cb` with every value in 0..total from `workers` Tokio tasks.
+    pub async fn fan_out_async(&self, cb: Callback<u32>, total: u32, workers: u32) -> RustResult<u32> { /* cb.call(i) */ }
+}
+```
+
+```csharp
+uint total = await ops.FanOutAsync(v => Interlocked.Increment(ref seen), 10_000, 8);
+```
+
+`A` is `()`, a primitive, `bool`, `String`, a `#[dotnet_export]` record or `Copy` enum, or a 2- or 3-tuple of
+those. A `String` argument is lent to .NET as UTF-8 for the duration of the call. Rust may store, clone and call
+a `Callback` from any thread; the .NET delegate is released when the last clone is dropped.
+
+- A callback runs synchronously on the Rust thread that calls it: a Tokio worker, a blocking-pool thread, or
+  the .NET caller's thread for a call made during a synchronous method. The delegate must be thread-safe and
+  quick; a slow one stalls that Tokio worker ([BUGS.md](docs/BUGS.md), B15).
+- An exception thrown by the delegate does not reach Rust. It is raised on the static event
+  `RustCallbacks.UnhandledException` (written to stderr if nothing is subscribed), and Rust continues.
+- `RustCallbacks.LiveCallbacks` counts the delegates Rust currently holds.
+
+## Errors and panics
+
+A method that returns `RustResult<T>` throws `RustFfiException` on `Err`. A plain `?` works for any error that
+implements `Display` (`ErrorCode` 0). To give .NET a code to switch on:
+
+```rust
+return Err(RustError::with_code(404, "not found"));
+// or: impl ErrorCode for MyError { fn error_code(&self) -> i32 { .. } }, then
+lookup(key).map_err(RustError::from_coded)?;
+```
+
+How outcomes reach .NET:
+
+| Rust | .NET |
+|---|---|
+| `Err(e)` | `RustFfiException { Code = Error, ErrorCode }` |
+| `panic!` | `RustFfiException { Code = Panic, RustLocation, RustBacktrace }`; the process keeps running |
+| future dropped by cancellation | `OperationCanceledException` / `TaskCanceledException` |
+| task dropped without completing, nobody cancelled (abort, runtime shutdown) | `RustFfiException { Code = Aborted, IsAborted = true }` |
+
+`RustLocation` is the panic's `file:line:col`. `RustBacktrace` is set only when capture is on:
+`RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
+`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry_core::panic::set_backtrace_capture`).
+`ToString()` appends both. Caught panics are not printed to stderr; `TASKFERRY_PANIC_STDERR=1` prints them as
+well. The environment variables must be set before the process starts: .NET's
+`Environment.SetEnvironmentVariable` does not reach the native environment on Linux and macOS.
+
+## Configuration and diagnostics
+
+The Tokio runtime can be sized before the first call, from .NET with
+`NativeMethods.Library.ConfigureRuntime(new RustRuntimeOptions { WorkerThreads = 4 })`, from Rust with
+`taskferry_core::runtime::configure(|builder| ..)`, or with `TASKFERRY_WORKER_THREADS` /
+`TASKFERRY_MAX_BLOCKING_THREADS`. `RustDiagnostics` reports live handles, buffers and cancel cells, the call
+context pool (`PoolStats`, sized by `RustTaskBridge.MaxPooledContexts` or `TASKFERRY_MAX_POOLED_CONTEXTS`), and,
+when `TrackLeaks` (or `TASKFERRY_TRACK_LEAKS=1`) is on, raises `LeakDetected` with the creation stack trace of
+every `IMemoryOwner<T>` that was garbage collected without `Dispose`. Details:
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Building and verifying
 
@@ -195,6 +268,10 @@ parameters, enums inside records or slices, `bool` record fields, `&mut self`, o
 ./scripts/verify.sh            # everything below; SKIP_AOT=1 skips the NativeAOT step
 ./scripts/bench.sh             # BenchmarkDotNet suite
 ```
+
+Deeper checks, run in CI by `.github/workflows/assurance.yml` and locally by `./scripts/miri.sh` and
+`./scripts/asan.sh`: Miri over `taskferry-core`'s tests (also as 32-bit targets), the .NET suite against an
+AddressSanitizer build of the example library, and a win-x86 job. See [docs/ASSURANCE.md](docs/ASSURANCE.md).
 
 ```mermaid
 flowchart LR
@@ -208,22 +285,28 @@ flowchart LR
 
 ## Test results
 
-Last full run: 2026-11-29, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
+Last full run: 2026-12-11, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
 every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core, macros, example) | 28 | 28 | 0 |
-| Macro `trybuild` harness (22 compile-fail + 2 run-pass cases) | 1 | 1 | 0 |
-| .NET `Taskferry.Tests` on net8.0 | 53 | 53 | 0 |
-| .NET `Taskferry.Tests` on net9.0 | 53 | 53 | 0 |
-| .NET `Taskferry.Generator.Tests` | 41 | 41 | 0 |
+| Rust unit tests (core 33, macros 8, example 8; 1 is a child-process helper, ignored) | 49 | 48 | 0 |
+| Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
+| Macro `trybuild` harness (25 compile-fail + 3 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 84 | 84 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 84 | 84 | 0 |
+| .NET `Taskferry.Generator.Tests` | 46 | 46 | 0 |
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
+
+Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
+(`Taskferry.Tests` 84/84 under AddressSanitizer). The Linux ASan and win-x86 CI jobs have not run yet.
 
 ### Benchmarks
 
 Run on 2026-11-29 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process), Apple M1 Pro
 (8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `audit-fixes`.
+These numbers predate ABI 3, which made every completion outcome 64 bytes larger and added a few thread-local
+accesses per call; the suite has not been re-run since.
 "Native Allocated" is what the Rust library allocated per operation (its counting allocator).
 Full tables, including `HotPathBenchmarks`, are in [docs/TESTING.md](docs/TESTING.md#benchmarks).
 
@@ -267,6 +350,15 @@ are well ahead of a marshalled `byte[]` that copies its result (114.6 µs and a 
 
 Run it yourself with `./scripts/bench.sh`.
 
+### Tokenizer showcase
+
+[docs/SHOWCASE.md](docs/SHOWCASE.md) compares the Hugging Face `tokenizers` crate called through taskferry with
+Microsoft.ML.Tokenizers on a real corpus (`./scripts/showcase.sh`). In that run, ML.Tokenizers was about 7x
+faster per call on one thread; with 8 or more concurrent callers taskferry had about 2x the total throughput on
+gpt2; on BERT, ML.Tokenizers stayed ahead at every concurrency. The single-thread gap is inside the `tokenizers`
+crate, not the FFI. The numbers come from a loaded machine and BenchmarkDotNet ShortRun, so they are indicative
+only.
+
 ## Repository layout
 
 | Path | Contents |
@@ -280,7 +372,8 @@ Run it yourself with `./scripts/bench.sh`.
 | `dotnet/Taskferry.Tests` | xUnit tests and BenchmarkDotNet benchmarks |
 | `dotnet/Taskferry.AotSmoke` | Console app published with NativeAOT by `verify.sh` |
 | `samples/QuickStart` | Minimal console app calling the Rust tokenizer |
-| `docs/` | Getting started, packaging, troubleshooting, test report, open work items, known bugs |
+| `samples/TokenizerShowcase` | taskferry + HF `tokenizers` vs Microsoft.ML.Tokenizers on a real corpus ([docs/SHOWCASE.md](docs/SHOWCASE.md), `scripts/showcase.sh`) |
+| `docs/` | Getting started, packaging, configuration, troubleshooting, test report, assurance, showcase, open work items, known bugs |
 
 ## Using it in your own project
 
@@ -292,6 +385,8 @@ Run it yourself with `./scripts/bench.sh`.
   `dotnet publish -p:PublishAot=true`. The generated namespace is the cdylib name in PascalCase.
 - [docs/PACKAGING.md](docs/PACKAGING.md): ship your library as a NuGet package with the native library for
   each platform, so its users need no Rust toolchain.
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): Tokio runtime settings, the call context pool, diagnostics
+  and leak tracking.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): build warnings (TASKFERRY001/002/003, TFY001–TFY007),
   `DllNotFoundException`, `EntryPointNotFoundException`, ABI mismatches, stale bindings.
 

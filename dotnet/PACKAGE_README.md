@@ -4,8 +4,9 @@
 `IAsyncEnumerable<T>`, with `CancellationToken` support, and is NativeAOT-compatible. Annotate Rust with
 `#[dotnet_export]`; the source generator in this package family writes the C# bindings at compile time.
 
-- **Taskferry.Runtime**: safe handles, task and stream bridges, `RustFfiException`. It depends on
-  Taskferry.Generator, so one `PackageReference` is enough.
+- **Taskferry.Runtime**: safe handles, task and stream bridges, callbacks (`Callback<A>` parameters as
+  `Action<..>`), `RustFfiException` (with the Rust panic location and optional backtrace), runtime configuration
+  and `RustDiagnostics`. It depends on Taskferry.Generator, so one `PackageReference` is enough.
 - **Taskferry.Generator**: Roslyn source generator plus MSBuild targets that add the bindings manifest to the build,
   copy the native library to the output (including NativeAOT publish), and can pack native libraries per RID.
 
@@ -39,6 +40,7 @@ returned `ValueTask` must be awaited once.
 
 - Getting started (your own crate in five minutes): https://github.com/redd34/taskferry/blob/main/docs/GETTING_STARTED.md
 - Shipping the native library in your own NuGet package: https://github.com/redd34/taskferry/blob/main/docs/PACKAGING.md
+- Runtime configuration, diagnostics and leak tracking: https://github.com/redd34/taskferry/blob/main/docs/CONFIGURATION.md
 - Troubleshooting (TASKFERRY001/002/003, TFY001–TFY007, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
 - Supported types and design: https://github.com/redd34/taskferry#readme
 - Changelog: https://github.com/redd34/taskferry/blob/main/CHANGELOG.md

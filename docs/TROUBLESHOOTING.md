@@ -85,9 +85,11 @@ Rust signature, so a changed signature shows up here rather than as a call into 
 The first use of a library checks two things and throws `InvalidOperationException` (wrapped in a
 `TypeInitializationException`) if either fails:
 
-- **"Taskferry ABI mismatch"**: the native library's `taskferry_abi_version` differs from what `Taskferry.Runtime`
-  expects (or the export is missing: a `taskferry-core` from before the handshake). Use the same version of the
-  crates and the packages.
+- **"Taskferry ABI mismatch: the native library has ABI version 2, but Taskferry.Runtime expects ABI version 3"**:
+  the native library's `taskferry_abi_version` differs from what `Taskferry.Runtime` expects (or the export is
+  missing: a `taskferry-core` from before the handshake). The current ABI is 3 (it changed the `FfiError` layout
+  and added the aborted outcome), so a library built against an older `taskferry-core` fails here. Use the same
+  version of the crates and the packages, and rebuild the cdylib.
 - **"the C# mirror of record '...' does not match the Rust struct"**: a `#[repr(C)]` record changed in Rust but
   the bindings were not regenerated. Rebuild the crate, then the project.
 
@@ -112,18 +114,64 @@ Async bodies are polled once on the calling thread before anything is spawned ([
 before the first pending `.await` runs synchronously in the caller. For CPU-bound methods add
 `#[taskferry(blocking)]`, which runs the body on Tokio's blocking pool.
 
+### Finding where a Rust panic happened
+
+A Rust `panic!` inside an exported method becomes a `RustFfiException` with `Code == RustErrorCode.Panic`, and the
+process keeps running. `RustLocation` holds the panic's `file:line:col`. For a backtrace, turn capture on, then
+read `RustBacktrace` (or log the exception: `ToString()` appends the location and the backtrace):
+
+```csharp
+NativeMethods.Library.SetBacktraceCapture(true);   // process-wide; overrides the environment variables
+try { engine.Encode(text); }
+catch (RustFfiException e) when (e.IsPanic)
+{
+    logger.LogError("Rust panic at {Location}\n{Backtrace}", e.RustLocation, e.RustBacktrace);
+}
+```
+
+Without code changes, start the process with `RUST_BACKTRACE=1` or `TASKFERRY_BACKTRACE=1`
+(`TASKFERRY_BACKTRACE=0` turns capture off). Setting them from .NET with `Environment.SetEnvironmentVariable`
+does not work on Linux and macOS: the native side reads the process environment it started with.
+
 ### Panic messages on stderr
 
-A Rust `panic!` inside an exported method becomes a `RustFfiException` in .NET, and the process keeps running.
-Rust's default panic hook still prints `thread '...' panicked at ...` to stderr first ([BUGS.md](BUGS.md), B4).
-That output is expected noise, not a crash. To silence it, install your own hook in the Rust crate
-(`std::panic::set_hook`), for example from the constructor of your exported type.
+Panics caught inside exported calls are not printed: taskferry's panic hook records them silently. Set
+`TASKFERRY_PANIC_STDERR=1` to print them as well. If they print anyway and `RustLocation` is null, the application
+installed its own panic hook after taskferry's first call, which replaced taskferry's; call
+`taskferry_core::panic::install_panic_hook()` after installing yours ([BUGS.md](BUGS.md), B16). Panics outside
+exported calls go to the previous hook as before.
+
+### RustFfiException with Code == Aborted
+
+The Rust task was dropped before it completed (task abort, Tokio runtime shutdown), and the caller's token was not
+cancelled. It is not a cancellation, so it is not reported as `OperationCanceledException`. `IsAborted` is true.
 
 ### Forgotten `Dispose` and growing memory
 
 Every `IMemoryOwner<T>` returned by an exported method owns a Rust buffer and must be disposed; there is no
-finalizer. `NativeMethods.Library.LiveBuffers` (an internal class in the generated namespace) counts the buffers
-not yet freed.
+finalizer. `RustDiagnostics.LiveBuffers` counts the buffers not yet freed, across all loaded libraries. To find
+the code that forgot to dispose, turn on leak tracking and log the creation stack of each leaked owner:
+
+```csharp
+RustDiagnostics.TrackLeaks = true;   // or TASKFERRY_TRACK_LEAKS=1, or the AppContext switch Taskferry.TrackLeaks
+RustDiagnostics.LeakDetected += (_, leak) => Console.Error.WriteLine(leak);   // type, length, creation stack
+```
+
+The event fires on the finalizer thread when an undisposed owner is garbage collected; the buffer is still not
+freed. Tracking allocates a stack trace per owner, so use it for debugging and tests. See
+[CONFIGURATION.md](CONFIGURATION.md#finding-undisposed-imemoryownerts).
+
+### Callback delegates not released, or an exception in a callback
+
+`RustCallbacks.LiveCallbacks` counts the .NET delegates Rust still holds; Rust releases one when the last clone of
+its `Callback` is dropped (for a stored callback: when the Rust object is freed or clears it). An exception thrown
+by a delegate is raised on `RustCallbacks.UnhandledException`, or written to stderr if nothing is subscribed; it
+never reaches Rust.
+
+### Async calls allocate under high concurrency
+
+More concurrent calls of one async signature than the context pool holds allocate a context each (about 190 B).
+Raise `RustTaskBridge.MaxPooledContexts` or set `TASKFERRY_MAX_POOLED_CONTEXTS` ([CONFIGURATION.md](CONFIGURATION.md)).
 
 ## Platform and toolchain
 
