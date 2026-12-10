@@ -135,13 +135,15 @@ pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, RustError> {
         Ok(value) => {
             if outermost {
                 // Drop what a panic the body caught itself left behind.
-                CAPTURED.with(|c| c.borrow_mut().take());
+                // `try_with`: this runs outside `catch_unwind`, possibly during thread-local
+                // teardown, where `with` would panic across `extern "C"`.
+                let _ = CAPTURED.try_with(RefCell::take);
             }
             Ok(value)
         }
         Err(payload) => {
             let mut error = RustError::panic(panic_message(payload));
-            if let Some(captured) = CAPTURED.with(|c| c.borrow_mut().take()) {
+            if let Some(captured) = CAPTURED.try_with(RefCell::take).ok().flatten() {
                 error.location = captured.location;
                 error.backtrace = captured.backtrace;
             }
