@@ -451,37 +451,57 @@ impl IntoFfi for *const c_void {
     }
 }
 
-#[cfg(all(test, target_pointer_width = "64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
 
-    /// Must match `LayoutParity` in dotnet/Taskferry.Tests/ZeroCopyMemoryTests.cs.
+    /// Must match `LayoutParity` in dotnet/Taskferry.Tests/ZeroCopyMemoryTests.cs. Every
+    /// expectation is written in terms of the pointer size `P` (8 on 64-bit, 4 on 32-bit
+    /// targets) and the `f64` alignment, so the test is meaningful on both (BUGS B6).
     #[test]
     fn layout_matches_csharp() {
-        assert_eq!(size_of::<FfiReadOnlySlice<u8>>(), 16);
-        assert_eq!(size_of::<FfiOwnedSlice<u32>>(), 32);
-        assert_eq!(size_of::<FfiError>(), 40);
-        assert_eq!(offset_of!(FfiError, message), 8);
-        assert_eq!(size_of::<FfiOutcome<u8>>(), 48);
+        const P: usize = if cfg!(target_pointer_width = "64") {
+            8
+        } else {
+            4
+        };
+        assert_eq!(size_of::<usize>(), P);
+        // `f64` is 8-byte aligned except on 32-bit x86 outside Windows (i386 SysV ABI: 4).
+        // Must match `Abi.DoubleAlign` in dotnet/Taskferry.Tests/Abi.cs.
+        const F64_ALIGN: usize = if cfg!(all(target_arch = "x86", not(windows))) {
+            4
+        } else {
+            8
+        };
+        assert_eq!(std::mem::align_of::<f64>(), F64_ALIGN);
+
+        assert_eq!(size_of::<FfiReadOnlySlice<u8>>(), 2 * P);
+        assert_eq!(size_of::<FfiOwnedSlice<u32>>(), 4 * P);
+        assert_eq!(size_of::<FfiError>(), 5 * P);
+        assert_eq!(offset_of!(FfiError, message), P);
+        assert_eq!(size_of::<FfiOutcome<u8>>(), 6 * P);
         assert_eq!(offset_of!(FfiOutcome<u8>, value), 1);
-        assert_eq!(offset_of!(FfiOutcome<u8>, err), 8);
-        assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 80);
-        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), 8);
-        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 40);
+        assert_eq!(offset_of!(FfiOutcome<u8>, err), P);
+        assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 10 * P);
+        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), P);
+        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 5 * P);
         // Must match `TypeSurfaceTests.OptionLayoutParity` in dotnet/Taskferry.Tests.
         assert_eq!(size_of::<FfiOption<u8>>(), 2);
         assert_eq!(offset_of!(FfiOption<u8>, value), 1);
         assert_eq!(size_of::<FfiOption<i32>>(), 8);
         assert_eq!(offset_of!(FfiOption<i32>, value), 4);
-        assert_eq!(size_of::<FfiOption<f64>>(), 16);
-        assert_eq!(offset_of!(FfiOption<f64>, value), 8);
-        assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 40);
-        assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), 8);
-        assert_eq!(size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(), 88);
+        assert_eq!(size_of::<FfiOption<f64>>(), F64_ALIGN + 8);
+        assert_eq!(offset_of!(FfiOption<f64>, value), F64_ALIGN);
+        assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 5 * P);
+        assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), P);
+        assert_eq!(
+            size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(),
+            11 * P
+        );
         assert_eq!(
             offset_of!(FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>, err),
-            48
+            6 * P
         );
     }
 

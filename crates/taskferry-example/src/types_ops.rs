@@ -258,11 +258,18 @@ mod tests {
     /// Must match `TypeSurfaceTests.RecordLayoutParity`.
     #[test]
     fn record_layouts() {
+        // `f64` alignment: 4 on 32-bit x86 outside Windows, else 8 (as in core's
+        // `layout_matches_csharp` and `Abi.DoubleAlign` in dotnet/Taskferry.Tests).
+        const A: usize = if cfg!(all(target_arch = "x86", not(windows))) {
+            4
+        } else {
+            8
+        };
         assert_eq!(size_of::<Point>(), 16);
-        assert_eq!(size_of::<Segment>(), 48);
-        assert_eq!(offset_of!(Segment, from), 8);
-        assert_eq!(offset_of!(Segment, to), 24);
-        assert_eq!(offset_of!(Segment, id), 40);
+        assert_eq!(size_of::<Segment>(), (A + 36).next_multiple_of(A));
+        assert_eq!(offset_of!(Segment, from), A);
+        assert_eq!(offset_of!(Segment, to), A + 16);
+        assert_eq!(offset_of!(Segment, id), A + 32);
     }
 
     #[test]
