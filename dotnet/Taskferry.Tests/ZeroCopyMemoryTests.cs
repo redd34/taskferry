@@ -7,27 +7,35 @@ namespace Taskferry.Tests;
 
 public class ZeroCopyMemoryTests
 {
-    /// <summary>Must match <c>layout_matches_csharp</c> in taskferry-core/src/memory.rs.</summary>
+    /// <summary>
+    /// Must match <c>layout_matches_csharp</c> in taskferry-core/src/memory.rs. Written in terms of the
+    /// pointer size <see cref="Abi.P"/>, so it also checks 32-bit processes (the win-x86 job).
+    /// </summary>
     [Fact]
     public unsafe void LayoutParity()
     {
-        Assert.Equal(8, sizeof(nint));
-        Assert.Equal(16, sizeof(FfiReadOnlySlice));
-        Assert.Equal(32, sizeof(FfiOwnedSlice));
-        Assert.Equal(104, sizeof(FfiError));
-        Assert.Equal(112, sizeof(FfiOutcome<byte>));
-        Assert.Equal(144, sizeof(FfiOutcome<FfiOwnedSlice>));
+        int p = Abi.P;
+        // CI's win-x86 job sets this, so a job that silently ran 64-bit fails instead of passing.
+        if (Environment.GetEnvironmentVariable("TASKFERRY_EXPECT_POINTER_SIZE") is { Length: > 0 } expected)
+            Assert.Equal(int.Parse(expected), p);
+        Assert.Equal(p, sizeof(nint));
+        Assert.Equal(2 * p, sizeof(FfiReadOnlySlice));
+        Assert.Equal(4 * p, sizeof(FfiOwnedSlice));
+        // FfiError: two int (8 bytes on every target), then three FfiOwnedSlice strings (4 * p each).
+        Assert.Equal(8 + 12 * p, sizeof(FfiError));
+        Assert.Equal(p + 8 + 12 * p, sizeof(FfiOutcome<byte>));
+        Assert.Equal(5 * p + 8 + 12 * p, sizeof(FfiOutcome<FfiOwnedSlice>));
 
         FfiOutcome<byte> small = default;
         Assert.Equal(1, (byte*)&small.Value - (byte*)&small);
-        Assert.Equal(8, (byte*)&small.Err - (byte*)&small);
+        Assert.Equal(p, (byte*)&small.Err - (byte*)&small);
         Assert.Equal(4, (byte*)&small.Err.ErrorCode - (byte*)&small.Err);
         Assert.Equal(8, (byte*)&small.Err.Message - (byte*)&small.Err);
-        Assert.Equal(40, (byte*)&small.Err.Location - (byte*)&small.Err);
-        Assert.Equal(72, (byte*)&small.Err.Backtrace - (byte*)&small.Err);
+        Assert.Equal(8 + 4 * p, (byte*)&small.Err.Location - (byte*)&small.Err);
+        Assert.Equal(8 + 8 * p, (byte*)&small.Err.Backtrace - (byte*)&small.Err);
         FfiOutcome<FfiOwnedSlice> large = default;
-        Assert.Equal(8, (byte*)&large.Value - (byte*)&large);
-        Assert.Equal(40, (byte*)&large.Err - (byte*)&large);
+        Assert.Equal(p, (byte*)&large.Value - (byte*)&large);
+        Assert.Equal(5 * p, (byte*)&large.Err - (byte*)&large);
     }
 
     /// <summary>Phase 1 gate: a hand-wired export driven directly through the runtime, no generated code.</summary>

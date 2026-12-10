@@ -1,0 +1,108 @@
+name: Assurance
+
+# Slower, deeper checks than ci.yml: Miri over taskferry-core, the .NET suite against an AddressSanitizer build of
+# the example cdylib, and a 32-bit (win-x86) run of the Rust and .NET tests. See docs/ASSURANCE.md.
+on:
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # weekly, Monday 04:17 UTC (picks up new nightly toolchains)
+  workflow_dispatch:
+
+# Every action is pinned to a full commit SHA (the same pins as ci.yml; the comment names the release).
+permissions:
+  contents: read
+
+concurrency:
+  group: assurance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  miri:
+    name: Miri (taskferry-core; host, i686-linux, i686-windows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: ./scripts/miri.sh
+
+  asan:
+    name: ASan (.NET suite, ${{ matrix.tfm }}, linux-x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        tfm: [net8.0, net9.0]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - name: Install LLVM's shared ASan runtime (matching the default clang)
+        run: |
+          v=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -n1)
+          sudo apt-get update -q
+          sudo apt-get install -y -q "libclang-rt-$v-dev"
+      - run: ./scripts/asan.sh
+        env:
+          TFM: ${{ matrix.tfm }}
+
+  x86:
+    name: 32-bit (i686-pc-windows-msvc, win-x86 .NET)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The x86 SDK: dotnet build / test then run as 32-bit processes.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+          architecture: x86
+      - name: Check the dotnet on PATH is x86
+        run: |
+          dotnet --info
+          dotnet --info | grep -Eiq '^\s*Architecture:\s*x86'
+      # 32-bit test executables run natively on 64-bit Windows.
+      - name: cargo test (i686)
+        run: cargo test --release --locked --target i686-pc-windows-msvc -p taskferry-core -p taskferry-example
+      - name: cargo build (i686 cdylib + bindings manifest)
+        run: cargo build --release --locked --target i686-pc-windows-msvc -p taskferry-example
+      - name: dotnet test (win-x86, net8.0 + net9.0)
+        env:
+          # LayoutParity asserts this, so the job cannot pass while running 64-bit.
+          TASKFERRY_EXPECT_POINTER_SIZE: "4"
+        run: |
+          dotnet build dotnet/Taskferry.Tests -c Release -p:TaskferryCargoProfile=i686-pc-windows-msvc/release
+          dotnet test dotnet/Taskferry.Tests -c Release --no-build -p:TaskferryCargoProfile=i686-pc-windows-msvc/release

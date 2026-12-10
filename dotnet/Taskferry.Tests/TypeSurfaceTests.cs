@@ -10,33 +10,37 @@ namespace Taskferry.Tests;
 /// <summary>Records, enums, Option, string arrays, free functions and namespaces (types_ops.rs).</summary>
 public class TypeSurfaceTests
 {
-    /// <summary>Must match <c>layout_matches_csharp</c> in taskferry-core/src/memory.rs.</summary>
+    /// <summary>Must match <c>layout_matches_csharp</c> in taskferry-core/src/memory.rs (any pointer size).</summary>
     [Fact]
     public unsafe void OptionLayoutParity()
     {
+        int p = Abi.P, a = Abi.DoubleAlign;
         Assert.Equal(2, sizeof(FfiOption<byte>));
         Assert.Equal(8, sizeof(FfiOption<int>));
-        Assert.Equal(16, sizeof(FfiOption<double>));
-        Assert.Equal(40, sizeof(FfiOption<FfiOwnedSlice>));
-        Assert.Equal(152, sizeof(FfiOutcome<FfiOption<FfiOwnedSlice>>));
+        Assert.Equal(a + 8, sizeof(FfiOption<double>));
+        Assert.Equal(5 * p, sizeof(FfiOption<FfiOwnedSlice>));
+        Assert.Equal(6 * p + 8 + 12 * p, sizeof(FfiOutcome<FfiOption<FfiOwnedSlice>>));
 
         FfiOption<byte> b = default;
         Assert.Equal(1, (byte*)&b.Value - (byte*)&b);
         FfiOption<int> i = default;
         Assert.Equal(4, (byte*)&i.Value - (byte*)&i);
+        FfiOption<double> d = default;
+        Assert.Equal(a, (byte*)&d.Value - (byte*)&d);
         FfiOption<FfiOwnedSlice> s = default;
-        Assert.Equal(8, (byte*)&s.Value - (byte*)&s);
+        Assert.Equal(p, (byte*)&s.Value - (byte*)&s);
         FfiOutcome<FfiOption<FfiOwnedSlice>> o = default;
-        Assert.Equal(48, (byte*)&o.Err - (byte*)&o);
+        Assert.Equal(6 * p, (byte*)&o.Err - (byte*)&o);
     }
 
-    /// <summary>Must match <c>record_layouts</c> in taskferry-example/src/types_ops.rs.</summary>
+    /// <summary>Must match <c>record_layouts</c> in taskferry-example/src/types_ops.rs (any pointer size).</summary>
     [Fact]
     public void RecordLayoutParity()
     {
+        int a = Abi.DoubleAlign;
         Assert.Equal(16, Unsafe.SizeOf<Point>());
-        Assert.Equal(48, Unsafe.SizeOf<Segment>());
-        // The generated load-time check agrees with Rust (it would have thrown otherwise).
+        Assert.Equal((a + 36 + a - 1) / a * a, Unsafe.SizeOf<Segment>());
+        // Field offsets: the generated load-time check compares them with Rust's (it would have thrown otherwise).
         using var ops = TypeOps.Create();
         Assert.NotNull(NativeMethods.Library);
     }
