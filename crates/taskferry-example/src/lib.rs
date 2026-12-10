@@ -1,5 +1,6 @@
 //! Reference cdylib for `taskferry`.
 
+mod error_ops;
 mod hardening_ops;
 mod hf_tokenizer;
 mod perf_ops;

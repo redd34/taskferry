@@ -27,7 +27,7 @@ public sealed unsafe class RustLibrary
     private readonly delegate* unmanaged[Cdecl]<long> _liveCancelCells;
 
     /// <summary>Must equal <c>taskferry_core::ABI_VERSION</c> of every loaded library.</summary>
-    public const uint AbiVersion = 2;
+    public const uint AbiVersion = 3;
 
     public RustLibrary(nint handle)
     {
@@ -60,6 +60,15 @@ public sealed unsafe class RustLibrary
     }
 
     public nint GetExport(string symbol) => NativeLibrary.GetExport(_handle, symbol);
+
+    /// <summary>
+    /// Captures a Rust backtrace into <see cref="RustFfiException.RustBacktrace"/> for every caught panic
+    /// (<c>true</c>) or never (<c>false</c>), overriding <c>TASKFERRY_BACKTRACE</c> / <c>RUST_BACKTRACE</c>.
+    /// Process-wide for this library.
+    /// </summary>
+    public void SetBacktraceCapture(bool enabled) =>
+        // SAFETY: the export is `extern "C" fn(u8)` in every ABI-3 taskferry-core.
+        ((delegate* unmanaged[Cdecl]<byte, void>)GetExport("taskferry_set_backtrace_capture"))(enabled ? (byte)1 : (byte)0);
 
     /// <summary>Rust buffers currently owned by .NET (leak diagnostics).</summary>
     public long LiveBuffers => _liveBuffers();

@@ -5,18 +5,17 @@
 //! `CODE_CANCELLED` = cancelled, anything else = stream error.
 
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use futures::{FutureExt, Stream, StreamExt};
+use futures::{Stream, StreamExt};
 use tokio::sync::Mutex;
 
 use crate::memory::{
     FfiOutcome, IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_END_OF_STREAM, CODE_PANIC,
 };
-use crate::panic::{guarded_drop, panic_message};
+use crate::panic::{catch, catch_future, guarded_drop};
 use crate::runtime::{runtime, CancellationToken};
 use crate::task_bridge::{spawn_task_with, CompletionCallback, CompletionGuard};
 
@@ -93,10 +92,10 @@ impl<T> TypedCursor<T> {
                 let mut cx = Context::from_waker(futures::task::noop_waker_ref());
                 // Caught here (not only by the task) so a panicking stream is dropped by
                 // `settle` instead of being polled again by the next pull.
-                match catch_unwind(AssertUnwindSafe(|| stream.as_mut().poll_next(&mut cx))) {
+                match catch(|| stream.as_mut().poll_next(&mut cx)) {
                     Ok(Poll::Pending) => None,
                     Ok(Poll::Ready(item)) => Some(item),
-                    Err(p) => Some(Some(Err(RustError::panic(panic_message(p))))),
+                    Err(e) => Some(Some(Err(e))),
                 }
             }
         }
@@ -113,9 +112,9 @@ impl<T> TypedCursor<T> {
             Some(stream) => tokio::select! {
                 biased;
                 _ = self.token.cancelled() => Some(Err(RustError::cancelled())),
-                item = AssertUnwindSafe(stream.next()).catch_unwind() => match item {
+                item = catch_future(stream.next()) => match item {
                     Ok(item) => item,
-                    Err(p) => Some(Err(RustError::panic(panic_message(p)))),
+                    Err(e) => Some(Err(e)),
                 },
             },
         }
@@ -178,12 +177,12 @@ fn fast<R: IntoFfi>(
     let ready = {
         let _context = runtime().enter();
         // Catches a panicking `Drop` in `settle` (the poll itself is caught inside).
-        catch_unwind(AssertUnwindSafe(f))
+        catch(f)
     };
     match ready {
         // Ready: resolve inline, on the calling .NET thread. No task, no allocation.
         Ok(Some(result)) => guard.complete(FfiOutcome::from_result(result)),
-        Err(p) => guard.complete(FfiOutcome::err(RustError::panic(panic_message(p)))),
+        Err(e) => guard.complete(FfiOutcome::err(e)),
         Ok(None) => return Some(guard),
     }
     None

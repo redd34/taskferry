@@ -32,13 +32,13 @@ public sealed unsafe class RustAsyncEnumerator<TNative, T, TConv> : RustStreamEn
         {
             // Nobody will read Current any more: return the item (or error message) to Rust.
             if (hasItem) FreeNative(ref result.Value);
-            else result.Err.Message.Free();
+            else result.Err.Free();
             hasItem = false;
             return null;
         }
         if (hasItem) Current = TConv.Convert(result.Value);
         else if (result.Err.Code != (int)RustErrorCode.EndOfStream) return result.Err.ToException(CancellationToken);
-        else result.Err.Message.Free();
+        else result.Err.Free();
         return null;
     }
 }
@@ -88,7 +88,7 @@ public sealed unsafe class RustBatchAsyncEnumerator<T> : RustStreamEnumerator<T>
         }
         if (disposed || result.Err.Code == (int)RustErrorCode.EndOfStream)
         {
-            result.Err.Message.Free();
+            result.Err.Free();
             return null;
         }
         return result.Err.ToException(CancellationToken);

@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Taskferry.Runtime;
 
-/// <summary>Mirror of the Rust <c>CODE_*</c> constants.</summary>
+/// <summary>Mirror of the Rust <c>CODE_*</c> constants: the category of a Rust error.</summary>
 public enum RustErrorCode
 {
     None = 0,
@@ -11,6 +11,8 @@ public enum RustErrorCode
     Panic = 2,
     Cancelled = 3,
     EndOfStream = 4,
+    /// <summary>The Rust task was dropped before it completed (task abort, runtime shutdown) without being cancelled.</summary>
+    Aborted = 5,
 }
 
 /// <summary>Mirror of Rust <c>FfiError</c>.</summary>
@@ -18,37 +20,104 @@ public enum RustErrorCode
 public unsafe struct FfiError
 {
     public int Code;
+    /// <summary>Application-defined code (Rust <c>RustError::error_code</c>), 0 when not set.</summary>
+    public int ErrorCode;
     public FfiOwnedSlice Message;
+    public FfiOwnedSlice Location;
+    public FfiOwnedSlice Backtrace;
 
-    /// <summary>Decodes and frees the message. Must be called at most once.</summary>
-    public readonly Exception ToException(CancellationToken cancellationToken = default)
+    /// <summary>Frees the three Rust strings. Must be called at most once (or use <see cref="ToException"/>).</summary>
+    public readonly void Free()
     {
-        string message;
         try
-        {
-            // SAFETY: Message is a Rust-owned UTF-8 buffer valid until Free().
-            message = Message.Ptr == null ? "" : Encoding.UTF8.GetString((byte*)Message.Ptr, checked((int)Message.Len));
-        }
-        finally
         {
             Message.Free();
         }
-        return Code == (int)RustErrorCode.Cancelled
-            ? new OperationCanceledException(cancellationToken)
-            : new RustFfiException(message, (RustErrorCode)Code);
+        finally
+        {
+            Location.Free();
+            Backtrace.Free();
+        }
     }
+
+    /// <summary>
+    /// Decodes and frees the strings. Must be called at most once. <see cref="RustErrorCode.Cancelled"/>, and
+    /// <see cref="RustErrorCode.Aborted"/> when <paramref name="cancellationToken"/> was cancelled, become an
+    /// <see cref="OperationCanceledException"/>; everything else a <see cref="RustFfiException"/>.
+    /// </summary>
+    public readonly Exception ToException(CancellationToken cancellationToken = default)
+    {
+        string message;
+        string? location, backtrace;
+        try
+        {
+            message = Decode(Message) ?? "";
+            location = Decode(Location);
+            backtrace = Decode(Backtrace);
+        }
+        finally
+        {
+            Free();
+        }
+        var code = (RustErrorCode)Code;
+        return code == RustErrorCode.Cancelled || (code == RustErrorCode.Aborted && cancellationToken.IsCancellationRequested)
+            ? new OperationCanceledException(cancellationToken)
+            : new RustFfiException(message, code, ErrorCode, location, backtrace);
+    }
+
+    /// <summary>null for the empty (null) slice.</summary>
+    private static string? Decode(FfiOwnedSlice s) =>
+        // SAFETY: a non-null Ptr is a Rust-owned UTF-8 buffer of Len bytes, valid until Free().
+        s.Ptr == null ? null : Encoding.UTF8.GetString((byte*)s.Ptr, checked((int)s.Len));
 }
 
-/// <summary>A Rust error or a caught Rust panic.</summary>
+/// <summary>A Rust error, a caught Rust panic, or a Rust task that was dropped before completing.</summary>
 public sealed class RustFfiException : Exception
 {
     public RustFfiException(string message, RustErrorCode code)
-        : base(code == RustErrorCode.Panic ? $"Rust panic: {message}" : message)
+        : this(message, code, 0, null, null) { }
+
+    public RustFfiException(string message, RustErrorCode code, int errorCode, string? rustLocation, string? rustBacktrace)
+        : base(code switch
+        {
+            RustErrorCode.Panic => $"Rust panic: {message}",
+            RustErrorCode.Aborted when message.Length == 0 =>
+                "The Rust task was dropped before it completed (task aborted or runtime shut down).",
+            _ => message,
+        })
     {
         Code = code;
+        ErrorCode = errorCode;
+        RustLocation = rustLocation;
+        RustBacktrace = rustBacktrace;
     }
 
+    /// <summary>The category: <see cref="RustErrorCode.Error"/>, <see cref="RustErrorCode.Panic"/> or <see cref="RustErrorCode.Aborted"/>.</summary>
     public RustErrorCode Code { get; }
 
+    /// <summary>
+    /// Application-defined code set by Rust (<c>RustError::with_code</c> / <c>ErrorCode</c> trait); 0 when not set.
+    /// </summary>
+    public int ErrorCode { get; }
+
+    /// <summary><c>file:line:col</c> of a Rust panic; null otherwise.</summary>
+    public string? RustLocation { get; }
+
+    /// <summary>
+    /// Backtrace of a Rust panic when capture is enabled (<c>RUST_BACKTRACE</c>, <c>TASKFERRY_BACKTRACE</c> or
+    /// <see cref="RustLibrary.SetBacktraceCapture"/>); null otherwise.
+    /// </summary>
+    public string? RustBacktrace { get; }
+
     public bool IsPanic => Code == RustErrorCode.Panic;
+
+    public bool IsAborted => Code == RustErrorCode.Aborted;
+
+    public override string ToString()
+    {
+        string s = base.ToString();
+        if (RustLocation is not null) s += $"{Environment.NewLine}   at Rust {RustLocation}";
+        if (RustBacktrace is not null) s += $"{Environment.NewLine}--- Rust backtrace ---{Environment.NewLine}{RustBacktrace}";
+        return s;
+    }
 }
