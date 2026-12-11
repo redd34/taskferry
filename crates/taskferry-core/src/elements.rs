@@ -43,18 +43,57 @@ macro_rules! always_valid {
 }
 always_valid!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize, f32, f64);
 
+/// A slice parameter: borrowed in place, or an aligned copy when the memory .NET passed is
+/// not aligned for `T`. 32-bit .NET only guarantees 4-byte alignment for arrays of structs
+/// that Rust aligns to 8 (records holding `f64`/`i64`, and `f64`/`i64` themselves), so on
+/// win-x86 such slices are copied once per call instead of being rejected.
+#[derive(Debug)]
+pub enum SliceParam<'a, T> {
+    /// Zero-copy view of the pinned .NET memory.
+    Borrowed(&'a [T]),
+    /// Validated, aligned copy (only for misaligned input).
+    Copied(Vec<T>),
+}
+
+impl<T> std::ops::Deref for SliceParam<'_, T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        match self {
+            SliceParam::Borrowed(s) => s,
+            SliceParam::Copied(v) => v,
+        }
+    }
+}
+
+impl<T: Clone> SliceParam<'_, T> {
+    /// The elements as an owned `Vec` (`Vec<T>` parameters); copies only when borrowed.
+    pub fn into_vec(self) -> Vec<T> {
+        match self {
+            SliceParam::Borrowed(s) => s.to_vec(),
+            SliceParam::Copied(v) => v,
+        }
+    }
+}
+
 impl<T: FfiField> FfiReadOnlySlice<T> {
-    /// Borrows the memory for no longer than `_scope` after checking the pointer (as
-    /// [`borrow`](FfiReadOnlySlice::borrow)) and every element ([`FfiField::validate`]).
+    /// Borrows the memory for no longer than `_scope` after checking the pointer and every
+    /// element ([`FfiField::validate`]). Misaligned memory is copied into an aligned buffer
+    /// (validated there) instead of being read in place.
     ///
     /// # Safety
-    /// Same contract as [`FfiReadOnlySlice::borrow`].
+    /// If `ptr` is non-null it must point to `len * size_of::<T>()` readable bytes whose
+    /// non-padding bytes are initialized, valid and unmodified for `'a` (the .NET side keeps
+    /// the memory pinned until the call or its completion callback finishes).
     #[allow(clippy::needless_lifetimes)] // explicit on purpose: the lifetime is the point
-    pub unsafe fn borrow_valid<'a>(self, _scope: &'a ()) -> RustResult<&'a [T]> {
+    pub unsafe fn borrow_valid<'a>(self, _scope: &'a ()) -> RustResult<SliceParam<'a, T>> {
         if self.len == 0 {
-            return Ok(&[]);
+            return Ok(SliceParam::Borrowed(&[]));
         }
-        check_pointer(self.ptr, self.len)?;
+        check_null(self.ptr, self.len)?;
+        if !self.ptr.is_aligned() {
+            // SAFETY: forwarded caller contract (readable bytes); no alignment needed to copy.
+            return unsafe { copy_aligned(self.ptr, self.len) }.map(SliceParam::Copied);
+        }
         if !T::ALWAYS_VALID {
             for i in 0..self.len {
                 // SAFETY: `i < len`, and the caller guarantees `len` readable, initialized
@@ -62,9 +101,51 @@ impl<T: FfiField> FfiReadOnlySlice<T> {
                 unsafe { T::validate(self.ptr.add(i)) }?;
             }
         }
-        // SAFETY: checked pointer, validated elements; validity for `'a` is the caller contract.
-        Ok(unsafe { std::slice::from_raw_parts(self.ptr, self.len) })
+        // SAFETY: non-null, aligned, validated elements; validity for `'a` is the caller contract.
+        Ok(SliceParam::Borrowed(unsafe {
+            std::slice::from_raw_parts(self.ptr, self.len)
+        }))
     }
+}
+
+/// Copies `len` elements from a misaligned `src` into an aligned `Vec`, validating each one
+/// in the aligned buffer before it is treated as a `T`.
+///
+/// # Safety
+/// `src` must be non-null and point to `len * size_of::<T>()` readable bytes whose
+/// non-padding bytes are initialized.
+unsafe fn copy_aligned<T: FfiField>(src: *const T, len: usize) -> RustResult<Vec<T>> {
+    let mut buf: Vec<std::mem::MaybeUninit<T>> = Vec::with_capacity(len);
+    // SAFETY: `buf` has capacity for `len` elements and cannot overlap .NET memory; a byte
+    // copy has no alignment requirement and `src` is readable for these bytes (caller).
+    // `MaybeUninit<T>` accepts any bytes, padding included.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            src.cast::<u8>(),
+            buf.as_mut_ptr().cast::<u8>(),
+            len * std::mem::size_of::<T>(),
+        );
+        buf.set_len(len);
+    }
+    if !T::ALWAYS_VALID {
+        for item in &buf {
+            // SAFETY: `item` is aligned and its non-padding bytes are initialized (copied above).
+            unsafe { T::validate(item.as_ptr()) }?;
+        }
+    }
+    let mut buf = std::mem::ManuallyDrop::new(buf);
+    // SAFETY: every element is a valid `T` (validated, or `ALWAYS_VALID`), `MaybeUninit<T>`
+    // has `T`'s layout, and the allocation is handed over exactly once (`ManuallyDrop`).
+    Ok(unsafe { Vec::from_raw_parts(buf.as_mut_ptr().cast::<T>(), len, buf.capacity()) })
+}
+
+fn check_null<T>(ptr: *const T, len: usize) -> RustResult<()> {
+    if ptr.is_null() {
+        return Err(RustError::new(format!(
+            "null slice pointer with length {len}"
+        )));
+    }
+    Ok(())
 }
 
 fn check_pointer<T>(ptr: *const T, len: usize) -> RustResult<()> {
@@ -143,7 +224,7 @@ mod tests {
             len: 3,
         };
         assert_eq!(
-            unsafe { slice.borrow_valid(&scope) }.unwrap(),
+            *unsafe { slice.borrow_valid(&scope) }.unwrap(),
             [Flag::Off, Flag::On, Flag::On]
         );
         let bad = [0u8, 7];
@@ -160,6 +241,77 @@ mod tests {
             len: 1,
         };
         assert!(unsafe { null.borrow_valid(&scope) }.is_err());
+    }
+
+    #[test]
+    // Heap buffers on purpose: their start is at least 8-aligned, so `[1..]` is reliably
+    // misaligned for u32/u64 (a stack array only guarantees 1-byte alignment).
+    #[allow(clippy::useless_vec)]
+    fn misaligned_slices_are_copied_aligned_and_still_validated() {
+        let scope = ();
+        // u64s at an odd byte offset, as 32-bit .NET can hand over 8-byte-aligned structs.
+        let values = [1u64, u64::MAX, 42];
+        let mut bytes = vec![0u8; 1 + 3 * 8];
+        for (i, v) in values.iter().enumerate() {
+            bytes[1 + i * 8..1 + (i + 1) * 8].copy_from_slice(&v.to_ne_bytes());
+        }
+        let slice = FfiReadOnlySlice {
+            ptr: bytes[1..].as_ptr().cast::<u64>(),
+            len: 3,
+        };
+        assert!(!slice.ptr.is_aligned());
+        let param = unsafe { slice.borrow_valid(&scope) }.unwrap();
+        assert!(matches!(param, SliceParam::Copied(_)));
+        assert_eq!(*param, values);
+        assert_eq!(param.into_vec(), values);
+
+        // Aligned input stays zero-copy.
+        let aligned = FfiReadOnlySlice {
+            ptr: values.as_ptr(),
+            len: 3,
+        };
+        let param = unsafe { aligned.borrow_valid(&scope) }.unwrap();
+        assert!(matches!(&param, SliceParam::Borrowed(s) if s.as_ptr() == values.as_ptr()));
+
+        // An invalid element in misaligned memory is rejected from the aligned copy, before
+        // the bytes are ever read as the enum.
+        #[repr(u32)]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Wide {
+            A = 1,
+            B = 2,
+        }
+        // SAFETY: `repr(u32)`; `validate` accepts exactly the two discriminants.
+        unsafe impl FfiField for Wide {
+            const ALWAYS_VALID: bool = false;
+            unsafe fn validate(ptr: *const Wide) -> RustResult<()> {
+                // SAFETY: caller contract: aligned and readable for one initialized u32.
+                match unsafe { ptr.cast::<u32>().read() } {
+                    1 | 2 => Ok(()),
+                    v => Err(RustError::new(format!("{v} is not a Wide"))),
+                }
+            }
+        }
+        let mut bytes = vec![0u8; 1 + 2 * 4];
+        bytes[1..5].copy_from_slice(&2u32.to_ne_bytes());
+        bytes[5..9].copy_from_slice(&1u32.to_ne_bytes());
+        let slice = FfiReadOnlySlice {
+            ptr: bytes[1..].as_ptr().cast::<Wide>(),
+            len: 2,
+        };
+        assert_eq!(
+            *unsafe { slice.borrow_valid(&scope) }.unwrap(),
+            [Wide::B, Wide::A]
+        );
+        bytes[5..9].copy_from_slice(&9u32.to_ne_bytes());
+        let slice = FfiReadOnlySlice {
+            ptr: bytes[1..].as_ptr().cast::<Wide>(),
+            len: 2,
+        };
+        assert!(unsafe { slice.borrow_valid(&scope) }
+            .unwrap_err()
+            .message
+            .contains("9 is not a Wide"));
     }
 
     #[test]

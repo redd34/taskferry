@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using Taskferry.Runtime;
 using TaskferryExample;
@@ -73,6 +74,20 @@ public class TypeSurfaceTests
 
         using var moved = await ops.TranslateAllAsync(points, 10);
         Assert.Equal([new(10, 0), new(12, 0), new(11, 3)], moved.Memory.ToArray());
+    }
+
+    [Fact]
+    public void MisalignedRecordSlices_AreCopiedNotRejected()
+    {
+        // 32-bit .NET only guarantees 4-byte alignment for arrays of 8-byte-aligned structs; any
+        // platform can produce a misaligned span with MemoryMarshal.Cast over an offset buffer.
+        using var ops = TypeOps.Create();
+        Point[] points = [new(0, 0), new(2, 0), new(1, 3)];
+        byte[] buffer = new byte[1 + points.Length * Unsafe.SizeOf<Point>()];
+        MemoryMarshal.AsBytes(points.AsSpan()).CopyTo(buffer.AsSpan(1));
+        ReadOnlySpan<Point> misaligned = MemoryMarshal.Cast<byte, Point>(buffer.AsSpan(1));
+        Assert.Equal(new Point(1, 1), ops.Centroid(misaligned));
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
     [Fact]

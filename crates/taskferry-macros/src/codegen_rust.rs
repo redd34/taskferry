@@ -380,9 +380,13 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             Ty::Option(t) => {
                 let some = format_ident!("__some_{}", n.unraw());
                 ffi_params.push(quote!(#some: u8));
-                let (elem, borrow) = match &**t {
-                    Ty::Vec(e) => (e.checked_tokens(&mut inner), quote!(borrow_valid)),
-                    Ty::String => (quote!(u8), quote!(borrow_str)),
+                let (elem, borrow, own) = match &**t {
+                    Ty::Vec(e) => (
+                        e.checked_tokens(&mut inner),
+                        quote!(borrow_valid),
+                        quote!(#core::elements::SliceParam::into_vec),
+                    ),
+                    Ty::String => (quote!(u8), quote!(borrow_str), to_owned.clone()),
                     value => {
                         let t = value.value_tokens();
                         ffi_params.push(quote!(#n: <#t as #core::FfiValue>::Ffi));
@@ -401,7 +405,7 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 let copy = |scope: TokenStream| {
                     quote! {
                         if #some != 0 {
-                            unsafe { #n.#borrow(&#scope) }.map(|v| ::core::option::Option::Some(#to_owned(v)))
+                            unsafe { #n.#borrow(&#scope) }.map(|v| ::core::option::Option::Some(#own(v)))
                         } else {
                             ::core::result::Result::Ok(::core::option::Option::None)
                         }
@@ -421,18 +425,26 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             Ty::Str | Ty::String => (quote!(u8), quote!(borrow_str)),
             Ty::Unit | Ty::Handle => unreachable!("rejected by the parser"),
         };
+        // `borrow_valid` yields a `SliceParam` (borrowed, or an aligned copy of misaligned
+        // input): `into_vec` owns it, `&*` views it as `&[T]`.
+        let own = if matches!(p.ty, Ty::Slice(_) | Ty::Vec(_)) {
+            quote!(#core::elements::SliceParam::into_vec)
+        } else {
+            to_owned.clone()
+        };
         ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#elem>));
         let owned = matches!(p.ty, Ty::Vec(_) | Ty::String);
         if is_async && (owned || m.blocking) {
-            pre.push(quote!(let #n = unsafe { #n.#borrow(&__copy_scope) }.map(#to_owned);));
+            pre.push(quote!(let #n = unsafe { #n.#borrow(&__copy_scope) }.map(#own);));
             inner.push(quote!(let #n = #n?;));
             if !owned {
                 inner.push(quote!(let #n = &*#n;));
             }
         } else if owned {
-            inner.push(quote!(let #n = #to_owned(unsafe { #n.#borrow(&__scope) }?);));
+            inner.push(quote!(let #n = #own(unsafe { #n.#borrow(&__scope) }?);));
         } else {
             inner.push(quote!(let #n = unsafe { #n.#borrow(&__scope) }?;));
+            inner.push(quote!(let #n = &*#n;));
         }
     }
 

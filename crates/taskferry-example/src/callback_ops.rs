@@ -41,27 +41,29 @@ impl CallbackOps {
         (0..n).for_each(|i| cb.call(i));
     }
 
-    /// Calls `cb` with every value in `0..total` from `workers` concurrent Tokio tasks and
-    /// returns once every call has returned.
+    /// Calls `cb` with every value in `0..total` from `workers` threads of Tokio's blocking
+    /// pool and returns once every call has returned. The workers meet at a barrier first,
+    /// so they are provably concurrent on `workers` distinct threads (Tokio's async workers
+    /// could legitimately run short tasks one after another on a single thread).
     pub async fn fan_out_async(
         &self,
         cb: Callback<u32>,
         total: u32,
         workers: u32,
     ) -> RustResult<u32> {
-        if total.checked_rem(workers) != Some(0) {
+        if workers == 0 || total.checked_rem(workers) != Some(0) {
             return Err(RustError::new("total must be a multiple of workers"));
         }
         let per = total / workers;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers as usize));
         let tasks: Vec<_> = (0..workers)
             .map(|w| {
                 let cb = cb.clone();
-                tokio::spawn(async move {
+                let barrier = barrier.clone();
+                tokio::task::spawn_blocking(move || {
+                    barrier.wait();
                     for i in 0..per {
                         cb.call(w * per + i);
-                        if i % 32 == 0 {
-                            tokio::task::yield_now().await;
-                        }
                     }
                 })
             })
@@ -318,7 +320,7 @@ mod tests {
             len: 1,
         };
         // SAFETY: as above, for the first (valid) element only.
-        assert_eq!(unsafe { first.borrow_valid(&()) }.unwrap(), [pixel]);
+        assert_eq!(*unsafe { first.borrow_valid(&()) }.unwrap(), [pixel]);
         assert_eq!(
             Pixel::from_ffi(std::mem::MaybeUninit::new(pixel)).unwrap(),
             pixel

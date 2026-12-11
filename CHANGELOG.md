@@ -81,7 +81,8 @@ First public release.
 ### Fixed (pre-release audit)
 
 - Soundness: borrowed parameters with named lifetimes are rejected and shims borrow through a local scope;
-  slice borrows reject null-with-length and misaligned pointers; disposing a pinned `IMemoryOwner<T>` defers the
+  slice borrows reject null-with-length pointers, and misaligned slices (32-bit .NET arrays of 8-byte-aligned
+  records) are copied into an aligned buffer and validated instead of being rejected; disposing a pinned `IMemoryOwner<T>` defers the
   free; sync methods run inside the Tokio context; a panicking stream is dropped after reporting the panic once.
 - .NET runtime: concurrent `MoveNextAsync` throws; cleanup paths no longer leak on exceptions; stream items that
   arrive after `DisposeAsync` are freed.

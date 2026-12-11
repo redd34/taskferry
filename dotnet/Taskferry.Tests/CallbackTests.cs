@@ -90,7 +90,8 @@ public class CallbackTests
                 Assert.Equal(10_000u, total);
                 Assert.Equal(10_000, calls);
                 Assert.Equal(49_995_000L, sum);
-                Assert.True(threads.Count > 1, $"all calls ran on {threads.Count} thread");
+                // The 8 Rust workers meet at a barrier on the blocking pool, so they run on 8 threads.
+                Assert.True(threads.Count >= 8, $"calls ran on {threads.Count} threads, expected 8");
                 GC.KeepAlive(garbage);
             }
         }

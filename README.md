@@ -123,6 +123,10 @@ Key guarantees, each with the test that covers it (details in [docs/TESTING.md](
   (`ZeroCopyMemoryTests.Input_IsPassedWithoutCopy`), and `Vec<T>` returns are Rust's buffer wrapped in a
   `MemoryManager<T>` and freed on `Dispose` (`ZeroCopyMemoryTests.Output_IsTheRustBuffer_AndDisposeFreesIt`).
   `String` and `Vec<T>` *parameters* and `String` *returns* are copied.
+  The exception is misaligned input: 32-bit .NET only guarantees 4-byte alignment for arrays of
+  structs Rust aligns to 8 (records holding `f64`/`i64`), and `MemoryMarshal.Cast` over an offset buffer can
+  misalign on any platform. Such slices are copied once into an aligned buffer (and validated there) instead
+  of being rejected.
 - **Pinned input survives compacting GCs:** 10,000 calls are held pending in Rust while at least 25 compacting
   gen-2 collections run; every checksum is verified afterwards
   (`ConcurrencyAndGcTests.GcCompactionTorture_10kCallsPendingAtOnce`).

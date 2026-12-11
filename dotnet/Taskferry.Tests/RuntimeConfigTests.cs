@@ -131,8 +131,9 @@ public class RuntimeConfigTests
         {
             RustDiagnostics.TrackLeaks = false;
         }
-        // Disabled: just the manager object (header 16 + slice 32 + two ints + sentinel field = 64 on 64-bit).
-        Assert.Equal(64, disabled);
+        // Disabled: just the manager object: header (2P) + slice (4P) + two ints (8) + sentinel field (P),
+        // i.e. 64 bytes on 64-bit and 36 on 32-bit.
+        Assert.Equal(7 * IntPtr.Size + 8, disabled);
         Assert.True(enabled > disabled, $"tracking should cost something when on ({enabled} vs {disabled} B)");
         Assert.Equal(0, RustDiagnostics.LiveHandles);
 
