@@ -164,6 +164,13 @@ public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEn
             case Pulling: throw new InvalidOperationException("MoveNextAsync was called while a previous call is still in progress.");
             default: throw new ObjectDisposedException(GetType().Name);
         }
+        // A cancelled token wins over items already fetched: they stay buffered and are returned
+        // to Rust on dispose, so the consumer gets no more items (and no more objects to dispose).
+        if (CancellationToken.IsCancellationRequested)
+        {
+            Volatile.Write(ref _state, Idle);
+            return ValueTask.FromCanceled<bool>(CancellationToken);
+        }
         if (TryBuffered(out Exception? error))
         {
             Volatile.Write(ref _state, Idle);
