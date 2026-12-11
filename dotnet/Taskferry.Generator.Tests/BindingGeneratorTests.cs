@@ -462,6 +462,8 @@ public class BindingGeneratorTests
         Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);", r.Source);
         Assert.Contains("internal struct __tfy_cbargs_5Pixel6string4bool\n    {\n        public global::Demo.Pixel Item0;\n        public global::Taskferry.Runtime.FfiReadOnlySlice Item1;\n        public byte Item2;\n    }", r.Source);
+        // Argument structs are keyed by name, like func ones: one definition per library (F7).
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_cbargs_5Pixel6string4bool\b"));
         Assert.Contains("(state)(((__tfy_cbargs_5Pixel6string4bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs_5Pixel6string4bool*)args)->Item1), ((__tfy_cbargs_5Pixel6string4bool*)args)->Item2 != 0);", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.OnUnhandledException(e);", r.Source);
         // Three native arguments per callback; the handle is freed only if the native call never started.
