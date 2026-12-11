@@ -1,17 +1,17 @@
 # Test report
 
 Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave3` (the four wave-3 branches merged). Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave4-dotnet` (based on `wave3`). Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
 | Rust unit tests (`taskferry-core` 43, `taskferry-macros` 10, `taskferry-example` 11) | 64 | 63 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 34 compile-fail + 4 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 117 | 117 |
-| `Taskferry.Tests` on net9.0 | 117 | 117 |
-| `Taskferry.Generator.Tests` | 57 | 57 |
-| Quick-start sample (`samples/QuickStart`) | 1 | 1 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 35 compile-fail + 5 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 119 | 119 |
+| `Taskferry.Tests` on net9.0 | 119 | 119 |
+| `Taskferry.Generator.Tests` | 59 | 59 |
+| Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)). The last CI results on
@@ -132,7 +132,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 ## Macro compile-fail and run-pass cases (`trybuild`)
 
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
-`blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
+`blocking_sync`, `bool_elements` (F9), `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `old_blocking_marker`,
 `option_borrowed`, `packed_record`, `ref_to_record`, `reserved_param_name`,
@@ -140,9 +140,10 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `stream_borrowed_object`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
 
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
-(object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors).
+(object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors), `named_like_callbacks.rs`
+(a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
 
-## .NET tests — `Taskferry.Tests` (117, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (119, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -209,8 +210,8 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 |---|---|
 | `DisposingPinnedOwner_DefersFreeUntilAsyncCallCompletes` | S2: an async call keeps a Rust buffer it was given alive past the owner's `Dispose` |
 | `Pins_AreRefCounted` | The buffer is freed by the last `Unpin`, once |
-| `ConcurrentMoveNextAsync_Throws` | N1 |
-| `ItemAfterDispose_IsFreed` | N5 |
+| `ConcurrentMoveNextAsync_Throws` | N1 (batch enumerator) |
+| `ResultAfterDispose_IsFreed` | N5: a pull result delivered after `DisposeAsync` is freed (batch enumerator) |
 | `ThrowingUnpin_FailsTaskWithoutLeakingResult` | N2 |
 | `CallContext_CannotBeDerivedOutsideRuntime` | N3 |
 | `ToException_FreesMessageWhenDecodingThrows` | N4 |
@@ -259,7 +260,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `AbortedTask_IsNotACancellation` | An aborted Rust task throws `RustFfiException { IsAborted }` (B3) |
 | `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` | Aborted plus a cancelled token is a cancellation |
 
-### CallbackTests (10)
+### CallbackTests (11)
 
 | Test | Verifies |
 |---|---|
@@ -273,6 +274,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `Stream_OwnsItsCallback_UntilTheStreamIsDropped` | A stream holding a callback releases it when the stream is dropped |
 | `CallsThatFailOrNeverStart_StillReleaseTheCallback` | Errors, disposed objects and null delegates leave `LiveCallbacks` unchanged |
 | `ReleaseAfterProcessExit_IsANoOp` | After `ProcessExit` a release from Rust leaves the handle alone (B17; flag set directly) |
+| `DelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` the generated `Action` trampoline returns without calling the delegate and the `Func` trampoline returns 1 with `ProcessExitingMessage` (B23; trampolines called directly, flag set directly) |
 
 ### FuncCallbackTests (11)
 
@@ -308,7 +310,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `RecordsHoldingEnums_PassByValueInSlicesAndVectors_AndAreValidated` | Enum fields in records, by value and in slices |
 | `OptionalStrings_NullEmptyShortAndLong_RoundTrip` | `Option<String>` parameters through `Utf8Arg` (B12) |
 
-### RuntimeConfigTests (8)
+### RuntimeConfigTests (9)
 
 | Test | Verifies |
 |---|---|
@@ -318,6 +320,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `LeakTracking_ReportsAnUndisposedOwner_WithItsCreationStack` | `LeakDetected` fires with type, length and creation stack (B2) |
 | `LeakTracking_Disabled_AllocatesNothingPerOwner` | Tracking off: an owner stays 64 B |
 | `ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` | `MaxPooledContexts` (B11) |
+| `LoweringMaxPooledContexts_TrimsIdleContextsAtOnce` | Lowering the bound with no call in flight releases the idle contexts above it (B25) |
 | `ContextPool_DefaultBound_Holds1000InFlightCalls_AndStatsReset` | The default bound (1024) is in effect; 1,000 calls in flight reuse pooled contexts with no allocation; `ResetPoolStats` zeroes the counters (B18) |
 | `Switches_ReadAppContextFirst_ThenTheEnvironment` | An AppContext switch overrides the environment variable; `1` / `true` enable, anything else does not |
 
@@ -340,7 +343,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (57)
+## Generator tests — `Taskferry.Generator.Tests` (59)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -368,13 +371,15 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `SameNameInTwoNamespaces_ReportsTfy009_AndBindsNothingThatUsesIt` | B21: two records named alike in different namespaces report TFY009; neither they nor a record field, parameter or `vec<..>` return using the name is generated |
 | `SameNameAcrossKindsAndCrates_ReportsTfy009` | B21: an object in another crate and an enum with the same name |
 | `MalformedManifest_ReportsTfy001WithLocation` (9 cases) | Truncated / invalid JSON, wrong manifest version (versions other than 5 are rejected), missing fields |
-| `Callbacks_MapToActions_WithOneTrampolinePerShape` | `Callback<A>` to `Action<..>`; one trampoline per shape; `ThrowIfNull` before the first handle is allocated |
+| `Callbacks_MapToActions_WithOneTrampolinePerShape` | `Callback<A>` to `Action<..>`; one trampoline and one argument struct per shape; `ThrowIfNull` before the first handle is allocated; no delegate call after `ProcessExit` (B23) |
 | `CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline` | TFY006 for a callback argument that is not exported |
 | `StringArrays_AreSpansOrArrays_EncodedForTheCallOnly` | `ReadOnlySpan<string>` / `string[]` lowering |
+| `SyncShims_SkipZeroingTheOutcomeAndStackBuffers` | Sync methods and stream opens are `[SkipLocalsInit]` with an `Unsafe.SkipInit` outcome; async methods are not (H3) |
+| `TypesNamedFuncOrCallback_AreOrdinaryParameters` | A record `Func` and an enum `Callback` bind as value types next to `callback<..>` / `func<..>` (B27) |
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
 | `Objects_ByValueOrAsStreamItems_AreReported` | Objects by value, in `Option` parameters, callbacks and records (TFY006) and as stream items (TFY008) |
-| `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks |
+| `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks; an error instead of a delegate call after `ProcessExit` (B23) |
 | `FuncOfUnknownType_ReportsTfy006` (theory) | TFY006 for a `Func` argument or return type that is not exported |
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
@@ -521,3 +526,12 @@ are well ahead of a marshalled `byte[]` that copies its result (114.6 µs and a 
 
 Raw reports: `BenchmarkDotNet.Artifacts/results/*-report-github.md` after running `./scripts/bench.sh`
 (`--quick` for a short, indicative run).
+
+### Sync shims without zeroing (H3, `wave4-dotnet`)
+
+Generated sync methods are `[SkipLocalsInit]` and declare the outcome with `Unsafe.SkipInit` instead of zeroing it
+(and the `stackalloc` UTF-8 buffer of a string argument). Measured on 2026-12-11 in one process (a temporary
+BenchmarkDotNet class calling the same exports through a copy of the old and the new generated body, 15
+iterations, three runs, load average 19–25): `noop` 27.5 / 27.6 / 32.9 ns before, 25.8 / 24.8 / 25.7 ns after
+(about −2.5 ns); 32-byte `str_len` 44.3 / 45.1 / 45.4 ns before, 39.9 / 40.4 / 40.9 ns after (about −4.5 ns, the
+512-byte stack buffer is no longer cleared).

@@ -8,12 +8,12 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **W2 — Test on .NET 8.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target `net8.0;net9.0`;
   `verify.sh` runs the suite and the NativeAOT publish on both (84/84 on each, macOS arm64, 2026-12-11).
   CI is configured for Linux x64/arm64, macOS arm64/x64 and Windows x64; the workflow as it stands on this branch
-  is green on GitHub (PR #2). `samples/QuickStart` is still `net9.0` only: multi-targeting it is not
-  a one-line change, because `dotnet run` / `dotnet publish` then need `-f` in `verify.sh`, the README quick
-  start and the CI `packages` job.
-- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 25
-  `trybuild` compile-fail cases (`tests/ui/`) and 3 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (46 tests over hand-written manifests).
+  is green on GitHub (PR #2). `samples/QuickStart` targets `net8.0;net9.0` too: `verify.sh` runs it on both, the
+  CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
+  `-f net9.0`.
+- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 35
+  `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (59 tests over hand-written manifests).
 - **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
   still have no automated test.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
@@ -29,7 +29,7 @@ Status of the four phases and the deliberate deviations from the original spec a
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
   (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
   constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool` slice /
-  `Vec` elements, `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
+  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
   objects in callbacks.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
@@ -56,13 +56,15 @@ Status of the four phases and the deliberate deviations from the original spec a
   - `Func` returning `Option<R>` or `Vec<T>`.
   - Callbacks inside records or `Option`, and as return types.
   - A `Func` exception reaches Rust as `"type: message"` only; its stack trace is not passed.
-  - Generator: `CallbackShape` and `FuncShape` duplicate about 12 lines of argument lowering, and `CallbackShape`
-    embeds its argument struct in the trampoline source (a second consumer of the same name would hit CS0102);
-    share one helper that keys argument structs by name, as `FuncShape` does.
+  - Resolved: `CallbackShape` and `FuncShape` share one argument-lowering helper (`LowerCallbackArgs`) that adds
+    argument structs to the shape table keyed by name, so each is emitted once per library (no CS0102 risk).
+  - Resolved (B23): after `AppDomain.ProcessExit` trampolines no longer call delegates (`Func` gets an error).
 - **F8 — Objects, remaining.** Exported objects as stream items (TFY008), in `Vec` / slices, in records, in
   callbacks; `Option<&T>` / `Option<Arc<T>>` parameters. `Taskferry.AotSmoke` does not exercise objects yet.
-- **F9 — `bool` elements.** `bool` slice / `Vec` elements are rejected by the parser; `IntoFfi for Vec<T: FfiField>`
-  now covers `Vec<bool>` on the Rust side but there is no C# mapping, so guard it if the parser ever allows it.
+- **F9 — `bool` elements.** `&[bool]` / `Vec<bool>` (parameters, returns, stream items) are rejected by the
+  parser with a dedicated message (use `u8` or a record; trybuild `bool_elements`). `IntoFfi for Vec<T: FfiField>`
+  covers `Vec<bool>` on the Rust side but there is no C# mapping; supporting it needs one (a `byte` buffer behind
+  a `bool` view, as for record fields).
   - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;
     `__tfy_fn_3u323i32`, return type last), so they no longer collide.
 
@@ -74,8 +76,6 @@ Leads found while measuring wave 3 (`HotPathBenchmarks`; see [TESTING.md](TESTIN
   200 B native) even when the inline first poll is ready. Now the largest remaining async-call cost.
 - **H2 — Panic catch per stream item.** `stream_bridge::poll_ready` wraps every ready item in `catch()` (panic-hook
   check plus two thread-local updates); catching once per batch would save a few ns per item.
-- **H3 — Zeroed outcome per sync call.** Generated sync shims initialise a 120 B+ `FfiOutcome` with `= default`
-  on every call; `Unsafe.SkipInit` may save a couple of ns (not measured).
 - **H4 — Empty `FfiError` on success.** Rust writes an empty error into every success outcome (about 3 ns);
   removing it needs an ABI change, so batch it with the next ABI bump.
 - **H5 — Batch size for owned stream items.** 16 for items that own Rust memory (64 for plain values) is
@@ -83,8 +83,15 @@ Leads found while measuring wave 3 (`HotPathBenchmarks`; see [TESTING.md](TESTIN
 - **H6 — Stale benchmark tables.** The full `./scripts/bench.sh` suite (`CallOverheadBenchmarks`,
   `BufferBenchmarks`, `StreamBenchmarks`) has not been re-run since ABI 3; README / TESTING tables predate it. Re-run on
   a quiet machine (wave-3 numbers were taken under load average 6–50).
-- **H7 — Unused enumerator.** `RustAsyncEnumerator<TNative, T, TConv>` (one item per pull) is public and tested but
-  generated code no longer uses it; it still copies the whole outcome in `Deliver`. Remove or keep deliberately.
+
+Done in `wave4-dotnet`:
+
+- **H3 — Zeroed outcome per sync call.** Generated sync methods are `[SkipLocalsInit]` and declare the outcome
+  with `Unsafe.SkipInit` (Rust writes all of it; the `stackalloc` UTF-8 buffer is sliced to the bytes written):
+  about −2.5 ns for a no-op and −4.5 ns for a 32-byte `&str` call ([TESTING.md](TESTING.md)).
+- **H7 — Unused enumerator.** `RustAsyncEnumerator<TNative, T, TConv>` was removed (0.1.0 is unreleased) with
+  `RustStreamCursor.Next` and the `taskferry_stream_next` lookup; its N1 / N5 tests run against the batch
+  enumerator. The Rust export `taskferry_stream_next` stays (used by Rust tests).
 
 ## Packaging
 

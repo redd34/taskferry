@@ -89,9 +89,13 @@ First public release.
   (`__tfy_cb_3u32`, `__tfy_cbargs_5Pixel6string4bool`), so shapes such as `callback<A__B>` and
   `callback<A,B>` no longer collide.
 - Rust releases of callbacks that arrive after `AppDomain.ProcessExit` are skipped instead of freeing the
-  `GCHandle` while the runtime shuts down.
+  `GCHandle` while the runtime shuts down, and delegates are no longer called from then on: an `Action`
+  trampoline returns at once, a `Func` trampoline returns an error to Rust (`RustCallbacks.ShutdownStarted` is
+  public; `RustCallbacks.RefuseAfterExit`, `ProcessExitingMessage`).
+- Lowering `RustTaskBridge.MaxPooledContexts` releases idle pooled contexts above the new bound at once.
+- Callback and func argument structs are emitted once per library, keyed by name (one lowering helper for both).
 - `RustBatchAsyncEnumerator<T>` became `RustBatchAsyncEnumerator<TNative, T, TConv>` (it now serves every stream);
-  generated stream methods no longer use `RustAsyncEnumerator<TNative, T, TConv>`, which remains for one-item pulls.
+  the one-item `RustAsyncEnumerator<TNative, T, TConv>`, no longer used by generated code, was removed.
 - The example uses `tokenizers` 0.23.2 (was 0.21) and `encode_fast`; its counting allocator is striped per thread.
 
 ### Performance
@@ -107,6 +111,8 @@ First public release.
 - Async completions and batch pulls read the outcome in place instead of copying it (the error part is read only
   on failure).
 - `&str` arguments: a native buffer for async calls, `stackalloc` / `ArrayPool` for sync calls.
+- Generated sync methods are `[SkipLocalsInit]` and do not zero their outcome or `stackalloc` buffers (about
+  2–5 ns per call).
 
 ### Fixed (pre-release audit)
 
@@ -124,12 +130,15 @@ First public release.
 - Two exported types with the same name in one library could bind to the wrong C# type (possible memory
   corruption): the generator now reports TFY009 and binds neither, and `#[dotnet_export]` rejects a second
   exported item with an already used name in the same crate with a compile error (BUGS B21).
+- A `#[dotnet_export]` record or enum named `Func` or `Callback` can be a parameter (BUGS B27).
+- `&[bool]` / `Vec<bool>` get a dedicated compile error instead of the generic unsupported-type one.
 - See [docs/BUGS.md](docs/BUGS.md) for the per-issue record and regression tests.
 
 ### Infrastructure
 
 - CI: Linux x64/arm64, macOS arm64/x64, Windows x64; tests on .NET 8 and .NET 9; NativeAOT on both; the sample
-  built from the packed NuGet packages on Linux, macOS and Windows; MSRV, rustfmt and clippy jobs; all actions
+  built from the packed NuGet packages on Linux, macOS and Windows (`samples/QuickStart` targets net8.0 and
+  net9.0; both are run and NativeAOT-published); MSRV, rustfmt and clippy jobs; all actions
   pinned to commit SHAs.
 - Assurance: `scripts/miri.sh` (Miri, Tree and Stacked Borrows, also on i686 targets), `scripts/asan.sh` (the
   .NET suite against an AddressSanitizer build), and `.github/workflows/assurance.yml` (Miri, Linux ASan, win-x86;
