@@ -122,6 +122,28 @@ public class BatchedStreamTests
     }
 
     [Fact]
+    public async Task CancellationWithItemsBuffered_StopsAtOnce_AndFreesThem()
+    {
+        using var ops = PerfOps.Create();
+        long baseline = LiveBuffers;
+        using var cts = new CancellationTokenSource();
+        int taken = 0;
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var owner in ops.Chunks(1_000, 64, cts.Token))
+            {
+                owner.Dispose();
+                // The first pull fetched a batch; cancelling now must not hand out the rest of it.
+                if (++taken == 1) cts.Cancel();
+            }
+        });
+        Assert.Equal(1, taken);
+        Assert.Equal(cts.Token, error.CancellationToken);
+        Assert.Equal(baseline, LiveBuffers);
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
     public async Task DisposeDuringAPull_FreesWhateverTheLatePullDelivers()
     {
         using var ops = PerfOps.Create();

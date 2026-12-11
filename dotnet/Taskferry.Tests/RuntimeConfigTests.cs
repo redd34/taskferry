@@ -188,6 +188,37 @@ public class RuntimeConfigTests
         }
     }
 
+    // B25: lowering the bound releases idle pooled contexts at once, not only as calls return them.
+    [Fact]
+    public async Task LoweringMaxPooledContexts_TrimsIdleContextsAtOnce()
+    {
+        using var ops = PerfOps.Create();
+        int saved = RustTaskBridge.MaxPooledContexts;
+        try
+        {
+            RustTaskBridge.MaxPooledContexts = 2_000;
+            var calls = new ValueTask<uint>[500];
+            for (int i = 0; i < calls.Length; i++) calls[i] = ops.NoopAsync();
+            for (int i = 0; i < calls.Length; i++) Assert.Equal(1u, await calls[i]);
+            long trimmed = RustDiagnostics.PoolStats.ContextsTrimmed;
+
+            RustTaskBridge.MaxPooledContexts = 4; // no call in flight: only the setter can trim
+            Assert.True(RustDiagnostics.PoolStats.ContextsTrimmed - trimmed >= 490,
+                $"trimmed {RustDiagnostics.PoolStats.ContextsTrimmed - trimmed}");
+
+            // The trimmed pool still serves calls, and stops at the new bound.
+            long allocated = RustDiagnostics.PoolStats.ContextsAllocated;
+            for (int i = 0; i < 8; i++) calls[i] = ops.NoopAsync();
+            for (int i = 0; i < 8; i++) Assert.Equal(1u, await calls[i]);
+            Assert.True(RustDiagnostics.PoolStats.ContextsAllocated - allocated <= 3);
+        }
+        finally
+        {
+            RustTaskBridge.MaxPooledContexts = saved;
+        }
+        Assert.Equal(0, RustDiagnostics.LiveHandles);
+    }
+
     // B18: with the default bound, 1,000 calls of one signature in flight stop allocating once the pool grew.
     [Fact]
     public async Task ContextPool_DefaultBound_Holds1000InFlightCalls_AndStatsReset()

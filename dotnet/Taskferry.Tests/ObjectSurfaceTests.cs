@@ -179,6 +179,219 @@ public class ObjectSurfaceTests
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
+    [Theory]
+    [InlineData(0)] // every item ready: pulled in batches
+    [InlineData(1)] // one item per pull
+    public async Task StreamOfObjects_ArrivesInOrder_OneWrapperPerItem(int delayMs)
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using Ledger ledger = await NewLedger();
+        var accounts = new List<Account>();
+        await foreach (Account account in ledger.OpenAccounts(1, 40, 0, (ulong)delayMs)) accounts.Add(account);
+        Assert.Equal(Enumerable.Range(1, 40).Select(i => (uint)i), accounts.Select(a => a.Id()));
+        Assert.Equal(Enumerable.Range(1, 40).Select(i => (long)i), accounts.Select(a => a.Balance()));
+        // The consumer owns every yielded wrapper.
+        Assert.Equal(before + 40, ObjectFunctions.LiveAccounts());
+        accounts.ForEach(a => a.Dispose());
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task StreamOfObjects_EarlyBreak_ReleasesPrefetchedObjects()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using Ledger ledger = await NewLedger();
+        await foreach (Account account in ledger.OpenAccounts(1, 1_000, 0, 0))
+        {
+            using (account)
+            {
+                // Ready items were prefetched with this one: Rust objects not yet handed out.
+                Assert.True(ObjectFunctions.LiveAccounts() > before + 1);
+                if (account.Id() == 3) break;
+            }
+        }
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task StreamOfObjects_DisposeOrCancel_ReleasesPrefetchedObjects()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using Ledger ledger = await NewLedger();
+
+        // Dispose after the first pull.
+        var e = ledger.OpenAccounts(1, 1_000, 0, 0).GetAsyncEnumerator();
+        Assert.True(await e.MoveNextAsync());
+        e.Current.Dispose();
+        Assert.True(ObjectFunctions.LiveAccounts() > before);
+        await e.DisposeAsync();
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+
+        // Cancel, then drain: the prefetched items still come, then the cancellation.
+        using var cts = new CancellationTokenSource();
+        int seen = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (Account account in ledger.OpenAccounts(1, 1_000, 0, 0, cts.Token))
+            {
+                account.Dispose();
+                if (++seen == 2) cts.Cancel();
+            }
+        });
+        Assert.True(seen < 1_000);
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+
+        // Cancel, then dispose without draining.
+        using var cts2 = new CancellationTokenSource();
+        e = ledger.OpenAccounts(1, 1_000, 0, 0, cts2.Token).GetAsyncEnumerator(cts2.Token);
+        Assert.True(await e.MoveNextAsync());
+        e.Current.Dispose();
+        cts2.Cancel();
+        await e.DisposeAsync();
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task StreamOfObjects_ErrorMidStream_AfterTheItemsBeforeIt()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using Ledger ledger = await NewLedger();
+        var ids = new List<uint>();
+        var error = await Assert.ThrowsAsync<RustFfiException>(async () =>
+        {
+            await foreach (Account account in ledger.OpenAccounts(1, 100, 6, 0))
+            {
+                using (account) ids.Add(account.Id());
+            }
+        });
+        Assert.Contains("cannot open account 6", error.Message);
+        Assert.Equal([1u, 2, 3, 4, 5], ids);
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task StreamsOfSharedOptionalAndVecObjects()
+    {
+        long before = ObjectFunctions.LiveAccounts(), buffers = NativeMethods.Library.LiveBuffers;
+        using (Ledger ledger = await NewLedger())
+        {
+            for (uint id = 1; id <= 3; id++)
+            {
+                using Account a = ledger.OpenAccount(id, id * 10);
+                ledger.Register(a);
+            }
+
+            // Arc<T> items: the ledger's own accounts.
+            var balances = new List<long>();
+            await foreach (Account account in ledger.Registered())
+            {
+                using (account) balances.Add(account.Balance());
+            }
+            Assert.Equal([10L, 20, 30], balances);
+
+            // Option<Arc<T>> items, and an early break that leaves some prefetched.
+            var found = new List<uint?>();
+            await foreach (Account? account in ledger.Lookup(new uint[] { 2, 9, 1, 3, 3, 3 }))
+            {
+                using (account) found.Add(account?.Id());
+                if (found.Count == 3) break;
+            }
+            Assert.Equal([2u, null, 1u], found);
+
+            // Vec<Arc<T>> items: a disposed array per item, and prefetched arrays released on break.
+            int rounds = 0;
+            await foreach (Account[] snapshot in ledger.Snapshots(10))
+            {
+                Assert.Equal([1u, 2, 3], snapshot.Select(a => a.Id()));
+                foreach (Account a in snapshot) a.Dispose();
+                if (++rounds == 2) break;
+            }
+
+            ledger.Clear();
+            Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        }
+        Assert.Equal(buffers, NativeMethods.Library.LiveBuffers);
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task VecOfObjects_SyncAndAsync()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using (Ledger ledger = await NewLedger())
+        {
+            Assert.Empty(ledger.Accounts());
+            foreach (uint id in new uint[] { 3, 1, 2 })
+            {
+                using Account a = ledger.OpenAccount(id, id);
+                ledger.Register(a);
+            }
+            Account[] sync = ledger.Accounts();
+            Account[] async = await ledger.AccountsAsync(1);
+            Assert.Equal([1u, 2, 3], sync.Select(a => a.Id()));
+            Assert.Equal([1u, 2, 3], async.Select(a => a.Id()));
+            // Shared: the wrappers of both arrays point at the ledger's objects.
+            sync[0].Split(1).Dispose();
+            Assert.Equal(0, async[0].Balance());
+            ledger.Clear();
+            Assert.Equal(before + 3, ObjectFunctions.LiveAccounts());
+            foreach (Account a in sync.Concat(async)) a.Dispose();
+        }
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task OptionalObjectParameters_NullSomeAndDisposed()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using (Ledger ledger = await NewLedger())
+        {
+            using Account account = ledger.OpenAccount(1, 42);
+            Assert.Equal(42, ledger.BalanceOr(account, -1));
+            Assert.Equal(-1, ledger.BalanceOr(null, -1));
+            Assert.Equal(42, await ledger.BalanceOrAsync(account, -1, 1));
+            Assert.Equal(-1, await ledger.BalanceOrAsync(null, -1, 1));
+
+            Assert.False(ledger.RegisterMaybe(null));
+            Assert.False(await ledger.RegisterMaybeAsync(null, 1));
+            Assert.True(ledger.RegisterMaybe(account));
+            using (Account other = ledger.OpenAccount(2, 0))
+            {
+                Assert.True(await ledger.RegisterMaybeAsync(other, 1));
+            }
+            // The ledger keeps its own references (Option<Arc<T>>).
+            Assert.Equal([1u, 2], ledger.Accounts().Select(a => { using (a) return a.Id(); }));
+
+            Account dead = ledger.OpenAccount(3, 0);
+            dead.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => ledger.BalanceOr(dead, 0));
+            Assert.Throws<ObjectDisposedException>(() => ledger.RegisterMaybe(dead));
+            Assert.Throws<ObjectDisposedException>(() => ledger.BalanceOrAsync(dead, 0, 0));
+            Assert.Throws<ObjectDisposedException>(() => ledger.RegisterMaybeAsync(dead, 0));
+            ledger.Clear();
+        }
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task OptionalObjectParameters_AsyncKeepsTheArgumentAlive()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using Ledger ledger = await NewLedger();
+        Account account = ledger.OpenAccount(1, 7);
+        var pending = ledger.BalanceOrAsync(account, -1, 50).AsTask();
+        account.Dispose();
+        Assert.Equal(before + 1, ObjectFunctions.LiveAccounts());
+        Assert.Equal(7, await pending);
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+    }
+
     [Fact]
     public async Task UnobservedObjectResults_AreReleasedByTheFinalizer()
     {

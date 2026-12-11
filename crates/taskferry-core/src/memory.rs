@@ -334,18 +334,6 @@ fn owned_string(s: String) -> FfiString {
     }
 }
 
-impl FfiError {
-    pub fn none() -> Self {
-        Self {
-            code: 0,
-            error_code: 0,
-            message: FfiOwnedSlice::empty(),
-            location: FfiOwnedSlice::empty(),
-            backtrace: FfiOwnedSlice::empty(),
-        }
-    }
-}
-
 impl From<RustError> for FfiError {
     fn from(e: RustError) -> Self {
         Self {
@@ -359,12 +347,13 @@ impl From<RustError> for FfiError {
 }
 
 /// Tagged union for `Result<T, E>`. `value` is only initialized when `is_ok == 1`
-/// (zeroed otherwise); `err` is only meaningful when `is_ok == 0`.
+/// (zeroed otherwise); `err` is only initialized when `is_ok == 0` (left uninitialised on
+/// success, which saves writing an empty 104-byte error per call: .NET reads it only on failure).
 #[repr(C)]
 pub struct FfiOutcome<T> {
     pub is_ok: u8,
     pub value: MaybeUninit<T>,
-    pub err: FfiError,
+    pub err: MaybeUninit<FfiError>,
 }
 
 impl<T> FfiOutcome<T> {
@@ -372,15 +361,20 @@ impl<T> FfiOutcome<T> {
         Self {
             is_ok: 1,
             value: MaybeUninit::new(value),
-            err: FfiError::none(),
+            err: MaybeUninit::uninit(),
         }
     }
     pub fn err(e: RustError) -> Self {
         Self {
             is_ok: 0,
             value: MaybeUninit::zeroed(),
-            err: e.into(),
+            err: MaybeUninit::new(e.into()),
         }
+    }
+    /// The error of a failed outcome; `None` on success.
+    pub fn error(&self) -> Option<&FfiError> {
+        // SAFETY: `err` is initialised exactly when `is_ok == 0` (see the constructors).
+        (self.is_ok == 0).then(|| unsafe { self.err.assume_init_ref() })
     }
     pub fn cancelled() -> Self {
         Self::err(RustError::cancelled())
@@ -512,6 +506,49 @@ impl IntoFfi for Vec<String> {
             drop_fn: drop_string_vec,
         }
     }
+}
+
+/// `Vec<Arc<T>>` of exported objects -> one owned slice of handles, each a new strong
+/// reference. .NET wraps every handle and zeroes its slot, then frees the slice once; the
+/// drop function releases the handles still in it (all of them when .NET discards it).
+impl<T: FfiObject> IntoFfi for Vec<std::sync::Arc<T>> {
+    type Ffi = FfiOwnedSlice<*const c_void>;
+    fn into_ffi(self) -> FfiOwnedSlice<*const c_void> {
+        let handles: Vec<*const c_void> = self.into_iter().map(IntoFfi::into_ffi).collect();
+        let mut handles = ManuallyDrop::new(handles);
+        LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
+        FfiOwnedSlice {
+            ptr: handles.as_mut_ptr(),
+            len: handles.len(),
+            cap: handles.capacity(),
+            drop_fn: drop_object_vec::<T>,
+        }
+    }
+}
+
+unsafe extern "C" fn drop_object_vec<T: FfiObject>(
+    ptr: *mut *const c_void,
+    len: usize,
+    cap: usize,
+) {
+    if ptr.is_null() {
+        return;
+    }
+    LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
+    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfi for Vec<Arc<T>>` above and .NET
+    // calls this exactly once; every non-null slot still holds the strong reference
+    // `Arc::into_raw` made (.NET zeroes the slots whose reference it took over).
+    let handles = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+    let objects: Vec<std::sync::Arc<T>> = handles
+        .into_iter()
+        .filter(|h| !h.is_null())
+        .map(|h| {
+            // SAFETY: a non-null slot is one `Arc::<T>::into_raw` strong reference (above).
+            unsafe { std::sync::Arc::from_raw(h as *const T) }
+        })
+        .collect();
+    // User `Drop` impls run here, on a .NET thread.
+    crate::panic::guarded_drop(move || drop(objects));
 }
 
 unsafe extern "C" fn drop_nothing(_: *mut u8, _: usize, _: usize) {}
@@ -760,6 +797,28 @@ mod slice_tests {
             drop(clone);
             assert_eq!(Arc::strong_count(&owned), 1);
         }
+    }
+
+    #[test]
+    fn object_vec_releases_the_handles_left_in_it() {
+        use std::sync::Arc;
+        struct Obj;
+        // SAFETY: test-only; handles are `Arc::into_raw(Arc<Obj>)`.
+        unsafe impl FfiObject for Obj {}
+
+        let (a, b) = (Arc::new(Obj), Arc::new(Obj));
+        let slice = vec![a.clone(), b.clone()].into_ffi();
+        assert_eq!((Arc::strong_count(&a), Arc::strong_count(&b)), (2, 2));
+        // SAFETY: the slice holds 2 handles; .NET takes over slot 0 (zeroes it), then frees
+        // the slice once, which releases slot 1.
+        unsafe {
+            let taken = slice.ptr.read();
+            slice.ptr.write(std::ptr::null());
+            (slice.drop_fn)(slice.ptr, slice.len, slice.cap);
+            assert_eq!((Arc::strong_count(&a), Arc::strong_count(&b)), (2, 1));
+            drop(Arc::from_raw(taken as *const Obj));
+        }
+        assert_eq!(Arc::strong_count(&a), 1);
     }
 
     #[test]

@@ -12,6 +12,7 @@ public struct FfiOutcome<T> where T : unmanaged
 {
     public byte IsOk;
     public T Value;
+    /// <summary>Written by Rust only when <see cref="IsOk"/> is 0; left uninitialised on success, so interpret it only on failure.</summary>
     public FfiError Err;
 
     /// <summary>Returns the value or throws the marshaled error. Call at most once.</summary>
@@ -110,6 +111,21 @@ public abstract unsafe class RustCallContext
     private protected static bool OwnsMemory<TNative>() where TNative : unmanaged =>
         typeof(TNative) == typeof(FfiOwnedSlice) || typeof(TNative) == typeof(FfiOption<FfiOwnedSlice>);
 
+    /// <summary>Whether <typeparamref name="T"/> is an exported object wrapper (also an optional one).</summary>
+    private protected static bool IsObject<T>() => typeof(RustSafeHandle).IsAssignableFrom(typeof(T));
+
+    /// <summary>Releases a native value that will not be delivered (a result nobody receives, a prefetched stream item).</summary>
+    private protected static void Discard<TNative, T, TConv>(ref TNative value)
+        where TNative : unmanaged
+        where TConv : IFfiConverter<TNative, T>
+    {
+        // An exported object (or `Option` of one): its handle is a strong reference that only the
+        // generated wrapper knows how to release, so wrap it and dispose it. (A `Vec<Arc<T>>` slice
+        // releases its handles itself when freed.)
+        if (IsObject<T>()) (TConv.Convert(value) as IDisposable)?.Dispose();
+        else FreeNative(ref value);
+    }
+
     /// <summary>Returns a Rust-owned native value to Rust without converting it.</summary>
     private protected static void FreeNative<TNative>(ref TNative value) where TNative : unmanaged
     {
@@ -134,7 +150,7 @@ public static unsafe class RustTaskBridge
     /// Most idle async call contexts kept per async signature (generic instantiation) for reuse.
     /// A call beyond that many in flight at once allocates a context (about 190 B plus a
     /// <c>GCHandle</c>) that is discarded when it completes. Pools grow on demand up to this
-    /// bound and never shrink below what they hold, except when it is lowered.
+    /// bound; lowering it releases the idle contexts above the new bound at once.
     /// Default: <see cref="DefaultMaxPooledContexts"/> (1024). A pool only holds as many contexts as
     /// were in flight at once, so the bound costs nothing until that concurrency is reached;
     /// at the bound it retains about 0.2 MB per signature (0.7 MB once string arguments were passed).
@@ -149,7 +165,20 @@ public static unsafe class RustTaskBridge
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
             s_maxPooledContexts = value;
+            Action<int>[] pools;
+            lock (s_pools) pools = s_pools.ToArray();
+            foreach (Action<int> trim in pools) trim(value);
         }
+    }
+
+    /// <summary>Trim functions of every context pool created so far (one per async signature).</summary>
+    private static readonly List<Action<int>> s_pools = new();
+
+    /// <summary>Registers a pool's trim function, called with the new bound whenever <see cref="MaxPooledContexts"/> is set.</summary>
+    internal static bool RegisterPool(Action<int> trim)
+    {
+        lock (s_pools) s_pools.Add(trim);
+        return true;
     }
 
     /// <summary>The default of <see cref="MaxPooledContexts"/>.</summary>
@@ -258,6 +287,8 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
     private static RustTaskContext<TNative, T, TConv>?[] s_pool = [];
     private static int s_pooled;
     private static readonly Action<object?> s_cancel = static s => ((RustTaskContext<TNative, T, TConv>)s!).CancelNative();
+    // Runs with the other static initializers, before the pool is first used.
+    private static readonly bool s_registered = RustTaskBridge.RegisterPool(Trim);
 
     /// <summary>Retained UTF-8 scratch buffer for <see cref="PinUtf8"/>.</summary>
     private const int Utf8BufferSize = 512;
@@ -450,7 +481,7 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
             {
                 // E.g. a user MemoryManager.Unpin that throws: report it, and still return
                 // whatever Rust handed over so nothing leaks.
-                if (result->IsOk != 0) DiscardValue(ref result->Value);
+                if (result->IsOk != 0) Discard<TNative, T, TConv>(ref result->Value);
                 else result->Err.Free();
             }
             else if (result->IsOk != 0)
@@ -475,15 +506,6 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
         }
         if (error is null) _core.SetResult(value);
         else _core.SetException(error);
-    }
-
-    /// <summary>Releases a successful result that cannot be delivered.</summary>
-    private static void DiscardValue(ref TNative value)
-    {
-        // An exported object (a JIT-time constant check): its handle is a strong reference
-        // that only the generated wrapper knows how to release, so wrap it and dispose it.
-        if (typeof(RustSafeHandle).IsAssignableFrom(typeof(T))) (TConv.Convert(value) as IDisposable)?.Dispose();
-        else FreeNative(ref value);
     }
 
     public T GetResult(short token)
@@ -524,6 +546,25 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
     {
         Interlocked.Increment(ref RustDiagnostics.s_contextsAllocated);
         return new();
+    }
+
+    /// <summary>Releases the idle contexts beyond <paramref name="max"/> (the single fast slot is kept).</summary>
+    private static void Trim(int max)
+    {
+        RustTaskContext<TNative, T, TConv>?[] surplus;
+        lock (s_poolLock)
+        {
+            if (s_pooled <= max && s_pool.Length <= max) return;
+            surplus = s_pool[Math.Min(max, s_pooled)..s_pooled];
+            s_pooled = Math.Min(max, s_pooled);
+            Array.Resize(ref s_pool, Math.Min(s_pool.Length, max));
+        }
+        foreach (RustTaskContext<TNative, T, TConv>? context in surplus)
+        {
+            Interlocked.Increment(ref RustDiagnostics.s_contextsTrimmed);
+            context!.ReleaseUnmanaged();
+            GC.SuppressFinalize(context);
+        }
     }
 
     private static RustTaskContext<TNative, T, TConv>? TryTake()

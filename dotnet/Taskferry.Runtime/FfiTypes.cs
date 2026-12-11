@@ -70,6 +70,38 @@ public readonly unsafe struct StringArrayConverter : IFfiConverter<FfiOwnedSlice
     }
 }
 
+/// <summary>
+/// <c>Vec&lt;Arc&lt;T&gt;&gt;</c> of exported objects -> <typeparamref name="T"/>[]: an owned slice of handles,
+/// each a strong reference. Every handle is wrapped (<typeparamref name="TConv"/>) and its slot zeroed,
+/// then the slice is freed once, which releases any handle not taken over.
+/// </summary>
+public readonly unsafe struct ObjectArrayConverter<T, TConv> : IFfiConverter<FfiOwnedSlice, T[]>
+    where T : RustSafeHandle
+    where TConv : IFfiConverter<nint, T>
+{
+    public static T[] Convert(FfiOwnedSlice value)
+    {
+        try
+        {
+            int count = checked((int)value.Len);
+            if (count == 0) return [];
+            var result = new T[count];
+            // SAFETY: Rust guarantees Ptr points to Len handles, owned by this slice until Free() below.
+            var handles = (nint*)value.Ptr;
+            for (int i = 0; i < count; i++)
+            {
+                result[i] = TConv.Convert(handles[i]);
+                handles[i] = 0; // now owned by the wrapper
+            }
+            return result;
+        }
+        finally
+        {
+            value.Free();
+        }
+    }
+}
+
 /// <summary>Layout check of generated <c>#[repr(C)]</c> record mirrors against the Rust structs.</summary>
 public static unsafe class RecordLayout
 {

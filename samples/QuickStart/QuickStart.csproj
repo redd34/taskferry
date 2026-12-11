@@ -2,7 +2,7 @@
   <!--
     Quick start, from the repository root (exact commands are in the README):
         cargo build (with the release flag), then
-        dotnet run on this project
+        dotnet run on this project, with -f net9.0 or -f net8.0 (it targets both)
     The single TaskferryCargoTargetDir property wires up the bindings manifest and
     copies the native library next to the app.
 
@@ -12,7 +12,7 @@
     RestoreAdditionalProjectSources=<feed> (see .github/workflows/ci.yml, job "packages").
   -->
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
