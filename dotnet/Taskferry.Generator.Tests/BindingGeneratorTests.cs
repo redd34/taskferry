@@ -562,7 +562,7 @@ public class BindingGeneratorTests
         Assert.Contains("global::Taskferry.Runtime.FfiStringSink.Set((global::Taskferry.Runtime.FfiStringSink*)ret, global::Taskferry.Runtime.RustCallbacks.Target<global::System.Func<string, string>>(state)(global::Taskferry.Runtime.RustCallbacks.Utf8(*(global::Taskferry.Runtime.FfiReadOnlySlice*)args)));", r.Source);
         Assert.Contains("*(global::Demo.Point*)ret = global::Taskferry.Runtime.RustCallbacks.Target<global::System.Func<global::Demo.Point, double, global::Demo.Point>>(state)(((__tfy_fnargs_5Point3f64*)args)->Item0, ((__tfy_fnargs_5Point3f64*)args)->Item1);", r.Source);
         Assert.Contains("*(global::Demo.Shape*)ret = ", r.Source);
-        Assert.Contains("internal struct __tfy_cbargs__Point__f64", r.Source);
+        Assert.Contains("internal struct __tfy_cbargs_5Point3f64", r.Source);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs_5Point3f64\b"));
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);\n            return 0;", r.Source);
         Assert.Contains("return global::Taskferry.Runtime.FfiStringSink.SetException(error, e);", r.Source);
