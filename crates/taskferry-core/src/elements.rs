@@ -244,19 +244,21 @@ mod tests {
     }
 
     #[test]
-    // Heap buffers on purpose: their start is at least 8-aligned, so `[1..]` is reliably
-    // misaligned for u32/u64 (a stack array only guarantees 1-byte alignment).
-    #[allow(clippy::useless_vec)]
     fn misaligned_slices_are_copied_aligned_and_still_validated() {
         let scope = ();
-        // u64s at an odd byte offset, as 32-bit .NET can hand over 8-byte-aligned structs.
+        // u64s at an odd byte offset, as 32-bit .NET can hand over 8-byte-aligned structs. The
+        // backing store is `u64`, so its base is 8-aligned and `base + 1` is never aligned
+        // (a byte buffer only guarantees 1-byte alignment, and Miri randomizes addresses).
         let values = [1u64, u64::MAX, 42];
-        let mut bytes = vec![0u8; 1 + 3 * 8];
+        let mut storage = [0u64; 4];
+        let base = storage.as_mut_ptr().cast::<u8>();
         for (i, v) in values.iter().enumerate() {
-            bytes[1 + i * 8..1 + (i + 1) * 8].copy_from_slice(&v.to_ne_bytes());
+            // SAFETY: bytes 1 + 8i .. 9 + 8i lie inside `storage` (32 bytes); unaligned write.
+            unsafe { base.add(1 + i * 8).cast::<u64>().write_unaligned(*v) };
         }
         let slice = FfiReadOnlySlice {
-            ptr: bytes[1..].as_ptr().cast::<u64>(),
+            // SAFETY: offset 1 is inside `storage`.
+            ptr: unsafe { base.add(1) }.cast::<u64>().cast_const(),
             len: 3,
         };
         assert!(!slice.ptr.is_aligned());
@@ -292,22 +294,24 @@ mod tests {
                 }
             }
         }
-        let mut bytes = vec![0u8; 1 + 2 * 4];
-        bytes[1..5].copy_from_slice(&2u32.to_ne_bytes());
-        bytes[5..9].copy_from_slice(&1u32.to_ne_bytes());
+        let mut words = [0u32; 3]; // 4-aligned base, so `base + 1` is misaligned for `Wide`
+        let base = words.as_mut_ptr().cast::<u8>();
+        // SAFETY (writes and pointer below): bytes 1..9 lie inside `words` (12 bytes).
+        unsafe {
+            base.add(1).cast::<u32>().write_unaligned(2);
+            base.add(5).cast::<u32>().write_unaligned(1);
+        }
         let slice = FfiReadOnlySlice {
-            ptr: bytes[1..].as_ptr().cast::<Wide>(),
+            ptr: unsafe { base.add(1) }.cast::<Wide>().cast_const(),
             len: 2,
         };
+        assert!(!slice.ptr.is_aligned());
         assert_eq!(
             *unsafe { slice.borrow_valid(&scope) }.unwrap(),
             [Wide::B, Wide::A]
         );
-        bytes[5..9].copy_from_slice(&9u32.to_ne_bytes());
-        let slice = FfiReadOnlySlice {
-            ptr: bytes[1..].as_ptr().cast::<Wide>(),
-            len: 2,
-        };
+        // SAFETY: as above.
+        unsafe { base.add(5).cast::<u32>().write_unaligned(9) };
         assert!(unsafe { slice.borrow_valid(&scope) }
             .unwrap_err()
             .message
