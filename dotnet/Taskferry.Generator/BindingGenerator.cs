@@ -32,6 +32,9 @@ namespace Taskferry.Generator;
 public sealed class BindingGenerator : IIncrementalGenerator
 {
     private const string Rt = "global::Taskferry.Runtime.";
+    /// <summary>On synchronous shims: the outcome and <c>stackalloc</c> UTF-8 buffers are written before they are read,
+    /// so zeroing them (up to about 650 B per call) is wasted work.</summary>
+    private const string SkipLocalsInit = "[global::System.Runtime.CompilerServices.SkipLocalsInit]";
     private const string Callback = "delegate* unmanaged[Cdecl]<nint, void*, void>";
     private const string FuncCall = "delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
@@ -793,7 +796,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     }
             """;
         string syncCall = $$"""
-            {{pre}}        {{Rt}}FfiOutcome<{{outNative}}> __tfy_out = default;
+            {{pre}}        // Not zeroed (with [SkipLocalsInit]): Rust writes the whole outcome before it is read.
+                    global::System.Runtime.CompilerServices.Unsafe.SkipInit(out {{Rt}}FfiOutcome<{{outNative}}> __tfy_out);
                     {{cbAlloc}}{{addRef}}try
                     {{{enter}}
             {{fix}}            {{Native}}.{{symbol}}({{string.Join(", ", args.Concat(new[] { "&__tfy_out" }))}});
@@ -818,6 +822,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                         while (await __tfy_e.MoveNextAsync().ConfigureAwait(false)) yield return __tfy_e.Current;
                     }
 
+                    {{SkipLocalsInit}}
                     private {{mod}}unsafe nint {{member}}Open({{string.Join(", ", decls)}})
                     {
                 {{syncCall}}
@@ -835,7 +840,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 : (r.Managed, $"return {r.Conv}.Convert(__tfy_out.Unwrap());");
         sb.Append($$"""
 
-            {{doc}}    public {{mod}}unsafe {{returnType}} {{member}}({{string.Join(", ", decls)}})
+            {{doc}}    {{SkipLocalsInit}}
+                public {{mod}}unsafe {{returnType}} {{member}}({{string.Join(", ", decls)}})
                 {
             {{syncCall}}
                     {{result}}

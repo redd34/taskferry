@@ -619,6 +619,20 @@ public class BindingGeneratorTests
         Assert.Contains("(this.handle, __p_parts.Slice, __p_more.Slice, &__tfy_out)", r.Source);
     }
 
+    // H3: sync shims do not zero the outcome (Rust writes all of it) or their stackalloc UTF-8 buffers.
+    [Fact]
+    public void SyncShims_SkipZeroingTheOutcomeAndStackBuffers()
+    {
+        var r = Run(Manifest(SurfaceShapes()));
+        AssertClean(r);
+        Assert.DoesNotContain("__tfy_out = default", r.Source);
+        Assert.Contains("global::System.Runtime.CompilerServices.Unsafe.SkipInit(out global::Taskferry.Runtime.FfiOutcome<", r.Source);
+        Assert.Contains("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    public unsafe string Join(", r.Source);
+        Assert.Contains("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    private unsafe nint EchoOpen(", r.Source);
+        // Async shims keep the default: their locals outlive nothing Rust writes.
+        Assert.DoesNotContain("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    public unsafe global::System.Threading.Tasks.ValueTask", r.Source);
+    }
+
     [Fact]
     public void EnumsInRecordsAndSlices_AreBlittableMirrors()
     {
