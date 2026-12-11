@@ -466,6 +466,8 @@ public class BindingGeneratorTests
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_cbargs_5Pixel6string4bool\b"));
         Assert.Contains("(state)(((__tfy_cbargs_5Pixel6string4bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs_5Pixel6string4bool*)args)->Item1), ((__tfy_cbargs_5Pixel6string4bool*)args)->Item2 != 0);", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.OnUnhandledException(e);", r.Source);
+        // B23: no delegate runs once .NET is shutting down.
+        Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)\n    {\n        // .NET is shutting down: the delegate may touch torn-down state (B23).\n        if (global::Taskferry.Runtime.RustCallbacks.ShutdownStarted) return;\n", r.Source);
         // Three native arguments per callback; the handle is freed only if the native call never started.
         Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb_3u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
         Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, delegate* unmanaged[Cdecl]<nint, void>, global::Taskferry.Runtime.FfiOutcome<byte>*, void>", r.Source);
@@ -568,6 +570,7 @@ public class BindingGeneratorTests
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs_5Point3f64\b"));
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);\n            return 0;", r.Source);
         Assert.Contains("return global::Taskferry.Runtime.FfiStringSink.SetException(error, e);", r.Source);
+        Assert.Contains("if (global::Taskferry.Runtime.RustCallbacks.ShutdownStarted) return global::Taskferry.Runtime.RustCallbacks.RefuseAfterExit(error);\n        try", r.Source);
         Assert.DoesNotContain("__tfy_fn_3u324unit(nint state, void* args)\n", r.Source);
         // Same three native arguments as a callback, with the value-returning trampoline type.
         Assert.Contains("__TaskferryNative.tfy_demo__X__sum_0123abcd(this.handle, @n, __p_f, &__TaskferryNative.__tfy_fn_3u323i32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);

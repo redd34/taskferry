@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Taskferry.Runtime;
 using TaskferryExample;
 using Xunit;
@@ -295,6 +296,55 @@ public class CallbackTests
             RustCallbacks.ShutdownStarted = false;
         }
         RustCallbacks.Release(state);
+        Assert.Equal(before, RustCallbacks.LiveCallbacks);
+    }
+
+    private static string? s_sunk;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void SinkWrite(nint target, char* chars, nuint len) => s_sunk = new string(chars, 0, (int)len);
+
+    /// <summary>A sink whose writes land in <see cref="s_sunk"/> (layout: target, write; see <c>FuncCallbackTests.LayoutParity</c>).</summary>
+    private static unsafe FfiStringSink Sink(delegate* unmanaged[Cdecl]<nint, char*, nuint, void> write)
+    {
+        nint* raw = stackalloc nint[2] { 0, (nint)write };
+        return *(FfiStringSink*)raw;
+    }
+
+    // B23: once ProcessExit was raised, trampolines no longer run delegates. The generated
+    // trampolines are called directly (as Rust would), so nothing is left held by Rust.
+    [Fact]
+    public unsafe void DelegatesAreNotCalledAfterProcessExit()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        int actionCalls = 0, funcCalls = 0;
+        nint action = RustCallbacks.Alloc(new Action<uint>(_ => actionCalls++));
+        nint func = RustCallbacks.Alloc(new Func<uint, uint>(v => { funcCalls++; return v + 1; }));
+        delegate* unmanaged[Cdecl]<nint, void*, void> callAction = &__TaskferryNative_TaskferryExample.__tfy_cb_3u32;
+        delegate* unmanaged[Cdecl]<nint, void*, void*, FfiStringSink*, byte> callFunc = &__TaskferryNative_TaskferryExample.__tfy_fn_3u323u32;
+        delegate* unmanaged[Cdecl]<nint, char*, nuint, void> write = &SinkWrite;
+        try
+        {
+            uint arg = 41, ret = 0;
+            FfiStringSink error = Sink(write);
+            callAction(action, &arg);
+            Assert.Equal(0, callFunc(func, &arg, &ret, &error));
+            Assert.Equal((1, 1, 42u), (actionCalls, funcCalls, ret));
+
+            RustCallbacks.ShutdownStarted = true;
+            ret = 0;
+            s_sunk = null;
+            callAction(action, &arg);
+            Assert.Equal(1, callFunc(func, &arg, &ret, &error));
+            Assert.Equal((1, 1, 0u), (actionCalls, funcCalls, ret));
+            Assert.Equal(RustCallbacks.ProcessExitingMessage, s_sunk);
+        }
+        finally
+        {
+            RustCallbacks.ShutdownStarted = false;
+            RustCallbacks.Free(action);
+            RustCallbacks.Free(func);
+        }
         Assert.Equal(before, RustCallbacks.LiveCallbacks);
     }
 }

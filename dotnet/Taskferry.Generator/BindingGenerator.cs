@@ -978,10 +978,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
         string action = parts.Length == 0 ? "global::System.Action" : $"global::System.Action<{string.Join(", ", managed)}>";
         string source = $$"""
 
-                /// <summary>Calls an <c>{{action.Replace("<", "&lt;").Replace(">", "&gt;")}}</c> for Rust; its exceptions are reported, never rethrown.</summary>
+                /// <summary>Calls an <c>{{action.Replace("<", "&lt;").Replace(">", "&gt;")}}</c> for Rust (not once process exit started); its exceptions are reported, never rethrown.</summary>
                 [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
                 internal static void {{name}}(nint state, void* args)
                 {
+                    // .NET is shutting down: the delegate may touch torn-down state (B23).
+                    if ({{Rt}}RustCallbacks.ShutdownStarted) return;
                     try
                     {
                         // SAFETY: Rust passes the handle from RustCallbacks.Alloc and a pointer to this shape's
@@ -1036,10 +1038,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
         };
         string source = $$"""
 
-                /// <summary>Calls a <c>{{del.Replace("<", "&lt;").Replace(">", "&gt;")}}</c> for Rust; returns 1 with the exception's text in <c>error</c> if it throws.</summary>
+                /// <summary>Calls a <c>{{del.Replace("<", "&lt;").Replace(">", "&gt;")}}</c> for Rust; returns 1 with the exception's text in <c>error</c> if it throws, or without calling it once process exit started.</summary>
                 [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
                 internal static byte {{name}}(nint state, void* args, void* ret, {{Rt}}FfiStringSink* error)
                 {
+                    // .NET is shutting down: the delegate may touch torn-down state (B23).
+                    if ({{Rt}}RustCallbacks.ShutdownStarted) return {{Rt}}RustCallbacks.RefuseAfterExit(error);
                     try
                     {
                         // SAFETY: Rust passes the handle from RustCallbacks.Alloc, a pointer to this shape's
