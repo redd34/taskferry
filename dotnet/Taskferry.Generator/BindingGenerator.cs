@@ -77,6 +77,14 @@ public sealed class BindingGenerator : IIncrementalGenerator
         "'{0}' is not bound: {1}",
         "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
+    internal static readonly DiagnosticDescriptor AmbiguousType = new(
+        "TFY009", "Exported type name used twice in one library",
+        "The native library '{0}' exports more than one type named '{1}' ({2}); the manifest names types by their bare Rust name, so none of them is bound; rename all but one in Rust",
+        "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>Kind of a <see cref="NamedType"/> whose bare name several exports share (TFY009): never bound.</summary>
+    private const string Ambiguous = "ambiguous";
+
     /// <summary>A manifest type name that is neither a primitive nor a record / enum of the library.</summary>
     private sealed class UnknownTypeException(string type) : Exception(type)
     {
@@ -223,11 +231,24 @@ public sealed class BindingGenerator : IIncrementalGenerator
             string nativeClass = Native + "_" + Pascal(library.Key);
             string header = $"{Header}\nusing {Native} = global::{nativeClass};";
 
+            // Signatures name types by bare Rust name, so a name exported twice (any crate or
+            // namespace) cannot be resolved: report it and bind none of them (TFY009).
             var types = new Dictionary<string, NamedType>(StringComparer.Ordinal);
-            foreach (var e in library.Where(e => Str(e, "kind") is "record" or "enum" or "struct"))
+            foreach (var g in library.Where(e => Str(e, "kind") is "record" or "enum" or "struct").GroupBy(e => Str(e, "name")))
             {
-                types[Str(e, "name")] = new NamedType(Str(e, "kind"), $"global::{NamespaceOf(e)}.{Str(e, "name")}");
+                var e = g.First();
+                if (g.Skip(1).Any())
+                {
+                    spc.ReportDiagnostic(Diagnostic.Create(AmbiguousType, location, library.Key, g.Key,
+                        string.Join(", ", g.Select(x => $"{Str(x, "kind")} in crate '{Str(x, "crate")}', namespace '{NamespaceOf(x)}'"))));
+                    types[g.Key] = new NamedType(Ambiguous, "");
+                }
+                else
+                {
+                    types[g.Key] = new NamedType(Str(e, "kind"), $"global::{NamespaceOf(e)}.{g.Key}");
+                }
             }
+            bool Bound(Dictionary<string, object?> e) => types[Str(e, "name")].Kind != Ambiguous;
 
             var emitted = new HashSet<string>(StringComparer.Ordinal); // "Ns.Type"
             bool Claim(string ns, string name, string rust)
@@ -246,7 +267,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             var layoutChecks = new StringBuilder();
             // Callback trampolines already emitted into the native class, by shape.
             var callbackShapes = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var s in structs.Where(library.Contains))
+            foreach (var s in structs.Where(library.Contains).Where(Bound))
             {
                 string name = Str(s, "name"), free = Str(s, "free"), ns = NamespaceOf(s);
                 if (!Claim(ns, name, name)) continue;
@@ -296,7 +317,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     """);
             }
 
-            foreach (var r in library.Where(e => Str(e, "kind") == "record"))
+            foreach (var r in library.Where(e => Str(e, "kind") == "record").Where(Bound))
             {
                 string name = Str(r, "name"), ns = NamespaceOf(r);
                 if (!Claim(ns, name, name)) continue;
@@ -307,7 +328,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 }
             }
 
-            foreach (var e in library.Where(e => Str(e, "kind") == "enum"))
+            foreach (var e in library.Where(e => Str(e, "kind") == "enum").Where(Bound))
             {
                 string name = Str(e, "name"), ns = NamespaceOf(e);
                 if (!Claim(ns, name, name)) continue;
@@ -421,7 +442,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             }
             catch (UnknownTypeException e)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, rust, e.Type));
+                if (!IsAmbiguous(e.Type, types)) spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, rust, e.Type));
                 continue;
             }
             catch (UnsupportedObjectException e)
@@ -471,7 +492,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             }
             catch (UnknownTypeException e)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
+                if (!IsAmbiguous(e.Type, types)) spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
                 return null;
             }
             string storage = isBool ? "byte" : type;
@@ -852,7 +873,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     /// <summary>A by-value type: a primitive, record or enum (also record fields and slice / vec elements).</summary>
     private static string ValueType(string type, Dictionary<string, NamedType> types) =>
-        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) && t.Kind != "struct" ? t.FullName : throw new UnknownTypeException(type));
+        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) && t.Kind is "record" or "enum" ? t.FullName : throw new UnknownTypeException(type));
+
+    /// <summary>Already reported as TFY009, so a member using it is skipped without a TFY006.</summary>
+    private static bool IsAmbiguous(string type, Dictionary<string, NamedType> types) =>
+        types.TryGetValue(type, out var t) && t.Kind == Ambiguous;
 
     /// <summary>The C# class of an exported object (<c>#[dotnet_export]</c> opaque struct), else null.</summary>
     private static string? ObjectType(string type, Dictionary<string, NamedType> types) =>

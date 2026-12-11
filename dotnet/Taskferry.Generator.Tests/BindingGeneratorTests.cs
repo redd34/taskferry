@@ -776,9 +776,51 @@ public class BindingGeneratorTests
     [Fact]
     public void DuplicateType_ReportsTfy007()
     {
-        var r = Run(Manifest(Struct("Engine"), Record("Engine", fields: [("x", "u8")]), Function(M("f", self: false), cls: "Engine")));
-        Assert.Equal(["TFY007", "TFY007"], r.GeneratorDiagnostics.Select(d => d.Id));
+        var r = Run(Manifest(Struct("Engine"), Function(M("f", self: false), cls: "Engine")));
+        Assert.Equal(["TFY007"], r.GeneratorDiagnostics.Select(d => d.Id));
         Assert.Empty(r.CompileDiagnostics);
+    }
+
+    [Fact]
+    public void SameNameInTwoNamespaces_ReportsTfy009_AndBindsNothingThatUsesIt()
+    {
+        // B21: `Point` used to resolve to whichever entry came last, so `Take(Point)` could pass
+        // one namespace's struct where Rust expects the other's layout.
+        var r = Run(Manifest(
+            Record("Point", ns: "Demo.A", fields: [("x", "f64"), ("y", "f64")]),
+            Record("Point", ns: "Demo.B", fields: [("x", "u8")]),
+            Record("Line", fields: [("from", "Point"), ("to", "Point")]),
+            Function(M("take", self: false, ps: [("p", "Point")])),
+            Function(M("points", self: false, ret: "vec<Point>")),
+            Function(M("other", self: false))));
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY009", d.Id);
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Contains("'Point'", d.GetMessage());
+        Assert.Contains("namespace 'Demo.A'", d.GetMessage());
+        Assert.Contains("namespace 'Demo.B'", d.GetMessage());
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain("struct Point", r.Source);
+        Assert.DoesNotContain("struct Line", r.Source);
+        Assert.DoesNotContain("Take(", r.Source);
+        Assert.DoesNotContain("Points(", r.Source);
+        Assert.Contains(" Other()", r.Source);
+    }
+
+    [Fact]
+    public void SameNameAcrossKindsAndCrates_ReportsTfy009()
+    {
+        // An object in another crate and an enum of the same library, both named `Mode`.
+        var r = Run(Manifest(Struct("Mode", crate: "other"), Impl("Mode", "other", Ctor),
+            Enum("Mode", "u8", variants: [("A", "0")]), Function(M("mode", self: false, ret: "Mode"))));
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY009", d.Id);
+        Assert.Contains("struct in crate 'other'", d.GetMessage());
+        Assert.Contains("enum in crate 'demo'", d.GetMessage());
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain("class Mode", r.Source);
+        Assert.DoesNotContain("enum Mode", r.Source);
+        Assert.DoesNotContain(" Mode()", r.Source);
     }
 
     [Theory]

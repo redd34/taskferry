@@ -5,12 +5,12 @@ Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 43, `taskferry-macros` 9, `taskferry-example` 11) | 63 | 62 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 43, `taskferry-macros` 10, `taskferry-example` 11) | 64 | 63 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 33 compile-fail + 4 run-pass cases) | 1 | 1 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 34 compile-fail + 4 run-pass cases) | 1 | 1 |
 | `Taskferry.Tests` on net8.0 | 117 | 117 |
 | `Taskferry.Tests` on net9.0 | 117 | 117 |
-| `Taskferry.Generator.Tests` | 55 | 55 |
+| `Taskferry.Generator.Tests` | 57 | 57 |
 | Quick-start sample (`samples/QuickStart`) | 1 | 1 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -108,6 +108,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::symbols_are_crate_prefixed_unrawed_and_signature_hashed` | Symbol scheme `tfy_<crate>__<Struct>__<fn>_<sighash8>` (C7, C8) |
 | `codegen_meta::tests::signature_hash_is_stable` | The hash does not change between builds |
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
+| `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
 | `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
@@ -132,7 +133,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
 `blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
-`callback_unsupported_arg`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
+`callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `old_blocking_marker`,
 `option_borrowed`, `packed_record`, `ref_to_record`, `reserved_param_name`,
 `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
@@ -339,7 +340,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (55)
+## Generator tests — `Taskferry.Generator.Tests` (57)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -364,6 +365,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `TypeNamedLikeItsNamespace_ReportsTfy005` | TFY005 |
 | `UnknownType_ReportsTfy006_AndSkipsOnlyThatMember` | TFY006 |
 | `DuplicateType_ReportsTfy007` | TFY007 |
+| `SameNameInTwoNamespaces_ReportsTfy009_AndBindsNothingThatUsesIt` | B21: two records named alike in different namespaces report TFY009; neither they nor a record field, parameter or `vec<..>` return using the name is generated |
+| `SameNameAcrossKindsAndCrates_ReportsTfy009` | B21: an object in another crate and an enum with the same name |
 | `MalformedManifest_ReportsTfy001WithLocation` (9 cases) | Truncated / invalid JSON, wrong manifest version (versions other than 5 are rejected), missing fields |
 | `Callbacks_MapToActions_WithOneTrampolinePerShape` | `Callback<A>` to `Action<..>`; one trampoline per shape; `ThrowIfNull` before the first handle is allocated |
 | `CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline` | TFY006 for a callback argument that is not exported |

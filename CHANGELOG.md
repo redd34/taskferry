@@ -121,6 +121,9 @@ First public release.
   method; symbols are crate-prefixed and signature-hashed (`tfy_<crate>__<Struct>__<fn>_<hash>`); generated C# is
   `global::`-qualified.
 - `Option<String>` parameters no longer allocate a `byte[]` per call (BUGS B12).
+- Two exported types with the same name in one library could bind to the wrong C# type (possible memory
+  corruption): the generator now reports TFY009 and binds neither, and `#[dotnet_export]` rejects a second
+  exported item with an already used name in the same crate with a compile error (BUGS B21).
 - See [docs/BUGS.md](docs/BUGS.md) for the per-issue record and regression tests.
 
 ### Infrastructure
