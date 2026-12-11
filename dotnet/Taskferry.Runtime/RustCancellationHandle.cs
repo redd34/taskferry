@@ -19,7 +19,6 @@ public sealed unsafe partial class RustLibrary
     private readonly nint _handle;
     internal readonly delegate* unmanaged[Cdecl]<nint, void> CancelCellCancel;
     internal readonly delegate* unmanaged[Cdecl]<nint, void> CancelCellRelease;
-    internal readonly delegate* unmanaged[Cdecl]<nint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, void> StreamNext;
     internal readonly delegate* unmanaged[Cdecl]<nint, void*, nuint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, void> StreamNextBatch;
     internal readonly delegate* unmanaged[Cdecl]<nint, void> StreamCancel;
     internal readonly delegate* unmanaged[Cdecl]<nint, void> StreamFree;
@@ -38,7 +37,6 @@ public sealed unsafe partial class RustLibrary
             : null);
         CancelCellCancel = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_cancel_cell_cancel");
         CancelCellRelease = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_cancel_cell_release");
-        StreamNext = (delegate* unmanaged[Cdecl]<nint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, void>)GetExport("taskferry_stream_next");
         StreamNextBatch = (delegate* unmanaged[Cdecl]<nint, void*, nuint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, void>)GetExport("taskferry_stream_next_batch");
         StreamCancel = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_stream_cancel");
         StreamFree = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_stream_free");
