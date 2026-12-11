@@ -106,6 +106,10 @@ public abstract unsafe class RustCallContext
 
     internal void InvokeComplete(void* outcome) => Complete(outcome);
 
+    /// <summary>Whether a <typeparamref name="TNative"/> value owns Rust memory (see <see cref="FreeNative"/>).</summary>
+    private protected static bool OwnsMemory<TNative>() where TNative : unmanaged =>
+        typeof(TNative) == typeof(FfiOwnedSlice) || typeof(TNative) == typeof(FfiOption<FfiOwnedSlice>);
+
     /// <summary>Returns a Rust-owned native value to Rust without converting it.</summary>
     private protected static void FreeNative<TNative>(ref TNative value) where TNative : unmanaged
     {
@@ -124,14 +128,17 @@ public static unsafe class RustTaskBridge
     /// <summary>Same as <see cref="RustDiagnostics.LiveHandles"/>.</summary>
     public static long LiveHandles => RustDiagnostics.LiveHandles;
 
-    internal static volatile int s_maxPooledContexts = DefaultMaxPooledContexts();
+    internal static volatile int s_maxPooledContexts = ConfiguredMaxPooledContexts();
 
     /// <summary>
     /// Most idle async call contexts kept per async signature (generic instantiation) for reuse.
     /// A call beyond that many in flight at once allocates a context (about 190 B plus a
     /// <c>GCHandle</c>) that is discarded when it completes. Pools grow on demand up to this
     /// bound and never shrink below what they hold, except when it is lowered.
-    /// Default: 2 × <see cref="Environment.ProcessorCount"/>, clamped to 8–64; overridden by the
+    /// Default: <see cref="DefaultMaxPooledContexts"/> (1024). A pool only holds as many contexts as
+    /// were in flight at once, so the bound costs nothing until that concurrency is reached;
+    /// at the bound it retains about 0.2 MB per signature (0.7 MB once string arguments were passed).
+    /// Overridden by the
     /// AppContext data / runtimeconfig property <c>Taskferry.MaxPooledContexts</c> or the
     /// environment variable <c>TASKFERRY_MAX_POOLED_CONTEXTS</c>. Takes effect immediately.
     /// </summary>
@@ -145,7 +152,10 @@ public static unsafe class RustTaskBridge
         }
     }
 
-    private static int DefaultMaxPooledContexts()
+    /// <summary>The default of <see cref="MaxPooledContexts"/>.</summary>
+    public const int DefaultMaxPooledContexts = 1024;
+
+    private static int ConfiguredMaxPooledContexts()
     {
         object? configured = AppContext.GetData("Taskferry.MaxPooledContexts")
             ?? Environment.GetEnvironmentVariable("TASKFERRY_MAX_POOLED_CONTEXTS");
@@ -153,7 +163,7 @@ public static unsafe class RustTaskBridge
         {
             int n when n >= 0 => n,
             string text when int.TryParse(text, out int n) && n >= 0 => n,
-            _ => Math.Clamp(Environment.ProcessorCount * 2, 8, 64),
+            _ => DefaultMaxPooledContexts,
         };
     }
 
@@ -423,9 +433,10 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
 
     private protected override void Complete(void* outcome)
     {
-        // SAFETY: Rust passes a pointer to a live FfiOutcome<TNative> for the
-        // duration of the callback; we copy it out before returning.
-        FfiOutcome<TNative> result = *(FfiOutcome<TNative>*)outcome;
+        // SAFETY: Rust passes a pointer to a live FfiOutcome<TNative> for the duration of the
+        // callback, which this method does not outlive. Read in place (never written): the
+        // 104-byte error part is only touched when the call failed.
+        var result = (FfiOutcome<TNative>*)outcome;
         T value = default!;
         Exception? error;
         try
@@ -439,22 +450,22 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
             {
                 // E.g. a user MemoryManager.Unpin that throws: report it, and still return
                 // whatever Rust handed over so nothing leaks.
-                if (result.IsOk != 0) DiscardValue(ref result.Value);
-                else result.Err.Free();
+                if (result->IsOk != 0) DiscardValue(ref result->Value);
+                else result->Err.Free();
             }
-            else if (result.IsOk != 0)
+            else if (result->IsOk != 0)
             {
-                value = TConv.Convert(result.Value);
+                value = TConv.Convert(result->Value);
             }
-            else if (result.Err.Code == (int)RustErrorCode.Cancelled
-                || (result.Err.Code == (int)RustErrorCode.Aborted && _cancellationToken.IsCancellationRequested))
+            else if (result->Err.Code == (int)RustErrorCode.Cancelled
+                || (result->Err.Code == (int)RustErrorCode.Aborted && _cancellationToken.IsCancellationRequested))
             {
-                result.Err.Free();
+                result->Err.Free();
                 error = new TaskCanceledException(null, null, _cancellationToken);
             }
             else
             {
-                error = result.Err.ToException(_cancellationToken);
+                error = result->Err.ToException(_cancellationToken);
             }
         }
         catch (Exception e)

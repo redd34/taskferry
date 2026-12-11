@@ -188,6 +188,41 @@ public class RuntimeConfigTests
         }
     }
 
+    // B18: with the default bound, 1,000 calls of one signature in flight stop allocating once the pool grew.
+    [Fact]
+    public async Task ContextPool_DefaultBound_Holds1000InFlightCalls_AndStatsReset()
+    {
+        if (Environment.GetEnvironmentVariable("TASKFERRY_MAX_POOLED_CONTEXTS") is null)
+            Assert.Equal(RustTaskBridge.DefaultMaxPooledContexts, RustTaskBridge.MaxPooledContexts);
+        using var ops = PerfOps.Create();
+        int saved = RustTaskBridge.MaxPooledContexts;
+        try
+        {
+            RustTaskBridge.MaxPooledContexts = RustTaskBridge.DefaultMaxPooledContexts;
+            await InFlight(ops, 1_000); // grows the pool
+            RustDiagnostics.ResetPoolStats();
+            Assert.Equal(new RustPoolStats(0, 0, 0, RustTaskBridge.DefaultMaxPooledContexts), RustDiagnostics.PoolStats);
+
+            await InFlight(ops, 1_000);
+            RustPoolStats stats = RustDiagnostics.PoolStats;
+            Assert.Equal(0, stats.ContextsAllocated); // every call reused a pooled context
+            Assert.Equal(0, stats.ContextsTrimmed);
+            Assert.True(stats.HighWater >= 999, $"high water {stats.HighWater}");
+        }
+        finally
+        {
+            RustTaskBridge.MaxPooledContexts = saved;
+        }
+        Assert.Equal(0, RustDiagnostics.LiveHandles);
+
+        static async Task InFlight(PerfOps ops, int count)
+        {
+            var calls = new ValueTask<uint>[count];
+            for (int i = 0; i < count; i++) calls[i] = ops.NoopAsync();
+            for (int i = 0; i < count; i++) Assert.Equal(1u, await calls[i]);
+        }
+    }
+
     [Fact]
     public void Switches_ReadAppContextFirst_ThenTheEnvironment()
     {

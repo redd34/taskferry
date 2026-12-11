@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave3-objects`. Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave3` (the four wave-3 branches merged). Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 34, `taskferry-macros` 8, `taskferry-example` 8) | 50 | 49 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 43, `taskferry-macros` 9, `taskferry-example` 11) | 63 | 62 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 29 compile-fail + 4 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 93 | 93 |
-| `Taskferry.Tests` on net9.0 | 93 | 93 |
-| `Taskferry.Generator.Tests` | 49 | 49 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 33 compile-fail + 4 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 117 | 117 |
+| `Taskferry.Tests` on net9.0 | 117 | 117 |
+| `Taskferry.Generator.Tests` | 55 | 55 |
 | Quick-start sample (`samples/QuickStart`) | 1 | 1 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -60,7 +60,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (50)
+## Rust unit tests (63)
 
 | Test | Verifies |
 |---|---|
@@ -86,9 +86,12 @@ The key tests were checked to fail when the property they protect is removed (do
 | `runtime::tests::cell_is_shared_and_released_once_by_each_side` | `CancelCell` hand-off between Rust and .NET |
 | `runtime::tests::thread_counts_parse_positive_integers_only` | `TASKFERRY_WORKER_THREADS` / `TASKFERRY_MAX_BLOCKING_THREADS` parsing |
 | `runtime::tests::env_vars_size_the_default_builder` | The environment variables reach the builder |
+| `runtime::tests::enter_pins_plain_threads_and_scopes_tokio_threads` | `runtime::enter`: a plain (.NET) thread is entered once for good and can `tokio::spawn`; on a Tokio worker the guard is scoped and dropped in order |
 | `stream_bridge::tests::panicking_stream_is_dropped_and_later_pulls_end` | A panicking stream is dropped; the panic is reported once, then end-of-stream (R4) |
 | `stream_bridge::tests::ready_items_resolve_inline_and_pending_ones_on_tokio` | Inline fast path for ready stream items |
 | `stream_bridge::tests::batches_take_ready_items_and_defer_a_trailing_error` | Batched pulls stop at the first pending item; an error after items is delivered on the next pull |
+| `stream_bridge::tests::string_batches_keep_order_and_report_a_mid_batch_error_after_its_items` | Batched `String` items (fast and slow path): order, an error after items reported by the next pull, the item behind it still delivered (F5) |
+| `stream_bridge::tests::a_panicking_stream_drop_keeps_the_items_already_batched` | A stream whose `Drop` panics at its end: the items already batched are still delivered (not leaked), the panic comes with the next pull |
 | `stream_bridge::tests::cancel_resolves_a_pending_pull_and_later_pulls` | Stream cancellation |
 | `task_bridge::tests::dropped_guard_fires_aborted_once` | A dropped `CompletionGuard` fires the callback exactly once, with an aborted outcome (B3) |
 | `task_bridge::tests::aborted_task_resolves_as_aborted_not_cancelled` | An aborted Tokio task reports aborted, not cancelled (B3) |
@@ -138,7 +141,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
 (object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors).
 
-## .NET tests — `Taskferry.Tests` (93, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (117, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -214,7 +217,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `AbiVersion_MatchesLoadedLibrary` | A2: handshake with the real library |
 | `AbiVersion_MismatchOrMissing_Throws` | A2: mismatch and missing export throw a clear error |
 
-### TypeSurfaceTests (9)
+### TypeSurfaceTests (10)
 
 | Test | Verifies |
 |---|---|
@@ -227,6 +230,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `FreeFunctions_AreStaticMethods_InConfiguredClassesAndNamespaces` | `<Library>Functions`, `class = ..`, `namespace = ..` |
 | `SkippedMethods_AreNotBound` | `#[taskferry(skip)]` |
 | `ArcSelfStream_OutlivesDispose` | A `self: Arc<Self>` stream keeps the object alive after `Dispose` |
+| `MisalignedRecordSlices_AreCopiedNotRejected` | A misaligned record span is copied to aligned memory and still validated |
 
 ### ObjectSurfaceTests (8)
 
@@ -269,6 +273,22 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `CallsThatFailOrNeverStart_StillReleaseTheCallback` | Errors, disposed objects and null delegates leave `LiveCallbacks` unchanged |
 | `ReleaseAfterProcessExit_IsANoOp` | After `ProcessExit` a release from Rust leaves the handle alone (B17; flag set directly) |
 
+### FuncCallbackTests (11)
+
+| Test | Verifies |
+|---|---|
+| `LayoutParity` | `Func` argument structs and `FfiStringSink` match Rust, any pointer size |
+| `SyncCalls_ReturnPrimitivesBoolsRecordsEnumsAndStrings` | `Func<.., R>` returning each supported `R`, on methods and a free function |
+| `Strings_RoundTrip` | Empty, ASCII, non-ASCII and 100k-character strings both ways; borrowed `&str` arguments |
+| `Strings_NullIsAnError_LoneSurrogatesAreReplaced` | A `null` return is an `Err`; lone surrogates become U+FFFD |
+| `ThrowingDelegate_IsAnErrInRust_NotAnUnhandledException` | A throwing delegate is `Err(CallbackError)` in Rust, not `RustCallbacks.UnhandledException` |
+| `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum returns, alone and in a record |
+| `AsyncMethods_CallFromTokioWorkers` | Calls from Tokio workers; 200 concurrent async calls |
+| `FanOut_10kConcurrentCallsFrom8Threads` | 10k calls from 8 blocking-pool threads |
+| `Stream_OwnsItsFunc_AndSurfacesItsErrors` | A stream holding a `Func`; its errors end the stream |
+
+Every test checks that live callbacks, handles and buffers return to their baseline.
+
 ### EdgeCaseTests (3)
 
 | Test | Verifies |
@@ -287,7 +307,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `RecordsHoldingEnums_PassByValueInSlicesAndVectors_AndAreValidated` | Enum fields in records, by value and in slices |
 | `OptionalStrings_NullEmptyShortAndLong_RoundTrip` | `Option<String>` parameters through `Utf8Arg` (B12) |
 
-### RuntimeConfigTests (7)
+### RuntimeConfigTests (8)
 
 | Test | Verifies |
 |---|---|
@@ -297,7 +317,20 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `LeakTracking_ReportsAnUndisposedOwner_WithItsCreationStack` | `LeakDetected` fires with type, length and creation stack (B2) |
 | `LeakTracking_Disabled_AllocatesNothingPerOwner` | Tracking off: an owner stays 64 B |
 | `ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` | `MaxPooledContexts` (B11) |
+| `ContextPool_DefaultBound_Holds1000InFlightCalls_AndStatsReset` | The default bound (1024) is in effect; 1,000 calls in flight reuse pooled contexts with no allocation; `ResetPoolStats` zeroes the counters (B18) |
 | `Switches_ReadAppContextFirst_ThenTheEnvironment` | An AppContext switch overrides the environment variable; `1` / `true` enable, anything else does not |
+
+### BatchedStreamTests (7)
+
+| Test | Verifies |
+|---|---|
+| `Strings_ArriveInOrder_AndAreAllFreed` | Batched `String` stream: order; every Rust buffer freed |
+| `Vecs_BecomeOneOwnerEach_InOrder` | Batched `Vec<u8>` stream: one `IMemoryOwner` per item, each holding its own buffer until disposed |
+| `OptionalStrings_AndStringLists_InOrder` | Batched `Option<String>` (nulls in place) and `Vec<String>` streams |
+| `ErrorAfterReadyItems_SurfacesAfterThoseItems` | An error behind ready items surfaces after them; the stream then yields the item after the error |
+| `EarlyBreak_FreesPrefetchedItems` | Prefetch is observed (live buffers above one) and breaking out frees the prefetched items |
+| `DisposeDuringAPull_FreesWhateverTheLatePullDelivers` | 300 disposals racing a pull over a mixed ready/pending stream: no leaked buffers or handles |
+| `CancellationDuringAPendingPull_ThrowsAndLeaksNothing` | Cancelling the token while a pull waits throws `OperationCanceledException`; nothing leaks |
 
 ### TokenizerBatchTests (2)
 
@@ -306,7 +339,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (49)
+## Generator tests — `Taskferry.Generator.Tests` (55)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -338,6 +371,9 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
 | `Objects_ByValueOrAsStreamItems_AreReported` | Objects by value, in `Option` parameters, callbacks and records (TFY006) and as stream items (TFY008) |
+| `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks |
+| `FuncOfUnknownType_ReportsTfy006` (theory) | TFY006 for a `Func` argument or return type that is not exported |
+| `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
 ## NativeAOT smoke test (2)
@@ -428,11 +464,46 @@ which an async call whose future is already ready avoids (see the no-op row abov
 | `SyncNoop` | 22.15 ns | 0 B |
 | `AsyncNoop` (awaited one at a time) | 103.5 ns | 0 B |
 | `AsyncNoopWithToken` | 172.7 ns | 0 B |
-| `AsyncNoopPipelined` (1,000 in flight, more than the context pool) | 208.2 ns | 189 B |
+| `AsyncNoopPipelined` (1,000 in flight, more than the context pool's former default bound) | 208.2 ns | 189 B |
 | `AsyncNoopPipelinedWithToken` | 272.8 ns | 189 B |
 | `SyncStr` (32-byte `&str`) | 31.33 ns | 0 B |
 | `AsyncStr` (32-byte `&str`) | 151.4 ns | 0 B |
 | `StreamItem` | 30.16 ns | 0 B |
+
+### Wave 3 performance work (`wave3-perf`)
+
+`HotPathBenchmarks` on 2026-12-11, same machine (Apple M1 Pro, .NET 9.0.7, Rust 1.100.0 release), run A/B: the
+build before the change and the build after it alternated, each twice (`--filter '*HotPathBenchmarks*'`). The
+machine was shared with other jobs (load average 6–30), so absolute numbers are higher than in the table above
+(e.g. `SyncNoop` 35 ns instead of 22 ns); compare the columns with each other. Mean per op, run 1 / run 2; managed
+bytes allocated per op where not zero.
+
+| Method | Before | After | Change |
+|---|---:|---:|---|
+| `SyncNoop` | 36.4 / 35.4 ns | 26.4 / 26.7 ns | −9 ns: threads enter the Tokio context once |
+| `SyncStr` (32-byte `&str`) | 52.7 / 52.5 ns | 43.5 / 44.0 ns | −9 ns: same |
+| `AsyncNoop` | 161.2 / 161.0 ns | 141.2 / 142.8 ns | −19 ns: context entry, outcome read in place |
+| `AsyncNoopWithToken` | 274.5 / 265.5 ns | 244.4 / 246.0 ns | −25 ns |
+| `AsyncStr` | 230.0 / 238.4 ns | 221.6 / 210.9 ns | −18 ns (noisy) |
+| `AsyncNoopPipelined` (1,000 in flight) | 299.0 / 283.6 ns, 189 B | 162.6 / 163.2 ns, 0 B | default pool bound 1024 (B18) |
+| `AsyncNoopPipelinedWithToken` | 395.9 / 391.1 ns, 189 B | 255.5 / 291.0 ns, 0 B | same |
+| `StreamItem` (100k ready `u32`) | 46.9 / 47.8 ns | 45.7 / 45.7 ns | unchanged (already batched) |
+| `StreamString` (10k ready `String`s) | 258.8 / 251.1 ns, 32 B | 145.1 / 146.2 ns, 32 B | −44%: batched pulls (F5) |
+| `StreamVec` (10k ready 16-byte `Vec<u8>`s) | 200.2 / 200.8 ns, 64 B | 108.0 / 105.7 ns, 64 B | −47% |
+| `StreamOptionString` (10k ready `Option<String>`s) | 225.3 / 225.5 ns, 21 B | 121.0 / 119.0 ns, 21 B | −47% |
+
+The remaining managed allocation of the owned-item streams is the item itself (the decoded `string`, the
+`RustMemoryManager` per `Vec`). Notes:
+
+- **Tokio context entry.** `Runtime::enter` took about 15 of the 19 ns of `catch_sync` (Rust micro-benchmark): it
+  locks Tokio's seed-generator mutex, shared by all threads, and clones the handle's `Arc`. A thread outside any
+  Tokio context now enters once and stays entered (`runtime::enter`), which also removes a cross-thread mutex from
+  every call.
+- **ABI 3 error part.** Building `FfiOutcome::ok` (with an empty 104-byte `FfiError`) costs about 3 ns in Rust; the
+  .NET side copied the whole outcome per completion. Completions and batch pulls now read it in place and touch the
+  error part only on failure. Not worth an ABI change for the remaining Rust-side cost.
+- **Batch size for owned items.** 16 instead of 64, so a fast producer of large buffers keeps at most 16 alive
+  ahead of the consumer; at 16 the per-pull cost is already amortised below the cost of the item itself.
 
 For comparison, the same machine before the hot-path work (Task-based API, a cancellation handle per call, one
 Tokio hop per call and per stream item): async no-op 6.44 µs / 168 B managed, with token 7.68 µs, stream `u32`

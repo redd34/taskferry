@@ -188,7 +188,7 @@ public class HotPathTests
     public async Task BatchedEnumerator_DisposedWhilePulling_CompletesTheLatePullWithoutLeaking()
     {
         using var ops = StressOps.Create();
-        var e = new RustBatchAsyncEnumerator<ulong>(NativeMethods.Library, TickStream(ops, 3_600_000), default);
+        var e = new RustBatchAsyncEnumerator<ulong, ulong, IdentityConverter<ulong>>(NativeMethods.Library, TickStream(ops, 3_600_000), default);
         ValueTask<bool> pending = e.MoveNextAsync();
         Assert.False(pending.IsCompleted);
         Assert.Equal(1, RustTaskBridge.LiveHandles);

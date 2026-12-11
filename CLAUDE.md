@@ -134,14 +134,15 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3-objects` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (50 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 29 compile-fail and 4 run-pass cases), `Taskferry.Tests` 93/93 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 49/49, quick-start sample, NativeAOT publish + run on net8.0 and
-net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day, locally on `next-wave` (not rerun on `wave3-objects`): `./scripts/miri.sh` passes
+Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+.NET 8 runtime): Rust workspace tests (63 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 33 compile-fail and 4 run-pass cases), `Taskferry.Tests` 117/117 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 55/55, quick-start sample, NativeAOT publish + run on net8.0 and
+net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri / ASan were last run on `next-wave`
+(`./scripts/miri.sh callback` again on `wave3-func-callbacks`): `./scripts/miri.sh` passes
 (Tree + Stacked Borrows on aarch64-apple-darwin, Tree Borrows on i686-unknown-linux-gnu and i686-pc-windows-msvc;
 core: 30 passed, 3 ignored) and `./scripts/asan.sh` passes (84/84 under ASan). The Linux ASan and win-x86 CI jobs
-in `.github/workflows/assurance.yml` have not run yet.
+in `.github/workflows/assurance.yml` are green on GitHub (PR #2).
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
 - [x] Phase 2 — `#[dotnet_export]` + `Taskferry.Generator` + cancellation; NativeAOT gate: `dotnet/Taskferry.AotSmoke` (published and run by `verify.sh`)
@@ -154,11 +155,15 @@ in `.github/workflows/assurance.yml` have not run yet.
   `Callback<A>` parameters, `&[&str]` / `Vec<String>` parameters, enums in records and slices (manifest 4);
   configurable Tokio runtime, `RustDiagnostics` with opt-in leak tracking, growable context pool; Miri / ASan /
   32-bit assurance (`docs/ASSURANCE.md`); tokenizer showcase vs Microsoft.ML.Tokenizers (`docs/SHOWCASE.md`)
-- [x] Wave 3 objects (branch `wave3-objects`): exported objects as returns and `&T` / `Arc<T>` parameters, async
-  constructors (manifest 5); gate: `ObjectSurfaceTests`
-- [x] Edge fixes (branch `wave3-edges`): `bool` record fields, callback release skipped after `ProcessExit` (B17),
+- [x] Wave 3 (branch `wave3`):
+  objects (`wave3-objects`): exported objects as returns and `&T` / `Arc<T>` parameters, async constructors
+  (manifest 5); gate: `ObjectSurfaceTests`
+- [x] `Func<A, R>` value-returning callbacks (`wave3-func-callbacks`, manifest 5); gate: `FuncCallbackTests`
+- [x] Edge fixes (`wave3-edges`): `bool` record fields, callback release skipped after `ProcessExit` (B17),
   collision-free callback shape names, capped backtrace in `RustFfiException.ToString()` and
   `ResetBacktraceCapture` (B16)
+- [x] Perf (`wave3-perf`): batched pulls for every stream item type (F5), context pool default 1024
+  (B18) and `ResetPoolStats`, one-time Tokio context entry per thread, outcomes read in place (`docs/TESTING.md`)
 
 ### Deviations from this spec (deliberate)
 
@@ -185,11 +190,15 @@ in `.github/workflows/assurance.yml` have not run yet.
   1 error, 2 panic, 3 cancelled, 4 end of stream, 5 aborted. A `CompletionGuard` dropped without completing reports
   aborted (5), not cancelled; .NET maps aborted to a cancellation only when the caller's token was cancelled,
   otherwise to `RustFfiException { Code = Aborted }`.
+- **Threads stay inside the Tokio context.** `Runtime::enter` costs about 15 ns per call (a mutex shared by all
+  threads plus an `Arc` clone), so `runtime::enter` enters a thread outside any Tokio context (a .NET thread) once and
+  never leaves; Tokio worker / blocking threads still enter per call.
 - **A process-wide panic hook** (installed on the first exported call, chained to the previous hook) records the
   location and optional backtrace of panics inside shims and keeps them off stderr (`TASKFERRY_PANIC_STDERR=1`
   prints them). A hook the application installs later replaces it.
-- **No `FfiStreamItem<T>`.** A stream pull resolves an `FfiOutcome<T>`; end-of-stream is error code 4. Streams of
-  primitives and records are pulled in batches (`taskferry_stream_next_batch`, up to 64 ready items per call).
+- **No `FfiStreamItem<T>`.** A stream pull resolves an `FfiOutcome<T>`; end-of-stream is error code 4. Every stream
+  is pulled in batches (`taskferry_stream_next_batch`: up to 64 ready items per call, 16 for items that own Rust
+  memory); buffered items stay native until `MoveNextAsync` converts them, and an early break frees the rest.
 - **Completion callbacks take `*const FfiOutcome<T>`** (type-erased pointer) so a single non-generic
   `[UnmanagedCallersOnly]` method serves every `T` (such methods cannot be generic).
 - **C# mirrors `FfiOwnedSlice` / `FfiReadOnlySlice` are non-generic** (their layout does not depend on `T`).

@@ -16,9 +16,10 @@ namespace Taskferry.Runtime;
 /// Tokio worker, a blocking-pool thread, or the .NET thread inside a synchronous call. Delegates
 /// must be thread-safe and should return quickly; a delegate that blocks also blocks that Rust
 /// thread (and a blocked Tokio worker delays other Rust tasks).</para>
-/// <para>Exceptions: an exception thrown by the delegate never propagates into Rust. The
-/// trampoline catches it and raises <see cref="UnhandledException"/> (or writes it to standard
-/// error when nothing is subscribed); the Rust call then returns normally.</para>
+/// <para>Exceptions: an exception thrown by an <c>Action</c> (Rust <c>Callback&lt;A&gt;</c>) never propagates
+/// into Rust. The trampoline catches it and raises <see cref="UnhandledException"/> (or writes it to standard
+/// error when nothing is subscribed); the Rust call then returns normally. A <c>Func</c> (Rust <c>Func&lt;A, R&gt;</c>)
+/// exception is returned to Rust as an error instead, and is not raised here.</para>
 /// </remarks>
 public static unsafe class RustCallbacks
 {

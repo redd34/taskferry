@@ -19,8 +19,9 @@
 //! thread, or the .NET thread inside a synchronous call. .NET attaches unknown threads on
 //! first use. The delegate must therefore be thread-safe and should return quickly (it blocks
 //! that thread, and a blocked Tokio worker stalls other tasks). A managed exception thrown by
-//! the delegate never reaches Rust: the trampoline catches it and reports it through
-//! `RustCallbacks.UnhandledException`; `call` then returns normally.
+//! a [`Callback`] delegate never reaches Rust: the trampoline catches it and reports it through
+//! `RustCallbacks.UnhandledException`; `call` then returns normally. A [`Func`] returns the
+//! exception to Rust as an `Err(CallbackError)` instead.
 
 use std::ffi::c_void;
 use std::marker::PhantomData;

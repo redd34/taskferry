@@ -8,7 +8,7 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **W2 — Test on .NET 8.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target `net8.0;net9.0`;
   `verify.sh` runs the suite and the NativeAOT publish on both (84/84 on each, macOS arm64, 2026-12-11).
   CI is configured for Linux x64/arm64, macOS arm64/x64 and Windows x64; the workflow as it stands on this branch
-  has not run on GitHub yet (BUGS B14). `samples/QuickStart` is still `net9.0` only: multi-targeting it is not
+  is green on GitHub (PR #2). `samples/QuickStart` is still `net9.0` only: multi-targeting it is not
   a one-line change, because `dotnet run` / `dotnet publish` then need `-f` in `verify.sh`, the README quick
   start and the CI `packages` job.
 - **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 25
@@ -42,9 +42,10 @@ Status of the four phases and the deliberate deviations from the original spec a
   `TASKFERRY_WORKER_THREADS` / `TASKFERRY_MAX_BLOCKING_THREADS`, and `RustLibrary.ConfigureRuntime` from .NET. A
   `#[dotnet_export]` function cannot configure its own runtime, because every exported call starts it. The C#
   namespace is configurable too (`namespace = ..`, `TaskferryNamespace`).
-- **F5 — Batched stream pulls.** Done for primitive and record items (`taskferry_stream_next_batch`, up to
-  64 ready items per native call; see BUGS B10). Streams of `String` / `Vec<T>` / `Option` items still pull
-  one item per call (with an inline fast path when the item is ready).
+- **F5 — Batched stream pulls.** Done for every item type (`taskferry_stream_next_batch`): up to 64 ready
+  primitive / record / enum / `bool` items per native call, up to 16 for items that own Rust memory (`String`,
+  `Vec<T>`, `Option<..>` of those, `Vec<String>`). Buffered items stay native until consumed; an early break
+  returns the rest to Rust (BUGS B10).
 - **F6 — Stream item ownership.** Streams of `Vec<T>` hand the consumer one `IMemoryOwner<T>` per
   item that it must dispose; nothing enforces this. Opt-in leak tracking (`RustDiagnostics.TrackLeaks`) now reports
   undisposed owners, stream items included, with their creation stack.
@@ -54,8 +55,36 @@ Status of the four phases and the deliberate deviations from the original spec a
   - **Async callbacks**: `Func<A, ValueTask>` awaited from a Rust future. Skipped as risky so far.
   - `Func` returning `Option<R>` or `Vec<T>`.
   - Callbacks inside records or `Option`, and as return types.
+  - A `Func` exception reaches Rust as `"type: message"` only; its stack trace is not passed.
+  - Generator: `CallbackShape` and `FuncShape` duplicate about 12 lines of argument lowering, and `CallbackShape`
+    embeds its argument struct in the trampoline source (a second consumer of the same name would hit CS0102);
+    share one helper that keys argument structs by name, as `FuncShape` does.
+- **F8 — Objects, remaining.** Exported objects as stream items (TFY008), in `Vec` / slices, in records, in
+  callbacks; `Option<&T>` / `Option<Arc<T>>` parameters. `Taskferry.AotSmoke` does not exercise objects yet.
+- **F9 — `bool` elements.** `bool` slice / `Vec` elements are rejected by the parser; `IntoFfi for Vec<T: FfiField>`
+  now covers `Vec<bool>` on the Rust side but there is no C# mapping, so guard it if the parser ever allows it.
   - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;
     `__tfy_fn_3u323i32`, return type last), so they no longer collide.
+
+## Performance
+
+Leads found while measuring wave 3 (`HotPathBenchmarks`; see [TESTING.md](TESTING.md)). Not yet done:
+
+- **H1 — Box per async call.** `task_bridge::spawn_task_with` boxes every future (`Box::pin(Bridged{..})`, about
+  200 B native) even when the inline first poll is ready. Now the largest remaining async-call cost.
+- **H2 — Panic catch per stream item.** `stream_bridge::poll_ready` wraps every ready item in `catch()` (panic-hook
+  check plus two thread-local updates); catching once per batch would save a few ns per item.
+- **H3 — Zeroed outcome per sync call.** Generated sync shims initialise a 120 B+ `FfiOutcome` with `= default`
+  on every call; `Unsafe.SkipInit` may save a couple of ns (not measured).
+- **H4 — Empty `FfiError` on success.** Rust writes an empty error into every success outcome (about 3 ns);
+  removing it needs an ABI change, so batch it with the next ABI bump.
+- **H5 — Batch size for owned stream items.** 16 for items that own Rust memory (64 for plain values) is
+  reasoned, not measured.
+- **H6 — Stale benchmark tables.** The full `./scripts/bench.sh` suite (`CallOverheadBenchmarks`,
+  `BufferBenchmarks`, `StreamBenchmarks`) has not been re-run since ABI 3; README / TESTING tables predate it. Re-run on
+  a quiet machine (wave-3 numbers were taken under load average 6–50).
+- **H7 — Unused enumerator.** `RustAsyncEnumerator<TNative, T, TConv>` (one item per pull) is public and tested but
+  generated code no longer uses it; it still copies the whole outcome in `Deliver`. Remove or keep deliberately.
 
 ## Packaging
 

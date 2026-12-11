@@ -38,11 +38,15 @@ once, while the body runs to completion in the background and its result is drop
 inputs are copied into the body for that reason (no zero-copy input on blocking methods).
 
 ### B10 — Batched stream pulls read ahead
-Streams of primitives and records are pulled with `taskferry_stream_next_batch`: one native call
-takes up to 64 items that are already ready. The stream is therefore polled past the item the
-consumer asked for (bounded prefetch of ready items, never waiting for more). Side effects of
-producing those items happen early, and items fetched but not consumed before an early break are
-dropped. The first item of a batch still waits normally, so backpressure on pending items holds.
+Every stream is pulled with `taskferry_stream_next_batch`: one native call takes the items that are
+already ready, up to 64 (primitives, records, enums, `bool`) or 16 (items that own Rust memory: `String`,
+`Vec<T>`, `Option` of those, `Vec<String>`). The stream is therefore polled past the item the consumer
+asked for (bounded prefetch of ready items, never waiting for more). Side effects of producing those items
+happen early, and a stream that produces large buffers synchronously can have up to 16 of them alive at
+once. Items fetched but not consumed before an early break are dropped: buffered items stay native values
+owned by the enumerator until `MoveNextAsync` converts them, and `DisposeAsync` (or a pull completing after
+it) returns the rest to Rust. The first item of a batch still waits normally, so backpressure on pending
+items holds.
 
 ### B13 — Removing a crate's last export leaves a stale manifest fragment
 The manifest is merged from per-crate fragments, and nothing runs the macro for a crate that no
@@ -82,13 +86,6 @@ installing your own hook. Related details:
 - `SetBacktraceCapture` / `set_backtrace_capture` is process-wide: it overrides `RUST_BACKTRACE` /
   `TASKFERRY_BACKTRACE` until `ResetBacktraceCapture` / `reset_backtrace_capture` (fixed, see below).
 
-### B18 — The default context pool still allocates past its bound
-The pool is now configurable and grows on demand (B11 below), but the default bound is unchanged
-(2 × `ProcessorCount`, clamped to 8–64, per async signature). With defaults, 1,000 calls of one signature in
-flight still allocate about 189 B per call beyond the bound (`AsyncNoopPipelined`). Raise
-`RustTaskBridge.MaxPooledContexts` / `TASKFERRY_MAX_POOLED_CONTEXTS` to the expected concurrency. Pool
-statistics are summed over all signatures and `HighWater` never resets.
-
 ### B19 — `EncodeBatch` has poor tail latency under concurrent callers
 The example's `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` run each batch on rayon's shared pool,
 which does not schedule concurrent batches fairly. In the showcase run, 64 concurrent batch callers saw a
@@ -101,6 +98,41 @@ process and its threads are still running when the test harness exits. Miri ther
 leaks; leaks are covered only by the .NET suite's counters (`LiveBuffers`, live handles, in-flight calls).
 Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the .NET side.
 
+### B21 — Two exported types with the same name in one library can bind to the wrong C# type
+**Severity: high (possible memory corruption).** The generator keys its type table by the bare Rust name
+(`dotnet/Taskferry.Generator/BindingGenerator.cs`, the `types` dictionary), so two `#[dotnet_export]` records,
+enums or structs named alike in different namespaces or crates of one library silently overwrite each other: a
+parameter `Point` may be lowered with the other `Point`'s C# struct, and the load-time layout check only compares
+each struct with its own Rust twin. Within one crate, same-named records in different modules also overwrite each
+other's manifest fragment (`crates/taskferry-macros/src/codegen_meta.rs`, stems like `{name}.record`), so one of them
+silently disappears. TFY007 only catches same-namespace clashes. Found by two wave-3 agents independently.
+
+### B22 — Some misuse is caught only by the C# generator
+The macro sees one item at a time, so a stream of exported objects, or returning a struct exported by a different
+library, compiles in Rust and is reported only when the C# generator runs (TFY008 / TFY006).
+
+### B23 — Delegates can still run after `ProcessExit`
+B17's fix skips callback *releases* after `AppDomain.ProcessExit`; Rust can still *invoke* a `Callback` / `Func`
+delegate from a Tokio thread while .NET shuts down. B15 (a callback blocks the calling Rust thread) applies to
+`Func` exactly as to `Callback`.
+
+### B24 — A stream batch aborted after it was filled leaks its items (shutdown only)
+`crates/taskferry-core/src/stream_bridge.rs`, slow-path batch work: if the Tokio task is aborted (runtime shutdown)
+after `fill` wrote items into the batch, the guard reports aborted and those items are never freed.
+
+### B25 — Lowering `MaxPooledContexts` does not free idle contexts
+Contexts already idle in a pool are trimmed only as they are rented and returned, so an idle process never gives
+the memory back after the bound is lowered. Pool statistics are still summed over all signatures.
+
+### B26 — .NET threads stay inside the Tokio context after their first call
+A .NET thread outside any Tokio context enters the runtime once and stays entered (a wave-3 hot-path win, about
+10 ns per sync call). `Handle::try_current()` therefore succeeds on such threads afterwards, and each one holds one
+runtime-handle reference until it exits.
+
+### B27 — A user type named `Func` or `Callback` cannot be a parameter
+`crates/taskferry-macros/src/parser.rs` (`NOT_NAMED`) treats those names as the callback types, so a
+`#[dotnet_export]` record or enum with either name is not accepted as a parameter.
+
 ## Fixed
 
 | Bug | Fix | Covered by |
@@ -111,7 +143,8 @@ Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the 
 | B3: a dropped Rust task reported "cancelled" even when nobody cancelled | A `CompletionGuard` dropped without completing reports `CODE_ABORTED` (5), which .NET turns into `RustFfiException { Code = Aborted }` unless the caller's token was cancelled (ABI 3) | `task_bridge::tests::dropped_guard_fires_aborted_once`, `aborted_task_resolves_as_aborted_not_cancelled`; `ErrorReportingTests.AbortedTask_IsNotACancellation`, `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` |
 | B4: Rust panics printed to stderr and carried no location or backtrace | A panic hook, chained to the previous one, records the location and (when enabled) a backtrace while a shim runs and keeps caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` restores the output); `RustFfiException.RustLocation` / `RustBacktrace`. See B16 for a hook installed later | `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics`, `hook_prints_shim_panics_when_asked_and_captures_backtraces`, `caught_panics_carry_their_location`; `ErrorReportingTests.SyncPanic_CarriesLocation`, `AsyncPanic_CarriesLocation`, `StreamPanic_CarriesLocation`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
 | B6: layout-parity tests were 64-bit only | Rust and C# expectations written in terms of pointer size and `f64` alignment; Rust side checked for `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` under Miri. Covered by the CI `x86` job (win-x86 .NET, green on GitHub) | `memory::tests::layout_matches_csharp` (Miri i686), `types_ops::tests::record_layouts`, `callback_ops::tests::callback_arg_layouts`; `LayoutParity`, `OptionLayoutParity`, `RecordLayoutParity`, `CallbackTests.LayoutParity`; `assurance.yml` `x86` |
-| B11: the context pool allocated once it was exhausted, with a fixed size | The bound is configurable (`RustTaskBridge.MaxPooledContexts`, runtimeconfig `Taskferry.MaxPooledContexts`, `TASKFERRY_MAX_POOLED_CONTEXTS`) and pools grow on demand up to it. With 1024, 1,000 calls in flight allocate 0 B per call (`AsyncNoopPipelined` 260 ns / 189 B to 162 ns / 0 B). The default is unchanged (B18) | `RuntimeConfigTests.ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` |
+| B18: the default context pool bound (2 × `ProcessorCount`, clamped to 8–64) still allocated under high concurrency, and `HighWater` never reset | Default bound raised to 1024 per signature (`RustTaskBridge.DefaultMaxPooledContexts`); pools still grow only as far as concurrency demands, so the bound costs nothing until reached and at most about 0.2 MB per signature (0.7 MB once string arguments were passed) at it. `RustDiagnostics.ResetPoolStats()` zeroes the counters. `AsyncNoopPipelined` (1,000 in flight): 189 B per call to 0 B. Statistics are still summed over all signatures | `RuntimeConfigTests.ContextPool_DefaultBound_Holds1000InFlightCalls_AndStatsReset` |
+| B11: the context pool allocated once it was exhausted, with a fixed size | The bound is configurable (`RustTaskBridge.MaxPooledContexts`, runtimeconfig `Taskferry.MaxPooledContexts`, `TASKFERRY_MAX_POOLED_CONTEXTS`) and pools grow on demand up to it. With 1024, 1,000 calls in flight allocate 0 B per call (`AsyncNoopPipelined` 260 ns / 189 B to 162 ns / 0 B). The default was raised later (B18) | `RuntimeConfigTests.ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` |
 | B12: `Option<String>` parameters allocated a `byte[]` per call | Encoded with `Utf8Arg` (stack or pooled buffer), like `&str` | `StringAndEnumSurfaceTests.OptionalStrings_NullEmptyShortAndLong_RoundTrip`; generator `OptionParameters_PassAFlagAndAValue` |
 | B1: editor tooling and `cargo check` / `test` / `clippy` could write a stale or mismatched manifest | Manifest written only for real builds (rustc `--emit` with `link`, no `--test`, a library crate type), next to the artifact in `<target>/[<triple>/]<profile>/`; `--target-dir` honoured; fragment merge under a lock; exports resolved lazily per method | `codegen_meta::tests::non_shipping_invocations_write_nothing`, `cargo_build_writes_next_to_artifact`, `publish_merges_fragments_under_a_lock`; `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` |
 | S1: a borrowed parameter with a named lifetime (`&'static [u8]`) let safe code keep .NET-pinned memory | Named lifetimes on borrowed params and `&'a self` rejected; shims borrow through a local `()` scope, so `'static` cannot be inferred | trybuild `static_slice_param`, `static_str_param`, `async_static_slice_param`, `lifetime_generic` |
