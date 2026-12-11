@@ -167,14 +167,14 @@ pub async fn catch_future<F: Future>(fut: F) -> Result<F::Output, RustError> {
 /// The body runs inside the Tokio context, so constructors, sync methods and
 /// stream-open methods may `tokio::spawn` (e.g. an mpsc producer feeding a stream).
 pub fn catch_sync<R: IntoFfi, F: FnOnce() -> RustResult<R>>(f: F) -> FfiOutcome<R::Ffi> {
-    let _context = crate::runtime::runtime().enter();
+    let _context = crate::runtime::enter();
     FfiOutcome::from_result(catch(f).and_then(|r| r))
 }
 
 /// Runs teardown code that may execute user `Drop` impls on a .NET thread:
 /// inside the Tokio context (so drops may spawn) and with panics contained.
 pub fn guarded_drop(f: impl FnOnce()) {
-    let _context = crate::runtime::runtime().enter();
+    let _context = crate::runtime::enter();
     if let Err(e) = catch(f) {
         let at = e.location.as_deref().unwrap_or("unknown location");
         eprintln!("taskferry: panic during drop at {at}: {}", e.message);

@@ -65,7 +65,10 @@ First public release.
 - Records implement `FfiField` instead of `FfiPrimitive`; by-value records cross as `MaybeUninit<Record>` (same
   C ABI).
 - The context pool is a lock-protected stack that grows on demand up to its bound, behind the lock-free single
-  slot. The default bound is unchanged.
+  slot. The default bound is 1024 per async signature (was 2 × `ProcessorCount`, clamped to 8–64);
+  `RustTaskBridge.DefaultMaxPooledContexts`, `RustDiagnostics.ResetPoolStats()`.
+- `RustBatchAsyncEnumerator<T>` became `RustBatchAsyncEnumerator<TNative, T, TConv>` (it now serves every stream);
+  generated stream methods no longer use `RustAsyncEnumerator<TNative, T, TConv>`, which remains for one-item pulls.
 - The example uses `tokenizers` 0.23.2 (was 0.21) and `encode_fast`; its counting allocator is striped per thread.
 
 ### Performance
@@ -74,8 +77,12 @@ First public release.
   already-cancelled token returns without native work.
 - Async bodies are polled once inline: a future that is already ready completes synchronously without a Tokio task.
   The synchronous prefix of an async body runs on the caller's thread.
-- Streams: inline fast path for ready items; streams of primitives and records are pulled in batches of up to 64
-  ready items per native call.
+- Streams: inline fast path for ready items; every stream is pulled in batches of ready items (up to 64 per native
+  call, 16 for `String` / `Vec<T>` / `Option` / `Vec<String>` items, which are converted as they are consumed).
+- A .NET thread enters the Tokio runtime context once and stays in it, instead of on every call (`Runtime::enter`
+  takes a mutex shared by all threads).
+- Async completions and batch pulls read the outcome in place instead of copying it (the error part is read only
+  on failure).
 - `&str` arguments: a native buffer for async calls, `stackalloc` / `ArrayPool` for sync calls.
 
 ### Fixed (pre-release audit)

@@ -733,10 +733,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
         if (kind == "stream")
         {
             string argNames = string.Join(", ", decls.Select(d => d.Substring(d.LastIndexOf(' ') + 1)));
-            // Primitive items need no conversion: pull them in batches into a native buffer.
-            string enumerator = r.Conv == $"{Rt}IdentityConverter<{r.Native}>"
-                ? $"{Rt}RustBatchAsyncEnumerator<{r.Native}>"
-                : $"{Rt}RustAsyncEnumerator<{r.Native}, {r.Managed}, {r.Conv}>";
+            // Items are pulled in batches into a native buffer and converted as they are consumed.
+            string enumerator = $"{Rt}RustBatchAsyncEnumerator<{r.Native}, {r.Managed}, {r.Conv}>";
             sb.Append($$"""
 
                 {{doc}}    public {{mod}}async global::System.Collections.Generic.IAsyncEnumerable<{{r.Managed}}> {{member}}({{string.Join(", ", decls.Concat(new[] { $"[global::System.Runtime.CompilerServices.EnumeratorCancellation] {Token} {ct} = default" }))}})

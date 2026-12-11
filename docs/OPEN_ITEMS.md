@@ -37,9 +37,10 @@ Status of the four phases and the deliberate deviations from the original spec a
   `TASKFERRY_WORKER_THREADS` / `TASKFERRY_MAX_BLOCKING_THREADS`, and `RustLibrary.ConfigureRuntime` from .NET. A
   `#[dotnet_export]` function cannot configure its own runtime, because every exported call starts it. The C#
   namespace is configurable too (`namespace = ..`, `TaskferryNamespace`).
-- **F5 — Batched stream pulls.** Done for primitive and record items (`taskferry_stream_next_batch`, up to
-  64 ready items per native call; see BUGS B10). Streams of `String` / `Vec<T>` / `Option` items still pull
-  one item per call (with an inline fast path when the item is ready).
+- **F5 — Batched stream pulls.** Done for every item type (`taskferry_stream_next_batch`): up to 64 ready
+  primitive / record / enum / `bool` items per native call, up to 16 for items that own Rust memory (`String`,
+  `Vec<T>`, `Option<..>` of those, `Vec<String>`). Buffered items stay native until consumed; an early break
+  returns the rest to Rust (BUGS B10).
 - **F6 — Stream item ownership.** Streams of `Vec<T>` hand the consumer one `IMemoryOwner<T>` per
   item that it must dispose; nothing enforces this. Opt-in leak tracking (`RustDiagnostics.TrackLeaks`) now reports
   undisposed owners, stream items included, with their creation stack.

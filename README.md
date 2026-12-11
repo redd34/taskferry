@@ -142,8 +142,8 @@ Key guarantees, each with the test that covers it (details in [docs/TESTING.md](
 - **Cancellation aborts the Rust future** rather than just abandoning the `Task`
   (`StreamingAndCancelTests.TaskCancellation_AbortsRustFutureImmediately`).
 - **Backpressure:** streams are pulled by `MoveNextAsync`, and leaving `await foreach` drops the Rust stream
-  (`StreamingAndCancelTests.EarlyBreak_DropsRustStreamWithin50ms`, measured about 0.1 ms). Streams of primitives
-  and records read ahead only items that are already ready, up to 64 per native call
+  (`StreamingAndCancelTests.EarlyBreak_DropsRustStreamWithin50ms`, measured about 0.1 ms). Streams read ahead
+  only items that are already ready, up to 64 per native call (16 for strings and vectors)
   ([BUGS.md](docs/BUGS.md), B10).
 
 Where the code runs: an async body is polled once on the calling thread before anything is spawned, so a future
@@ -343,7 +343,10 @@ it is always genuinely pending: these rows include the Tokio wake-up and the .NE
 which an async call whose future is already ready avoids (see the no-op row above).
 
 Streams: `Taskferry_StreamU32` yields 10,000 ready `u32` items at 30.6 ns per item with no managed allocation
-(batched pulls).
+(batched pulls). Streams of `String` / `Vec<T>` / `Option` items are batched too: on a later, loaded run
+(`HotPathBenchmarks`, A/B against the previous build) a ready `String` item went from about 255 to 146 ns and a
+16-byte `Vec<u8>` item from 200 to 107 ns; the same run measured sync calls about 9 ns faster and 1,000 pipelined
+async calls allocation-free with the new default context pool bound ([TESTING.md](docs/TESTING.md#benchmarks)).
 
 How to read this: the synchronous bridge costs about 19 ns over a raw P/Invoke for a no-op. An async call whose
 Rust future is already complete costs about 100 ns and no managed allocation, because it is polled inline and
