@@ -74,17 +74,16 @@ Status of the four phases and the deliberate deviations from the original spec a
 
 Leads found while measuring wave 3 (`HotPathBenchmarks`; see [TESTING.md](TESTING.md)). Not yet done:
 
-- **H1 — Box per async call.** `task_bridge::spawn_task_with` boxes every future (`Box::pin(Bridged{..})`, about
-  200 B native) even when the inline first poll is ready. Now the largest remaining async-call cost.
-- **H2 — Panic catch per stream item.** `stream_bridge::poll_ready` wraps every ready item in `catch()` (panic-hook
-  check plus two thread-local updates); catching once per batch would save a few ns per item.
-- **H4 — Empty `FfiError` on success.** Rust writes an empty error into every success outcome (about 3 ns);
-  removing it needs an ABI change, so batch it with the next ABI bump.
 - **H5 — Batch size for owned stream items.** 16 for items that own Rust memory (64 for plain values) is
   reasoned, not measured.
 - **H6 — Stale benchmark tables.** The full `./scripts/bench.sh` suite (`CallOverheadBenchmarks`,
   `BufferBenchmarks`, `StreamBenchmarks`) has not been re-run since ABI 3; README / TESTING tables predate it. Re-run on
   a quiet machine (wave-3 numbers were taken under load average 6–50).
+- **H8 — Second allocation on the pending path.** A pending inline-polled call still allocates twice (its task
+  allocation, then Tokio's task cell holding the pointer). Removing it needs a hand-rolled task (own header +
+  waker that reschedules onto Tokio) and is dwarfed by the 12–18 µs Tokio / thread-pool hop.
+- **H9 — `#[taskferry(blocking)]` is polled inline for nothing.** It is always pending at once; the generated
+  shim could call the "known to pend" path (one allocation, no inline poll). Needs a macro change.
 
 Done in `wave4-dotnet`:
 
@@ -94,6 +93,11 @@ Done in `wave4-dotnet`:
 - **H7 — Unused enumerator.** `RustAsyncEnumerator<TNative, T, TConv>` was removed (0.1.0 is unreleased) with
   `RustStreamCursor.Next` and the `taskferry_stream_next` lookup; its N1 / N5 tests run against the batch
   enumerator. The Rust export `taskferry_stream_next` stays (used by Rust tests).
+- Resolved (branch `wave4-hotpath`, numbers in [TESTING.md](TESTING.md)): **H1** an async call that completes
+  in its inline first poll reuses a per-thread spare task allocation (no `malloc` / `free`); a call known to
+  pend (stream slow path) is spawned without a separate `Box`. **H2** one panic `catch` per stream batch instead
+  of one per item. **H4** the error part of a success outcome is left uninitialised (`MaybeUninit<FfiError>`;
+  no ABI change, .NET reads it only on failure).
 
 ## Packaging
 

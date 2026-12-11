@@ -119,6 +119,11 @@ First public release.
 - `&str` arguments: a native buffer for async calls, `stackalloc` / `ArrayPool` for sync calls.
 - Generated sync methods are `[SkipLocalsInit]` and do not zero their outcome or `stackalloc` buffers (about
   2–5 ns per call).
+- An async call that completes during its inline first poll reuses a per-thread spare task allocation instead of
+  boxing its future (no native allocation per call); stream pulls known to pend are spawned without an extra `Box`.
+- Batched stream pulls catch panics once per batch instead of once per item.
+- Success outcomes leave the error part uninitialised (`FfiOutcome::err` is `MaybeUninit<FfiError>`, read it with
+  `FfiOutcome::error()`; same layout, no ABI change). `FfiError::none` was removed.
 
 ### Fixed (pre-release audit)
 
@@ -141,6 +146,8 @@ First public release.
   exported item with an already used name in the same crate with a compile error (BUGS B21).
 - A `#[dotnet_export]` record or enum named `Func` or `Callback` can be a parameter (BUGS B27).
 - `&[bool]` / `Vec<bool>` get a dedicated compile error instead of the generic unsupported-type one.
+- A batched stream pull whose cursor was freed meanwhile could turn a panicking stream `Drop` into a failed pull and
+  leak the items already written to the .NET buffer; the pull now succeeds and the panic goes to stderr (BUGS B24).
 - See [docs/BUGS.md](docs/BUGS.md) for the per-issue record and regression tests.
 
 ### Infrastructure

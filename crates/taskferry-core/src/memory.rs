@@ -334,18 +334,6 @@ fn owned_string(s: String) -> FfiString {
     }
 }
 
-impl FfiError {
-    pub fn none() -> Self {
-        Self {
-            code: 0,
-            error_code: 0,
-            message: FfiOwnedSlice::empty(),
-            location: FfiOwnedSlice::empty(),
-            backtrace: FfiOwnedSlice::empty(),
-        }
-    }
-}
-
 impl From<RustError> for FfiError {
     fn from(e: RustError) -> Self {
         Self {
@@ -359,12 +347,13 @@ impl From<RustError> for FfiError {
 }
 
 /// Tagged union for `Result<T, E>`. `value` is only initialized when `is_ok == 1`
-/// (zeroed otherwise); `err` is only meaningful when `is_ok == 0`.
+/// (zeroed otherwise); `err` is only initialized when `is_ok == 0` (left uninitialised on
+/// success, which saves writing an empty 104-byte error per call: .NET reads it only on failure).
 #[repr(C)]
 pub struct FfiOutcome<T> {
     pub is_ok: u8,
     pub value: MaybeUninit<T>,
-    pub err: FfiError,
+    pub err: MaybeUninit<FfiError>,
 }
 
 impl<T> FfiOutcome<T> {
@@ -372,15 +361,20 @@ impl<T> FfiOutcome<T> {
         Self {
             is_ok: 1,
             value: MaybeUninit::new(value),
-            err: FfiError::none(),
+            err: MaybeUninit::uninit(),
         }
     }
     pub fn err(e: RustError) -> Self {
         Self {
             is_ok: 0,
             value: MaybeUninit::zeroed(),
-            err: e.into(),
+            err: MaybeUninit::new(e.into()),
         }
+    }
+    /// The error of a failed outcome; `None` on success.
+    pub fn error(&self) -> Option<&FfiError> {
+        // SAFETY: `err` is initialised exactly when `is_ok == 0` (see the constructors).
+        (self.is_ok == 0).then(|| unsafe { self.err.assume_init_ref() })
     }
     pub fn cancelled() -> Self {
         Self::err(RustError::cancelled())

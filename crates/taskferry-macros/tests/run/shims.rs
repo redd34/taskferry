@@ -61,16 +61,17 @@ impl Probe {
 type Seen = (u8, i32, u32, String);
 
 fn seen(o: &FfiOutcome<u32>) -> Seen {
-    let msg = &o.err.message;
-    let msg = if msg.ptr.is_null() {
-        String::new()
-    } else {
+    let msg = match o.error() {
         // SAFETY: an error message is a live UTF-8 buffer owned by the outcome (leaked here).
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(msg.ptr, msg.len) }).into_owned()
+        Some(e) if !e.message.ptr.is_null() => String::from_utf8_lossy(unsafe {
+            std::slice::from_raw_parts(e.message.ptr, e.message.len)
+        })
+        .into_owned(),
+        _ => String::new(),
     };
     // SAFETY: `value` is initialized when `is_ok == 1`.
     let value = if o.is_ok == 1 { unsafe { o.value.assume_init() } } else { 0 };
-    (o.is_ok, o.err.code, value, msg)
+    (o.is_ok, o.error().map_or(0, |e| e.code), value, msg)
 }
 
 unsafe extern "C" fn record(state: *mut c_void, outcome: *const c_void) {
