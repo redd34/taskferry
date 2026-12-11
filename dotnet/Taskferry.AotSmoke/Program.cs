@@ -49,6 +49,25 @@ using (var types = TypeOps.Create())
 }
 if (TaskferryExample.Geometry.Geo.Distance(new Point(0, 0), new Point(3, 4)) != 5) return Fail("free function");
 
+// Callbacks: inline, from Tokio workers, and with a string argument; string arrays; enums in records.
+using (var callbacks = CallbackOps.Create())
+{
+    uint inline = 0;
+    callbacks.CountTo(4, v => inline += v);
+    if (inline != 6) return Fail("inline callback");
+    long fanned = 0;
+    if (await callbacks.FanOutAsync(v => Interlocked.Add(ref fanned, v), 100, 4) != 100 || fanned != 4950) return Fail("callback from Tokio");
+    string? greeting = null;
+    callbacks.Greet("AOT", s => greeting = s);
+    if (greeting != "Hello, AOT!") return Fail("string callback");
+}
+if (Taskferry.Runtime.RustCallbacks.LiveCallbacks != 0) return Fail("callback not released");
+using (var surface = SurfaceOps.Create())
+{
+    if (surface.Join(["a", "b"], "+") != "a+b") return Fail("string array");
+    if (surface.Reshape(new Pixel(new Point(1, 1), Shape.Circle, 1), Shape.Square).Shape != Shape.Square) return Fail("enum in record");
+}
+
 Console.WriteLine("AOT OK");
 return 0;
 

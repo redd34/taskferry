@@ -1,23 +1,25 @@
 # Test report
 
-Last full run: **2026-11-29**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `audit-fixes`. Result: all checks passed.
+Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
+`./scripts/verify.sh`, on branch `next-wave`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 19, `taskferry-macros` 7, `taskferry-example` 2) | 28 | 28 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 22 compile-fail + 2 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 53 | 53 |
-| `Taskferry.Tests` on net9.0 | 53 | 53 |
-| `Taskferry.Generator.Tests` (16 facts, 3 theories with 25 cases) | 41 | 41 |
+| Rust unit tests (`taskferry-core` 33, `taskferry-macros` 8, `taskferry-example` 8) | 49 | 48 (1 ignored: the child-process helper `hook_child`) |
+| Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 25 compile-fail + 3 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 84 | 84 |
+| `Taskferry.Tests` on net9.0 | 84 | 84 |
+| `Taskferry.Generator.Tests` | 46 | 46 |
 | Quick-start sample (`samples/QuickStart`) | 1 | 1 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)). The last CI results on
 GitHub are from commit `73cd4c1` (2026-11-26, before the audit), green on Ubuntu x64, macOS arm64 and Windows x64.
 The current workflow adds Linux arm64, macOS x64, .NET 8, a package-consumer job and MSRV / rustfmt / clippy
-jobs; it has not run on GitHub yet ([BUGS.md](BUGS.md), B14). Not run anywhere: 32-bit targets, Miri, ASan
-([OPEN_ITEMS.md](OPEN_ITEMS.md), W6).
+jobs; it has not run on GitHub yet ([BUGS.md](BUGS.md), B14). Miri and ASan: see [Assurance](#assurance) and
+[ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-11). 32-bit: the Rust layouts are verified under Miri for
+i686; the win-x86 CI job has not run yet.
 
 ## What each area protects
 
@@ -37,7 +39,7 @@ flowchart TB
     R1 --> T1["LayoutParity, RecordLayoutParity<br/>layout_matches_csharp, record_layouts"]
     R2 --> T2["GcCompactionTorture_10kCallsPendingAtOnce<br/>AsyncInput_IsPinnedWithoutCopy_AcrossCompactingGcs"]
     R3 --> T3["MidFlightDispose_500PendingCalls_KeepRustStateAlive"]
-    R4 --> T4["dropped_guard_fires_cancelled_once<br/>CancellationRacingCompletion_10k_NoCrashNoLeak"]
+    R4 --> T4["dropped_guard_fires_aborted_once<br/>CancellationRacingCompletion_10k_NoCrashNoLeak"]
     R5 --> T5["AsyncPanic / SyncPanic tests<br/>panicking_stream_is_dropped_and_later_pulls_end"]
     R6 --> T6["TaskCancellation_AbortsRustFutureImmediately"]
     R7 --> T7["EarlyBreak_DropsRustStreamWithin50ms<br/>StreamCancellation_DuringPendingPull_..."]
@@ -54,24 +56,41 @@ The key tests were checked to fail when the property they protect is removed (do
 | Unpin the async input before the Rust future finishes | `GcCompactionTorture_10kCallsPendingAtOnce` fails (corrupted checksums) or the process crashes |
 | Drop the `Arc` clone in the async shim | `MidFlightDispose_500PendingCalls_KeepRustStateAlive` fails |
 | Remove `RunContinuationsAsynchronously` | `Continuations_DoNotRunOnTokioWorkers` fails |
+| Rust never releases a callback delegate (`Handle::drop` skips `release`) | 8 of 9 `CallbackTests` fail |
+| Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
+| Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (28)
+## Rust unit tests (49)
 
 | Test | Verifies |
 |---|---|
-| `memory::tests::layout_matches_csharp` | Sizes and field offsets of every `#[repr(C)]` core type (the same numbers are asserted in C#; 64-bit only) |
+| `memory::tests::layout_matches_csharp` | Sizes and field offsets of every `#[repr(C)]` core type, in terms of the pointer size P and the `f64` alignment (any pointer size; the same rules are asserted in C#). `FfiError` is 8 + 12P |
+| `memory::tests::error_codes_and_details_reach_the_ffi_error` | `ErrorCode` / `with_code`, location and backtrace reach `FfiError` |
 | `memory::tests::string_vec_round_trips` | `Vec<String>` to the C-ABI string array and back |
 | `memory::tests::option_values_and_bool_validation` | `FfiOption` encoding; bytes other than 0 / 1 are rejected as `bool` |
-| `memory::tests::borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null` | `FfiReadOnlySlice::borrow` (S3) |
-| `memory::tests::borrow_str_validates_utf8` | `borrow_str` rejects invalid UTF-8 |
+| `memory::slice_tests::borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null` | `FfiReadOnlySlice::borrow` (S3) |
+| `memory::slice_tests::borrow_str_validates_utf8` | `borrow_str` rejects invalid UTF-8 |
+| `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
+| `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
+| `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
+| `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
+| `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
 | `panic::tests::catch_sync_runs_inside_the_tokio_context` | Sync methods can use `tokio::spawn` (R1) |
 | `panic::tests::catch_sync_converts_panics` | A sync panic becomes a panic error |
+| `panic::tests::caught_panics_carry_their_location` | The panic location reaches the error (B4) |
+| `panic::tests::a_panic_the_body_catches_itself_leaves_nothing_behind` | A panic the body catches itself leaves no captured location behind |
+| `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics` | Child process: shim panics are silent, other panics reach the previous hook (B4) |
+| `panic::tests::hook_prints_shim_panics_when_asked_and_captures_backtraces` | Child process: `TASKFERRY_PANIC_STDERR=1`, `TASKFERRY_BACKTRACE` |
+| `panic::tests::hook_child` | Ignored; the body the two `hook_*` tests run in a child process |
 | `runtime::tests::cell_is_shared_and_released_once_by_each_side` | `CancelCell` hand-off between Rust and .NET |
+| `runtime::tests::thread_counts_parse_positive_integers_only` | `TASKFERRY_WORKER_THREADS` / `TASKFERRY_MAX_BLOCKING_THREADS` parsing |
+| `runtime::tests::env_vars_size_the_default_builder` | The environment variables reach the builder |
 | `stream_bridge::tests::panicking_stream_is_dropped_and_later_pulls_end` | A panicking stream is dropped; the panic is reported once, then end-of-stream (R4) |
 | `stream_bridge::tests::ready_items_resolve_inline_and_pending_ones_on_tokio` | Inline fast path for ready stream items |
 | `stream_bridge::tests::batches_take_ready_items_and_defer_a_trailing_error` | Batched pulls stop at the first pending item; an error after items is delivered on the next pull |
 | `stream_bridge::tests::cancel_resolves_a_pending_pull_and_later_pulls` | Stream cancellation |
-| `task_bridge::tests::dropped_guard_fires_cancelled_once` | A dropped `CompletionGuard` fires the callback exactly once, with a cancelled outcome |
+| `task_bridge::tests::dropped_guard_fires_aborted_once` | A dropped `CompletionGuard` fires the callback exactly once, with an aborted outcome (B3) |
+| `task_bridge::tests::aborted_task_resolves_as_aborted_not_cancelled` | An aborted Tokio task reports aborted, not cancelled (B3) |
 | `task_bridge::tests::completed_guard_does_not_fire_again_on_drop` | `complete` suppresses the `Drop` callback |
 | `task_bridge::tests::spawn_resolves_ok_panic_and_cancel` | A spawned future resolves with its value, a panic becomes a panic error, a cancelled cell aborts it |
 | `task_bridge::tests::ready_future_completes_inline_and_pending_one_on_a_worker` | Inline first poll |
@@ -85,26 +104,44 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::symbols_are_crate_prefixed_unrawed_and_signature_hashed` | Symbol scheme `tfy_<crate>__<Struct>__<fn>_<sighash8>` (C7, C8) |
 | `codegen_meta::tests::signature_hash_is_stable` | The hash does not change between builds |
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
-| `types_ops::tests::record_layouts` | Example record layouts (mirrored by `RecordLayoutParity`) |
+| `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
+| `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
+| `callback_ops::tests::callback_arg_layouts` | Callback argument struct layouts (mirrored by `CallbackTests.LayoutParity`) |
+| `callback_ops::tests::pixel_layout` | A record holding an enum (mirrored by `PixelLayoutParity`) |
+| `callback_ops::tests::pixels_with_invalid_shapes_are_rejected` | Enum fields inside records are validated |
+| `hf_tokenizer::tests::batch_matches_single_encodes` | `encode_batch` gives the same ids as per-text encodes |
+| `hf_tokenizer::tests::batch_of_nothing_is_empty` | Empty batch |
+| `hf_tokenizer::tests::batch_rejects_bad_ends_and_utf8` | Bad end offsets and invalid UTF-8 are errors |
+
+## Rust integration tests (3)
+
+Each is its own test binary in `crates/taskferry-core/tests/`, so the global runtime is still unstarted when it runs.
+
+| Test | Verifies |
+|---|---|
+| `runtime_configure::configure_applies_before_start_and_fails_after` | `runtime::configure` applies in order before the start and returns `RuntimeAlreadyStarted` after |
+| `runtime_env::env_vars_size_the_runtime` | `TASKFERRY_WORKER_THREADS` and `TASKFERRY_MAX_BLOCKING_THREADS` size the started runtime |
+| `runtime_fallback::panicking_configuration_falls_back_to_defaults` | A panicking configuration starts the default runtime instead of failing calls |
 
 ## Macro compile-fail and run-pass cases (`trybuild`)
 
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
-`blocking_sync`, `enum_with_fields`, `enum_without_repr`, `lifetime_generic`, `misplaced_namespace`, `mut_self`,
-`non_copy_record`, `not_exported_type`, `old_blocking_marker`, `option_borrowed`, `packed_record`,
-`record_bool_field`, `record_enum_field`, `reserved_param_name`, `self_borrowing_stream`, `slice_of_enum`,
-`static_slice_param`, `static_str_param`, `unknown_helper`, `unsupported_type`, `vec_string_param`.
+`blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
+`callback_unsupported_arg`, `enum_with_fields`, `enum_without_repr`, `lifetime_generic`, `misplaced_namespace`,
+`mut_self`, `non_copy_record`, `not_exported_type`, `old_blocking_marker`, `option_borrowed`, `packed_record`,
+`record_bool_field`, `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`,
+`static_slice_param`, `static_str_param`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
 
-`crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`.
+`crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`.
 
-## .NET tests — `Taskferry.Tests` (53, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (84, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
 | Test | Verifies |
 |---|---|
-| `LayoutParity` | C# struct sizes and offsets equal the Rust ones |
+| `LayoutParity` | C# struct sizes and offsets equal the Rust ones, in terms of the pointer size (`Abi.cs`); asserts `TASKFERRY_EXPECT_POINTER_SIZE` when set |
 | `HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner` | **Phase 1 gate.** A hand-written export driven through the runtime alone: buffer in, async transform on Tokio, `IMemoryOwner<byte>` out |
 | `Input_IsPassedWithoutCopy` | The address Rust sees equals the pinned .NET array address (sync) |
 | `AsyncInput_IsPinnedWithoutCopy_AcrossCompactingGcs` | Same for an async call held pending while compacting GCs run |
@@ -188,7 +225,62 @@ The key tests were checked to fail when the property they protect is removed (do
 | `SkippedMethods_AreNotBound` | `#[taskferry(skip)]` |
 | `ArcSelfStream_OutlivesDispose` | A `self: Arc<Self>` stream keeps the object alive after `Dispose` |
 
-## Generator tests — `Taskferry.Generator.Tests` (41)
+### ErrorReportingTests (8: 7 methods, one theory with 2 cases)
+
+| Test | Verifies |
+|---|---|
+| `SyncPanic_CarriesLocation` | `RustLocation` points at the `panic!` in a sync method |
+| `AsyncPanic_CarriesLocation` (inline first poll, Tokio worker) | Same for an async body, on both paths |
+| `StreamPanic_CarriesLocation` | Same for a stream item |
+| `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` | `SetBacktraceCapture`; no backtrace when off; native strings freed |
+| `ErrorCodes_RoundTrip` | `with_code` and the `ErrorCode` trait reach `RustFfiException.ErrorCode`, sync and async |
+| `AbortedTask_IsNotACancellation` | An aborted Rust task throws `RustFfiException { IsAborted }` (B3) |
+| `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` | Aborted plus a cancelled token is a cancellation |
+
+### CallbackTests (9)
+
+| Test | Verifies |
+|---|---|
+| `LayoutParity` | Callback argument structs match Rust, any pointer size |
+| `InlineCalls_RunOnTheCallingThread_AndAreReleasedAfterTheCall` | Callbacks in a sync method run on the caller's thread; released afterwards |
+| `FanOut_10kCallsFromTokioWorkers_WhileCompactingGcsRun` | 3 rounds of 10,000 calls from 8 Tokio tasks during compacting gen-2 GCs |
+| `StoredCallback_SurvivesGc_FiresFromRustLater_AndIsReleasedByClear` | A delegate Rust stores stays alive and is released when Rust drops it |
+| `DisposingTheObject_ReleasesItsStoredCallback` | Freeing the Rust object releases stored delegates |
+| `ThrowingDelegate_RaisesUnhandledException_AndRustContinues` | `RustCallbacks.UnhandledException`; Rust keeps going |
+| `Arguments_RoundTrip_StringsRecordsEnumsTuplesAndUnit` | Every argument shape |
+| `Stream_OwnsItsCallback_UntilTheStreamIsDropped` | A stream holding a callback releases it when the stream is dropped |
+| `CallsThatFailOrNeverStart_StillReleaseTheCallback` | Errors, disposed objects and null delegates leave `LiveCallbacks` unchanged |
+
+### StringAndEnumSurfaceTests (5)
+
+| Test | Verifies |
+|---|---|
+| `PixelLayoutParity` | A record holding an enum matches Rust |
+| `StringArrays_RoundTrip_SyncAsyncAndStream` | `&[&str]` / `Vec<String>` parameters on sync, async and stream methods |
+| `EnumSlicesAndVectors_AreValidatedInRust` | Enum slices and vectors; invalid values rejected |
+| `RecordsHoldingEnums_PassByValueInSlicesAndVectors_AndAreValidated` | Enum fields in records, by value and in slices |
+| `OptionalStrings_NullEmptyShortAndLong_RoundTrip` | `Option<String>` parameters through `Utf8Arg` (B12) |
+
+### RuntimeConfigTests (7)
+
+| Test | Verifies |
+|---|---|
+| `ConfigureRuntime_AfterStart_Throws_AndRuntimeKeepsDefaults` | `ConfigureRuntime` after the first call throws `InvalidOperationException` |
+| `ConfigureRuntime_BeforeStart_AppliesToAFreshLibraryCopy` | A copy of the cdylib under another name (its own unstarted runtime): two `ConfigureRuntime` calls, the later wins (3 workers); `RustDiagnostics.LiveBuffers` sums both libraries |
+| `Diagnostics_AggregateTheExistingCounters` | `RustDiagnostics` agrees with the per-library counters |
+| `LeakTracking_ReportsAnUndisposedOwner_WithItsCreationStack` | `LeakDetected` fires with type, length and creation stack (B2) |
+| `LeakTracking_Disabled_AllocatesNothingPerOwner` | Tracking off: an owner stays 64 B |
+| `ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` | `MaxPooledContexts` (B11) |
+| `Switches_ReadAppContextFirst_ThenTheEnvironment` | An AppContext switch overrides the environment variable; `1` / `true` enable, anything else does not |
+
+### TokenizerBatchTests (2)
+
+| Test | Verifies |
+|---|---|
+| `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
+| `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
+
+## Generator tests — `Taskferry.Generator.Tests` (46)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -211,28 +303,52 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `TypeNamedLikeItsNamespace_ReportsTfy005` | TFY005 |
 | `UnknownType_ReportsTfy006_AndSkipsOnlyThatMember` | TFY006 |
 | `DuplicateType_ReportsTfy007` | TFY007 |
-| `MalformedManifest_ReportsTfy001WithLocation` (7 cases) | Truncated / invalid JSON, wrong manifest version, missing fields |
+| `MalformedManifest_ReportsTfy001WithLocation` (8 cases) | Truncated / invalid JSON, wrong manifest version (versions before 4 are rejected), missing fields |
+| `Callbacks_MapToActions_WithOneTrampolinePerShape` | `Callback<A>` to `Action<..>`; one trampoline per shape; `ThrowIfNull` before the first handle is allocated |
+| `CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline` | TFY006 for a callback argument that is not exported |
+| `StringArrays_AreSpansOrArrays_EncodedForTheCallOnly` | `ReadOnlySpan<string>` / `string[]` lowering |
+| `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
 ## NativeAOT smoke test (2)
 
 **Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0 and net9.0 and the
 native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
-stream and a caught panic. Result: both published and printed `AOT OK`.
+stream, a caught panic, callbacks (inline, from Tokio workers, with a string argument; all released afterwards),
+a string array parameter and an enum inside a record. Result: both published and printed `AOT OK`.
 
 ## Other checks
 
 | Check | Result |
 |---|---|
-| `cargo clippy --workspace` | 0 warnings |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
 | `cargo fmt --all --check` | Pass |
 | Independent review of all unsafe code (before the audit) | 2 memory-safety bugs found and fixed; see [BUGS.md](BUGS.md) |
 | Pre-release audit | Findings S1–S3, R1, R4, N1–N5, A2, C2, C5–C8, B1 fixed with regression tests; see [BUGS.md](BUGS.md) |
 
+## Assurance
+
+Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
+
+| Check | Where | Result |
+|---|---|---|
+| `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 | Pass (core: 30 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
+| Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
+| Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
+| `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 | 84/84, no reports |
+| CI `asan` job (Linux x64, net8.0 and net9.0) | `.github/workflows/assurance.yml` | Not run yet |
+| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Not run yet |
+
+Miri runs with `-Zmiri-ignore-leaks` and so reports no leaks ([BUGS.md](BUGS.md), B20).
+
 ## Benchmarks
 
 Run on 2026-11-29 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process), Apple M1 Pro
-(8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `audit-fixes`.
+(8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `audit-fixes`. Not re-run
+since ABI 3 (64 more bytes per outcome, a few thread-local accesses per call). The context pool change was measured
+separately with `HotPathBenchmarks` (ShortRun, net9.0): with `TASKFERRY_MAX_POOLED_CONTEXTS=1024`,
+`AsyncNoopPipelined` went from 260 ns / 189 B to 162 ns / 0 B per call; with the default bound it is unchanged.
+The tokenizer comparison is in [SHOWCASE.md](SHOWCASE.md).
 "Native Allocated" is what the Rust library allocated per operation (its counting allocator).
 
 Baselines are hand-written `[LibraryImport]` calls to plain `extern "C"` functions in the same library:

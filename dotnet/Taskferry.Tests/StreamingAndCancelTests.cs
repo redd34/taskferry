@@ -10,6 +10,12 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
 {
     private readonly ITestOutputHelper _output = output;
 
+    /// <summary>
+    /// Budget for "cancellation is prompt" (the work would otherwise take an hour). Measured
+    /// times are ~1-2 ms locally and are logged; the slack absorbs loaded CI runners.
+    /// </summary>
+    private const double PromptMs = 500;
+
     [Fact]
     public async Task Stream_Yields10kItemsInOrder_ThenDropsRustStream()
     {
@@ -98,14 +104,14 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
         });
         double toThrowMs = sinceCancel.Elapsed.TotalMilliseconds;
         await canceller;
-        bool dropped = SpinWait.SpinUntil(() => ops.StreamDrops() == 1, TimeSpan.FromMilliseconds(Math.Max(0, 100 - sinceCancel.Elapsed.TotalMilliseconds)));
+        bool dropped = SpinWait.SpinUntil(() => ops.StreamDrops() == 1, TimeSpan.FromMilliseconds(Math.Max(0, PromptMs - sinceCancel.Elapsed.TotalMilliseconds)));
         double toDropMs = sinceCancel.Elapsed.TotalMilliseconds;
 
         _output.WriteLine($"cancel -> OperationCanceledException {toThrowMs:F3} ms, cancel -> Rust drop {toDropMs:F3} ms");
         Assert.Equal(cts.Token, error.CancellationToken);
         Assert.Equal(3, seen);
-        Assert.True(toThrowMs < 100, $"pending pull took {toThrowMs:F1} ms to observe cancellation");
-        Assert.True(dropped, $"Rust stream not dropped within 100 ms of cancel ({ops.StreamDrops()} drops)");
+        Assert.True(toThrowMs < PromptMs, $"pending pull took {toThrowMs:F1} ms to observe cancellation");
+        Assert.True(dropped, $"Rust stream not dropped within {PromptMs} ms of cancel ({ops.StreamDrops()} drops)");
         Assert.Equal(0ul, ops.StreamWaiting()); // the sleeping upstream future itself was dropped
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
@@ -124,7 +130,7 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
         double toCancelMs = elapsed.Elapsed.TotalMilliseconds;
         _output.WriteLine($"cancel -> task cancelled {toCancelMs:F3} ms");
-        Assert.True(toCancelMs < 100, $"cancellation took {toCancelMs:F1} ms");
+        Assert.True(toCancelMs < PromptMs, $"cancellation took {toCancelMs:F1} ms");
         Assert.Equal(cts.Token, error.CancellationToken);
         Assert.True(task.IsCanceled);
         // The Rust future was dropped mid-sleep (before the callback fired), not left running.

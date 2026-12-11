@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use futures::Stream;
-use taskferry_core::memory::{CODE_CANCELLED, CODE_END_OF_STREAM, CODE_ERROR};
+use taskferry_core::memory::{CODE_CANCELLED, CODE_END_OF_STREAM};
 use taskferry_core::runtime::{taskferry_cancel_cell_cancel, taskferry_cancel_cell_release};
 use taskferry_core::stream_bridge::{taskferry_stream_next, FfiStreamCursor};
 use taskferry_core::{FfiOutcome, FfiReadOnlySlice, RustResult};
@@ -104,19 +104,21 @@ fn main() {
             __tfy_Probe__sum(this, s, out.as_mut_ptr());
             seen(&out.assume_init())
         };
+        // Misaligned input (32-bit .NET can produce it for 8-byte-aligned elements) is read
+        // through an aligned copy: same values as an unaligned read of those bytes.
+        let bytes = std::slice::from_raw_parts(words.as_ptr() as *const u8, 16);
+        let expected: u32 = (0..2)
+            .map(|i| u32::from_ne_bytes(bytes[1 + i * 4..5 + i * 4].try_into().unwrap()))
+            .fold(0u32, u32::wrapping_add);
         assert_eq!(sync(aligned).2, 6);
         assert_eq!(sync(empty), (1, 0, 0, String::new()));
-        let (ok, code, _, msg) = sync(misaligned);
-        assert_eq!((ok, code), (0, CODE_ERROR));
-        assert!(msg.contains("misaligned"), "{msg}");
+        assert_eq!(sync(misaligned), (1, 0, expected, String::new()));
 
         let (tx, rx) = mpsc::channel::<Seen>();
         __tfy_Probe__sum_async(this, aligned, std::ptr::null_mut(), state(&tx), record);
         assert_eq!(rx.recv().unwrap().2, 6);
         __tfy_Probe__sum_async(this, misaligned, std::ptr::null_mut(), state(&tx), record);
-        let (ok, code, _, msg) = rx.recv().unwrap();
-        assert_eq!((ok, code), (0, CODE_ERROR));
-        assert!(msg.contains("misaligned"), "{msg}");
+        assert_eq!(rx.recv().unwrap(), (1, 0, expected, String::new()));
 
         let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
         __tfy_Probe__spawned(this, out.as_mut_ptr());

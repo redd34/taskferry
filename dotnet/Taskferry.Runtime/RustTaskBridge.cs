@@ -121,8 +121,41 @@ public abstract unsafe class RustCallContext
 
 public static unsafe class RustTaskBridge
 {
-    /// <summary>Calls currently held by Rust (pending callbacks; leak diagnostics).</summary>
-    public static long LiveHandles => Interlocked.Read(ref RustCallContext.s_liveHandles);
+    /// <summary>Same as <see cref="RustDiagnostics.LiveHandles"/>.</summary>
+    public static long LiveHandles => RustDiagnostics.LiveHandles;
+
+    internal static volatile int s_maxPooledContexts = DefaultMaxPooledContexts();
+
+    /// <summary>
+    /// Most idle async call contexts kept per async signature (generic instantiation) for reuse.
+    /// A call beyond that many in flight at once allocates a context (about 190 B plus a
+    /// <c>GCHandle</c>) that is discarded when it completes. Pools grow on demand up to this
+    /// bound and never shrink below what they hold, except when it is lowered.
+    /// Default: 2 × <see cref="Environment.ProcessorCount"/>, clamped to 8–64; overridden by the
+    /// AppContext data / runtimeconfig property <c>Taskferry.MaxPooledContexts</c> or the
+    /// environment variable <c>TASKFERRY_MAX_POOLED_CONTEXTS</c>. Takes effect immediately.
+    /// </summary>
+    public static int MaxPooledContexts
+    {
+        get => s_maxPooledContexts;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            s_maxPooledContexts = value;
+        }
+    }
+
+    private static int DefaultMaxPooledContexts()
+    {
+        object? configured = AppContext.GetData("Taskferry.MaxPooledContexts")
+            ?? Environment.GetEnvironmentVariable("TASKFERRY_MAX_POOLED_CONTEXTS");
+        return configured switch
+        {
+            int n when n >= 0 => n,
+            string text when int.TryParse(text, out int n) && n >= 0 => n,
+            _ => Math.Clamp(Environment.ProcessorCount * 2, 8, 64),
+        };
+    }
 
     /// <summary>The single completion callback for all tasks and stream pulls.</summary>
     public static delegate* unmanaged[Cdecl]<nint, void*, void> Callback => &OnComplete;
@@ -208,9 +241,12 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
     where TNative : unmanaged
     where TConv : IFfiConverter<TNative, T>
 {
-    private static readonly int s_poolSize = Math.Clamp(Environment.ProcessorCount * 2, 8, 64);
-    private static readonly RustTaskContext<TNative, T, TConv>?[] s_pool = new RustTaskContext<TNative, T, TConv>?[s_poolSize];
+    // Lock-free single slot for the common one-call-at-a-time case, then a stack under a lock
+    // that grows on demand up to RustTaskBridge.MaxPooledContexts.
     private static RustTaskContext<TNative, T, TConv>? s_fast;
+    private static readonly object s_poolLock = new();
+    private static RustTaskContext<TNative, T, TConv>?[] s_pool = [];
+    private static int s_pooled;
     private static readonly Action<object?> s_cancel = static s => ((RustTaskContext<TNative, T, TConv>)s!).CancelNative();
 
     /// <summary>Retained UTF-8 scratch buffer for <see cref="PinUtf8"/>.</summary>
@@ -241,7 +277,7 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
     /// <summary>Takes a context from the pool (or creates one) for a single call.</summary>
     public static RustTaskContext<TNative, T, TConv> Rent(RustLibrary library, CancellationToken cancellationToken)
     {
-        RustTaskContext<TNative, T, TConv> context = TryTake() ?? new();
+        RustTaskContext<TNative, T, TConv> context = TryTake() ?? Create();
         context._library = library;
         context._cancellationToken = cancellationToken;
         context._parties = 2; // Start + completion
@@ -404,15 +440,16 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
                 // E.g. a user MemoryManager.Unpin that throws: report it, and still return
                 // whatever Rust handed over so nothing leaks.
                 if (result.IsOk != 0) FreeNative(ref result.Value);
-                else result.Err.Message.Free();
+                else result.Err.Free();
             }
             else if (result.IsOk != 0)
             {
                 value = TConv.Convert(result.Value);
             }
-            else if (result.Err.Code == (int)RustErrorCode.Cancelled)
+            else if (result.Err.Code == (int)RustErrorCode.Cancelled
+                || (result.Err.Code == (int)RustErrorCode.Aborted && _cancellationToken.IsCancellationRequested))
             {
-                result.Err.Message.Free();
+                result.Err.Free();
                 error = new TaskCanceledException(null, null, _cancellationToken);
             }
             else
@@ -463,28 +500,47 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
         _utf8 = null;
     }
 
+    private static RustTaskContext<TNative, T, TConv> Create()
+    {
+        Interlocked.Increment(ref RustDiagnostics.s_contextsAllocated);
+        return new();
+    }
+
     private static RustTaskContext<TNative, T, TConv>? TryTake()
     {
         RustTaskContext<TNative, T, TConv>? context = s_fast;
         if (context != null && Interlocked.CompareExchange(ref s_fast, null, context) == context) return context;
-        RustTaskContext<TNative, T, TConv>?[] pool = s_pool;
-        for (int i = 0; i < pool.Length; i++)
+        if (Volatile.Read(ref s_pooled) == 0) return null; // racy pre-check: skip the lock when empty
+        lock (s_poolLock)
         {
-            context = pool[i];
-            if (context != null && Interlocked.CompareExchange(ref pool[i], null, context) == context) return context;
+            if (s_pooled == 0) return null;
+            context = s_pool[--s_pooled];
+            s_pool[s_pooled] = null;
+            return context;
         }
-        return null;
     }
 
     private static void Return(RustTaskContext<TNative, T, TConv> context)
     {
         if (s_fast == null && Interlocked.CompareExchange(ref s_fast, context, null) == null) return;
-        RustTaskContext<TNative, T, TConv>?[] pool = s_pool;
-        for (int i = 0; i < pool.Length; i++)
+        int max = RustTaskBridge.s_maxPooledContexts, pooled = -1;
+        lock (s_poolLock)
         {
-            if (pool[i] == null && Interlocked.CompareExchange(ref pool[i], context, null) == null) return;
+            if (s_pooled < max)
+            {
+                // Grows by doubling (never past max): the slots, like the contexts, are kept.
+                if (s_pooled == s_pool.Length) Array.Resize(ref s_pool, Math.Min(Math.Max(8, s_pool.Length * 2), max));
+                s_pool[s_pooled] = context;
+                pooled = ++s_pooled;
+            }
+        }
+        if (pooled >= 0)
+        {
+            RustDiagnostics.RecordPoolCount(pooled);
+            return;
         }
         // Pool full: trim.
+        Interlocked.Increment(ref RustDiagnostics.s_contextsTrimmed);
         context.ReleaseUnmanaged();
         GC.SuppressFinalize(context);
     }

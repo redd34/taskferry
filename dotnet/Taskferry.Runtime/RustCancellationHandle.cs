@@ -14,7 +14,7 @@ namespace Taskferry.Runtime;
 /// A loaded Rust cdylib plus the <c>taskferry-core</c> exports every such library contains.
 /// Calls go through unmanaged function pointers: no marshalling stubs, NativeAOT-safe.
 /// </summary>
-public sealed unsafe class RustLibrary
+public sealed unsafe partial class RustLibrary
 {
     private readonly nint _handle;
     internal readonly delegate* unmanaged[Cdecl]<nint, void> CancelCellCancel;
@@ -27,7 +27,7 @@ public sealed unsafe class RustLibrary
     private readonly delegate* unmanaged[Cdecl]<long> _liveCancelCells;
 
     /// <summary>Must equal <c>taskferry_core::ABI_VERSION</c> of every loaded library.</summary>
-    public const uint AbiVersion = 2;
+    public const uint AbiVersion = 3;
 
     public RustLibrary(nint handle)
     {
@@ -44,6 +44,7 @@ public sealed unsafe class RustLibrary
         StreamFree = (delegate* unmanaged[Cdecl]<nint, void>)GetExport("taskferry_stream_free");
         _liveBuffers = (delegate* unmanaged[Cdecl]<long>)GetExport("taskferry_live_buffers");
         _liveCancelCells = (delegate* unmanaged[Cdecl]<long>)GetExport("taskferry_live_cancel_cells");
+        RustDiagnostics.Register(handle, this);
     }
 
     /// <summary>Loads <paramref name="name"/> using the standard native-library probing for <paramref name="assembly"/>.</summary>
@@ -61,9 +62,18 @@ public sealed unsafe class RustLibrary
 
     public nint GetExport(string symbol) => NativeLibrary.GetExport(_handle, symbol);
 
-    /// <summary>Rust buffers currently owned by .NET (leak diagnostics).</summary>
+    /// <summary>
+    /// Captures a Rust backtrace into <see cref="RustFfiException.RustBacktrace"/> for every caught panic
+    /// (<c>true</c>) or never (<c>false</c>), overriding <c>TASKFERRY_BACKTRACE</c> / <c>RUST_BACKTRACE</c>.
+    /// Process-wide for this library.
+    /// </summary>
+    public void SetBacktraceCapture(bool enabled) =>
+        // SAFETY: the export is `extern "C" fn(u8)` in every ABI-3 taskferry-core.
+        ((delegate* unmanaged[Cdecl]<byte, void>)GetExport("taskferry_set_backtrace_capture"))(enabled ? (byte)1 : (byte)0);
+
+    /// <summary>Rust buffers of this library currently owned by .NET (all libraries: <see cref="RustDiagnostics.LiveBuffers"/>).</summary>
     public long LiveBuffers => _liveBuffers();
 
-    /// <summary>Rust cancel cells currently allocated, by either side (leak diagnostics).</summary>
+    /// <summary>Cancel cells of this library currently allocated, by either side (all libraries: <see cref="RustDiagnostics.LiveCancelCells"/>).</summary>
     public long LiveCancelCells => _liveCancelCells();
 }

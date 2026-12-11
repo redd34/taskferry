@@ -1,0 +1,5 @@
+error: callback arguments are owned types (`String`, not `&str`); `Callback::<String>::call_str` passes a `&str` without allocating
+ --> tests/ui/callback_borrowed_arg.rs:9:41
+  |
+9 |     pub fn borrowed(&self, cb: Callback<&str>) {
+  |                                         ^^^^

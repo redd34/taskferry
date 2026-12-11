@@ -34,40 +34,70 @@ pub const CODE_ERROR: i32 = 1;
 pub const CODE_PANIC: i32 = 2;
 pub const CODE_CANCELLED: i32 = 3;
 pub const CODE_END_OF_STREAM: i32 = 4;
+/// The call was dropped before it completed (task abort, runtime shutdown) without being
+/// cancelled. .NET maps it to `RustFfiException` with `Code == Aborted`, not to a cancellation.
+pub const CODE_ABORTED: i32 = 5;
 
 /// Error type for exported functions. Deliberately does not implement
 /// `Display`/`Error`, so the blanket `From<E: Display>` below lets `?` convert
 /// any error (or `&str`/`String`) into it.
+///
+/// `code` is the category (`CODE_*`, .NET `RustFfiException.Code`); `error_code` is an
+/// application-defined code (.NET `RustFfiException.ErrorCode`, 0 when not set): see
+/// [`RustError::with_code`] and [`ErrorCode`].
 #[derive(Debug)]
 pub struct RustError {
     pub code: i32,
+    pub error_code: i32,
     pub message: String,
+    /// `file:line:col` of a caught panic.
+    pub location: Option<String>,
+    /// Backtrace of a caught panic, when capture is enabled (see [`crate::panic`]).
+    pub backtrace: Option<String>,
+}
+
+/// A stable numeric code for an application error type, surfaced in .NET as
+/// `RustFfiException.ErrorCode`. Convert with [`RustError::from_coded`]
+/// (`.map_err(RustError::from_coded)?`): a plain `?` uses the `Display` conversion, code 0.
+pub trait ErrorCode: std::fmt::Display {
+    fn error_code(&self) -> i32;
 }
 
 impl RustError {
-    pub fn new(message: impl Into<String>) -> Self {
+    fn with(code: i32, message: String) -> Self {
         Self {
-            code: CODE_ERROR,
-            message: message.into(),
+            code,
+            error_code: 0,
+            message,
+            location: None,
+            backtrace: None,
         }
+    }
+    pub fn new(message: impl Into<String>) -> Self {
+        Self::with(CODE_ERROR, message.into())
+    }
+    /// An error carrying the application-defined `error_code`.
+    pub fn with_code(error_code: i32, message: impl Into<String>) -> Self {
+        Self {
+            error_code,
+            ..Self::new(message)
+        }
+    }
+    /// An error carrying `e`'s message and [`ErrorCode::error_code`].
+    pub fn from_coded<E: ErrorCode>(e: E) -> Self {
+        Self::with_code(e.error_code(), e.to_string())
     }
     pub fn panic(message: impl Into<String>) -> Self {
-        Self {
-            code: CODE_PANIC,
-            message: message.into(),
-        }
+        Self::with(CODE_PANIC, message.into())
     }
     pub fn cancelled() -> Self {
-        Self {
-            code: CODE_CANCELLED,
-            message: String::new(),
-        }
+        Self::with(CODE_CANCELLED, String::new())
     }
     pub fn end_of_stream() -> Self {
-        Self {
-            code: CODE_END_OF_STREAM,
-            message: String::new(),
-        }
+        Self::with(CODE_END_OF_STREAM, String::new())
+    }
+    pub fn aborted() -> Self {
+        Self::with(CODE_ABORTED, String::new())
     }
 }
 
@@ -222,29 +252,45 @@ unsafe extern "C" fn drop_vec<T>(ptr: *mut T, len: usize, cap: usize) {
 pub struct FfiError {
     /// 0 = none, otherwise one of the `CODE_*` constants.
     pub code: i32,
-    /// UTF-8 message, owned by the receiver.
+    /// Application-defined code ([`RustError::error_code`]).
+    pub error_code: i32,
+    /// UTF-8 message, owned by the receiver (like the two strings below).
     pub message: FfiString,
+    /// `file:line:col` of a caught panic; empty otherwise.
+    pub location: FfiString,
+    /// Captured backtrace of a caught panic; empty otherwise.
+    pub backtrace: FfiString,
+}
+
+/// Empty strings are sent as the null slice (no allocation for .NET to free).
+fn owned_string(s: String) -> FfiString {
+    if s.is_empty() {
+        FfiOwnedSlice::empty()
+    } else {
+        s.into_bytes().into()
+    }
 }
 
 impl FfiError {
     pub fn none() -> Self {
         Self {
             code: 0,
+            error_code: 0,
             message: FfiOwnedSlice::empty(),
+            location: FfiOwnedSlice::empty(),
+            backtrace: FfiOwnedSlice::empty(),
         }
     }
 }
 
 impl From<RustError> for FfiError {
     fn from(e: RustError) -> Self {
-        let message = if e.message.is_empty() {
-            FfiOwnedSlice::empty()
-        } else {
-            e.message.into_bytes().into()
-        };
         Self {
             code: e.code,
-            message,
+            error_code: e.error_code,
+            message: owned_string(e.message),
+            location: owned_string(e.location.unwrap_or_default()),
+            backtrace: owned_string(e.backtrace.unwrap_or_default()),
         }
     }
 }
@@ -275,6 +321,9 @@ impl<T> FfiOutcome<T> {
     }
     pub fn cancelled() -> Self {
         Self::err(RustError::cancelled())
+    }
+    pub fn aborted() -> Self {
+        Self::err(RustError::aborted())
     }
     pub fn from_result<R: IntoFfi<Ffi = T>>(r: RustResult<R>) -> Self {
         match r {
@@ -366,7 +415,7 @@ impl IntoFfi for String {
     }
 }
 
-impl<T: FfiPrimitive> IntoFfi for Vec<T> {
+impl<T: crate::elements::FfiField> IntoFfi for Vec<T> {
     type Ffi = FfiOwnedSlice<T>;
     fn into_ffi(self) -> FfiOwnedSlice<T> {
         self.into()
@@ -451,38 +500,111 @@ impl IntoFfi for *const c_void {
     }
 }
 
-#[cfg(all(test, target_pointer_width = "64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
 
-    /// Must match `LayoutParity` in dotnet/Taskferry.Tests/ZeroCopyMemoryTests.cs.
+    /// Must match `LayoutParity` in dotnet/Taskferry.Tests/ZeroCopyMemoryTests.cs. Every
+    /// expectation is written in terms of the pointer size `P` (8 on 64-bit, 4 on 32-bit
+    /// targets) and the `f64` alignment, so the test is meaningful on both (BUGS B6).
     #[test]
     fn layout_matches_csharp() {
-        assert_eq!(size_of::<FfiReadOnlySlice<u8>>(), 16);
-        assert_eq!(size_of::<FfiOwnedSlice<u32>>(), 32);
-        assert_eq!(size_of::<FfiError>(), 40);
+        const P: usize = if cfg!(target_pointer_width = "64") {
+            8
+        } else {
+            4
+        };
+        assert_eq!(size_of::<usize>(), P);
+        // `f64` is 8-byte aligned except on 32-bit x86 outside Windows (i386 SysV ABI: 4).
+        // Must match `Abi.DoubleAlign` in dotnet/Taskferry.Tests/Abi.cs.
+        const F64_ALIGN: usize = if cfg!(all(target_arch = "x86", not(windows))) {
+            4
+        } else {
+            8
+        };
+        assert_eq!(std::mem::align_of::<f64>(), F64_ALIGN);
+
+        assert_eq!(size_of::<FfiReadOnlySlice<u8>>(), 2 * P);
+        assert_eq!(size_of::<FfiOwnedSlice<u32>>(), 4 * P);
+        // FfiError: two i32 (8 bytes on every target), then three FfiString (4 * P each).
+        assert_eq!(size_of::<FfiError>(), 8 + 12 * P);
+        assert_eq!(offset_of!(FfiError, error_code), 4);
         assert_eq!(offset_of!(FfiError, message), 8);
-        assert_eq!(size_of::<FfiOutcome<u8>>(), 48);
+        assert_eq!(offset_of!(FfiError, location), 8 + 4 * P);
+        assert_eq!(offset_of!(FfiError, backtrace), 8 + 8 * P);
+        assert_eq!(size_of::<FfiOutcome<u8>>(), P + 8 + 12 * P);
         assert_eq!(offset_of!(FfiOutcome<u8>, value), 1);
-        assert_eq!(offset_of!(FfiOutcome<u8>, err), 8);
-        assert_eq!(size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(), 80);
-        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), 8);
-        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 40);
+        assert_eq!(offset_of!(FfiOutcome<u8>, err), P);
+        assert_eq!(
+            size_of::<FfiOutcome<FfiOwnedSlice<u8>>>(),
+            5 * P + 8 + 12 * P
+        );
+        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, value), P);
+        assert_eq!(offset_of!(FfiOutcome<FfiOwnedSlice<u8>>, err), 5 * P);
         // Must match `TypeSurfaceTests.OptionLayoutParity` in dotnet/Taskferry.Tests.
         assert_eq!(size_of::<FfiOption<u8>>(), 2);
         assert_eq!(offset_of!(FfiOption<u8>, value), 1);
         assert_eq!(size_of::<FfiOption<i32>>(), 8);
         assert_eq!(offset_of!(FfiOption<i32>, value), 4);
-        assert_eq!(size_of::<FfiOption<f64>>(), 16);
-        assert_eq!(offset_of!(FfiOption<f64>, value), 8);
-        assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 40);
-        assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), 8);
-        assert_eq!(size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(), 88);
+        assert_eq!(size_of::<FfiOption<f64>>(), F64_ALIGN + 8);
+        assert_eq!(offset_of!(FfiOption<f64>, value), F64_ALIGN);
+        assert_eq!(size_of::<FfiOption<FfiOwnedSlice<u8>>>(), 5 * P);
+        assert_eq!(offset_of!(FfiOption<FfiOwnedSlice<u8>>, value), P);
+        assert_eq!(
+            size_of::<FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>>(),
+            6 * P + 8 + 12 * P
+        );
         assert_eq!(
             offset_of!(FfiOutcome<FfiOption<FfiOwnedSlice<u8>>>, err),
-            48
+            6 * P
         );
+    }
+
+    #[test]
+    fn error_codes_and_details_reach_the_ffi_error() {
+        struct Coded;
+        impl std::fmt::Display for Coded {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("coded")
+            }
+        }
+        impl ErrorCode for Coded {
+            fn error_code(&self) -> i32 {
+                -7
+            }
+        }
+        let read = |s: &FfiString| -> String {
+            if s.ptr.is_null() {
+                return String::new();
+            }
+            // SAFETY: a live UTF-8 buffer owned by the `FfiError` under test.
+            let bytes = unsafe { std::slice::from_raw_parts(s.ptr, s.len) };
+            std::str::from_utf8(bytes).unwrap().to_owned()
+        };
+
+        let e: FfiError = RustError::from_coded(Coded).into();
+        assert_eq!((e.code, e.error_code), (CODE_ERROR, -7));
+        assert_eq!(read(&e.message), "coded");
+        assert!(e.location.ptr.is_null() && e.backtrace.ptr.is_null());
+        // SAFETY: the message came from `into` above and is freed once.
+        unsafe { (e.message.drop_fn)(e.message.ptr, e.message.len, e.message.cap) };
+
+        let plain: RustError = std::fmt::Error.into();
+        assert_eq!((plain.code, plain.error_code), (CODE_ERROR, 0));
+
+        let mut panic = RustError::panic("p");
+        panic.location = Some("a.rs:1:2".into());
+        panic.backtrace = Some("bt".into());
+        let e: FfiError = panic.into();
+        assert_eq!(
+            (read(&e.location), read(&e.backtrace)),
+            ("a.rs:1:2".into(), "bt".into())
+        );
+        for s in [e.message, e.location, e.backtrace] {
+            // SAFETY: each string came from `into` above and is freed once.
+            unsafe { (s.drop_fn)(s.ptr, s.len, s.cap) };
+        }
     }
 
     #[test]

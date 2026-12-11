@@ -8,25 +8,16 @@ regression tests cover. Planned work lives in [OPEN_ITEMS.md](OPEN_ITEMS.md).
 ### B2 — A never-disposed `IMemoryOwner<T>` leaks its Rust buffer
 `RustMemoryManager<T>` deliberately has no finalizer: a `Span<T>` does not keep the manager
 alive, so finalizing could free memory that is still being read (CA2015). Forgetting `Dispose`
-therefore leaks native memory instead. `RustLibrary.LiveBuffers` exposes the live count.
-
-### B3 — A dropped Rust task reports "cancelled" even when nobody cancelled
-If a `CompletionGuard` is dropped without completing (task abort, or a future whose `Drop` panics
-during the inline first poll), .NET sees `TaskCanceledException` with a default token. This is the
-specified behaviour, but it is indistinguishable from a real cancellation. Task abort is not
-reachable today (the runtime never shuts down).
-
-### B4 — Rust panics print to stderr and carry no stack trace
-The default panic hook still prints `thread '...' panicked at ...` for every caught panic, and
-`RustFfiException` contains only the panic message, not the location or backtrace.
+therefore leaks native memory instead. `RustDiagnostics.LiveBuffers` (or `RustLibrary.LiveBuffers` for one
+library) exposes the live count. **Mitigated:** `RustDiagnostics.TrackLeaks` (or `TASKFERRY_TRACK_LEAKS=1`, or
+the AppContext switch `Taskferry.TrackLeaks`) reports each owner that is garbage collected undisposed, with its
+creation stack trace, through `RustDiagnostics.LeakDetected`. The buffer is still not freed (CA2015). Covered by
+`LeakTracking_ReportsAnUndisposedOwner_WithItsCreationStack`, `LeakTracking_Disabled_AllocatesNothingPerOwner`.
 
 ### B5 — NuGet advisory on the NativeAOT compiler package
 `Microsoft.DotNet.ILCompiler` 9.0.7 (pinned by .NET SDK 9.0.303) is flagged NU1903
 (GHSA-p3jp-9v83-76w9). It is left as a visible warning. CI installs the current SDK and is not
 affected. **Fix:** update the local .NET SDK.
-
-### B6 — Only 64-bit layouts are asserted
-The Rust/C# struct layout parity tests are compiled only for 64-bit targets. 32-bit is unverified.
 
 ### B7 — Overloads are rejected
 Two Rust methods that map to the same C# member name (`new` + `create`, `foo` + sync
@@ -53,16 +44,6 @@ consumer asked for (bounded prefetch of ready items, never waiting for more). Si
 producing those items happen early, and items fetched but not consumed before an early break are
 dropped. The first item of a batch still waits normally, so backpressure on pending items holds.
 
-### B11 — The context pool allocates once it is exhausted
-Async calls rent a pooled `RustTaskContext` (pool size `2 × ProcessorCount`, clamped to 8–64, per
-generic instantiation). Beyond that many concurrent calls, each extra call allocates a new context
-(about 189 B per call in the perf runs) plus its `GCHandle`.
-
-### B12 — `Option<String>` parameters allocate
-`Option<String>` parameters are encoded with `Encoding.UTF8.GetBytes` (a `byte[]` per call);
-plain `&str` / `String` parameters use a native buffer (async) or
-`stackalloc` / `ArrayPool` (sync).
-
 ### B13 — Removing a crate's last export leaves a stale manifest fragment
 The manifest is merged from per-crate fragments, and nothing runs the macro for a crate that no
 longer has exports, so its fragment stays (likewise, a compile that fails after macro expansion
@@ -71,18 +52,72 @@ still rewrites the fragment). Contained on the .NET side: exports are resolved l
 symbol names carry a signature hash, so a stale entry cannot call into a changed ABI.
 **Workaround:** delete `<target>/<profile>/taskferry-bindings/` and rebuild.
 
-### B14 — The updated CI workflows have not run on GitHub yet
-The linux-arm64 and osx-x64 legs, the package-consumer job, the release workflow and trusted
-publishing were verified only locally (macOS arm64) so far.
+### B14 — The release workflow has not run on GitHub yet
+Every CI and assurance job has passed on GitHub (PR #2): linux x64/arm64, macOS arm64/x64 and Windows
+verify, the package-consumer jobs, MSRV, rustfmt/clippy, Miri (host, i686 Linux, i686 Windows), Linux
+ASan on net8.0 and net9.0, and the win-x86 job. Only `release.yml` and trusted publishing remain
+unexercised: they run on the first `v*` tag and need the `release` environment and registry trusted
+publishers set up first (see CONTRIBUTING.md, "Releasing").
+
+### B15 — A callback blocks the Rust thread that calls it
+`Callback<A>` delegates run synchronously on the calling Rust thread: a Tokio worker, a blocking-pool
+thread, or the .NET caller during a synchronous method. A slow or blocking delegate called from a Tokio
+worker stalls the other tasks on that worker. Keep delegates short and thread-safe; hand heavy work off
+inside the delegate (`Task.Run`, a `Channel`). .NET attaches Tokio threads to the runtime on their first
+callback.
+
+### B16 — A panic hook installed after taskferry's replaces it
+taskferry installs its panic hook (chained to the previous one) on the first exported call. A hook the
+application installs later replaces it: panics inside exported calls print to stderr again and carry no
+`RustLocation` / `RustBacktrace`. **Workaround:** call `taskferry_core::panic::install_panic_hook()` after
+installing your own hook. Related details:
+- A panic that user code catches itself (its own `catch_unwind`) inside an exported call is also kept off
+  stderr.
+- If the very first exported call ever happens while the thread is already panicking (during an unwind),
+  `std::panic::take_hook` panics and the process aborts. Theoretical.
+- `SetBacktraceCapture` / `set_backtrace_capture` is process-wide and sticky: once called, it overrides
+  `RUST_BACKTRACE` / `TASKFERRY_BACKTRACE` for the rest of the process; there is no "unset".
+- `RustFfiException.ToString()` appends the whole Rust backtrace when one was captured, which can be large in
+  logs.
+
+### B17 — Callbacks can be released during .NET shutdown
+Rust releases a delegate when the last `Callback` clone drops. A callback stored in a Rust object or held
+by a Tokio task can therefore be released (its `GCHandle` freed through an `[UnmanagedCallersOnly]` entry
+point) while the .NET runtime is shutting down. Nothing skips the release after `AppDomain.ProcessExit`.
+
+### B18 — The default context pool still allocates past its bound
+The pool is now configurable and grows on demand (B11 below), but the default bound is unchanged
+(2 × `ProcessorCount`, clamped to 8–64, per async signature). With defaults, 1,000 calls of one signature in
+flight still allocate about 189 B per call beyond the bound (`AsyncNoopPipelined`). Raise
+`RustTaskBridge.MaxPooledContexts` / `TASKFERRY_MAX_POOLED_CONTEXTS` to the expected concurrency. Pool
+statistics are summed over all signatures and `HighWater` never resets.
+
+### B19 — `EncodeBatch` has poor tail latency under concurrent callers
+The example's `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` run each batch on rayon's shared pool,
+which does not schedule concurrent batches fairly. In the showcase run, 64 concurrent batch callers saw a
+p99 of about 0.3 s against a p50 of about 5.5 ms ([SHOWCASE.md](SHOWCASE.md)). Per-text `Encode` /
+`EncodeAsync` had far better tail latency at that concurrency. Not mitigated.
+
+### B20 — Miri does not check for leaks
+`scripts/miri.sh` runs with `-Zmiri-ignore-leaks`, because the global Tokio runtime lives for the whole
+process and its threads are still running when the test harness exits. Miri therefore reports no memory
+leaks; leaks are covered only by the .NET suite's counters (`LiveBuffers`, live handles, in-flight calls).
+Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the .NET side.
 
 ## Fixed
 
 | Bug | Fix | Covered by |
 |---|---|---|
+| B3: a dropped Rust task reported "cancelled" even when nobody cancelled | A `CompletionGuard` dropped without completing reports `CODE_ABORTED` (5), which .NET turns into `RustFfiException { Code = Aborted }` unless the caller's token was cancelled (ABI 3) | `task_bridge::tests::dropped_guard_fires_aborted_once`, `aborted_task_resolves_as_aborted_not_cancelled`; `ErrorReportingTests.AbortedTask_IsNotACancellation`, `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` |
+| B4: Rust panics printed to stderr and carried no location or backtrace | A panic hook, chained to the previous one, records the location and (when enabled) a backtrace while a shim runs and keeps caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` restores the output); `RustFfiException.RustLocation` / `RustBacktrace`. See B16 for a hook installed later | `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics`, `hook_prints_shim_panics_when_asked_and_captures_backtraces`, `caught_panics_carry_their_location`; `ErrorReportingTests.SyncPanic_CarriesLocation`, `AsyncPanic_CarriesLocation`, `StreamPanic_CarriesLocation`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
+| B6: layout-parity tests were 64-bit only | Rust and C# expectations written in terms of pointer size and `f64` alignment; Rust side checked for `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` under Miri. Covered by the CI `x86` job (win-x86 .NET, green on GitHub) | `memory::tests::layout_matches_csharp` (Miri i686), `types_ops::tests::record_layouts`, `callback_ops::tests::callback_arg_layouts`; `LayoutParity`, `OptionLayoutParity`, `RecordLayoutParity`, `CallbackTests.LayoutParity`; `assurance.yml` `x86` |
+| B11: the context pool allocated once it was exhausted, with a fixed size | The bound is configurable (`RustTaskBridge.MaxPooledContexts`, runtimeconfig `Taskferry.MaxPooledContexts`, `TASKFERRY_MAX_POOLED_CONTEXTS`) and pools grow on demand up to it. With 1024, 1,000 calls in flight allocate 0 B per call (`AsyncNoopPipelined` 260 ns / 189 B to 162 ns / 0 B). The default is unchanged (B18) | `RuntimeConfigTests.ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` |
+| B12: `Option<String>` parameters allocated a `byte[]` per call | Encoded with `Utf8Arg` (stack or pooled buffer), like `&str` | `StringAndEnumSurfaceTests.OptionalStrings_NullEmptyShortAndLong_RoundTrip`; generator `OptionParameters_PassAFlagAndAValue` |
 | B1: editor tooling and `cargo check` / `test` / `clippy` could write a stale or mismatched manifest | Manifest written only for real builds (rustc `--emit` with `link`, no `--test`, a library crate type), next to the artifact in `<target>/[<triple>/]<profile>/`; `--target-dir` honoured; fragment merge under a lock; exports resolved lazily per method | `codegen_meta::tests::non_shipping_invocations_write_nothing`, `cargo_build_writes_next_to_artifact`, `publish_merges_fragments_under_a_lock`; `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` |
 | S1: a borrowed parameter with a named lifetime (`&'static [u8]`) let safe code keep .NET-pinned memory | Named lifetimes on borrowed params and `&'a self` rejected; shims borrow through a local `()` scope, so `'static` cannot be inferred | trybuild `static_slice_param`, `static_str_param`, `async_static_slice_param`, `lifetime_generic` |
 | S2: disposing an `IMemoryOwner<T>` that an async call still had pinned freed the buffer under Rust | Pins are ref-counted; `Dispose` of a pinned owner defers the free to the last `Unpin` | `DisposingPinnedOwner_DefersFreeUntilAsyncCallCompletes`, `Pins_AreRefCounted` |
 | S3: `FfiReadOnlySlice` accepted a null pointer with a length, or a misaligned pointer | `borrow` / `borrow_str` check both (and UTF-8) and return an error, surfaced as `RustFfiException` | `memory::tests::borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null`, `borrow_str_validates_utf8` |
+| Misaligned slices of 8-byte-aligned elements were rejected, so record slices failed on win-x86 (32-bit .NET aligns such arrays to 4) | `borrow_valid` returns a `SliceParam`: borrowed in place when aligned, otherwise copied into an aligned buffer and validated there before any element is read | `elements::tests::misaligned_slices_are_copied_aligned_and_still_validated` (Miri, incl. i686); `TypeSurfaceTests.MisalignedRecordSlices_AreCopiedNotRejected`; `shims.rs` misaligned sync/async sums |
 | R1: sync methods ran outside the Tokio context (`tokio::spawn` etc. panicked) | `catch_sync` enters the runtime | `panic::tests::catch_sync_runs_inside_the_tokio_context` |
 | R4: a stream that panicked could be polled again | The stream is dropped; the panic is reported once, then end-of-stream | `stream_bridge::tests::panicking_stream_is_dropped_and_later_pulls_end` |
 | N1: concurrent `MoveNextAsync` calls corrupted the enumerator | Throws `InvalidOperationException` | `ConcurrentMoveNextAsync_Throws` |
@@ -90,7 +125,7 @@ publishing were verified only locally (macOS arm64) so far.
 | N3: user code could derive `RustCallContext` and reach the callback with arbitrary state | Derivation restricted to the runtime; `OnComplete` guarded | `CallContext_CannotBeDerivedOutsideRuntime` |
 | N4: `FfiError.ToException` leaked the message when decoding threw | Message freed in `finally` | `ToException_FreesMessageWhenDecodingThrows` |
 | N5: a stream item arriving after `DisposeAsync` leaked | Freed on arrival | `ItemAfterDispose_IsFreed` |
-| A2: a `Taskferry.Runtime` / `taskferry-core` ABI mismatch failed in undefined ways | `taskferry_abi_version` export (ABI 2) checked in `RustLibrary` on load | `AbiVersion_MatchesLoadedLibrary`, `AbiVersion_MismatchOrMissing_Throws` |
+| A2: a `Taskferry.Runtime` / `taskferry-core` ABI mismatch failed in undefined ways | `taskferry_abi_version` export (now ABI 3) checked in `RustLibrary` on load | `AbiVersion_MatchesLoadedLibrary`, `AbiVersion_MismatchOrMissing_Throws` |
 | C2: exports of every crate in the manifest bound to one library | `#[dotnet_export(library = "..")]`; the generator filters to `TaskferryLibrary` | `TaskferryLibrary_FiltersToNamedLibraries`, `RlibOnlyExports_BindToTheSingleTaskferryLibrary_UnlessNamedExplicitly` |
 | C5: a struct named like a framework type (`Task`, `Memory`, `String`, ...) broke the generated code | All generated references are `global::`-qualified; function pointers live in `__TaskferryNative` | `StructNamedLikeAFrameworkType_Compiles` (10 cases) |
 | C6: a method named `dispose`, `to_string`, `release_handle`, ... hid a `SafeHandle` / `object` member | Reported as `TFY002`; the other members are still generated | `MethodHidingSafeHandleMember_ReportsTfy002_AndKeepsTheRest` (8 cases) |

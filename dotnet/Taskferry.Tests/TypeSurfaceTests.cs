@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using Taskferry.Runtime;
 using TaskferryExample;
@@ -10,33 +11,37 @@ namespace Taskferry.Tests;
 /// <summary>Records, enums, Option, string arrays, free functions and namespaces (types_ops.rs).</summary>
 public class TypeSurfaceTests
 {
-    /// <summary>Must match <c>layout_matches_csharp</c> in taskferry-core/src/memory.rs.</summary>
+    /// <summary>Must match <c>layout_matches_csharp</c> in taskferry-core/src/memory.rs (any pointer size).</summary>
     [Fact]
     public unsafe void OptionLayoutParity()
     {
+        int p = Abi.P, a = Abi.DoubleAlign;
         Assert.Equal(2, sizeof(FfiOption<byte>));
         Assert.Equal(8, sizeof(FfiOption<int>));
-        Assert.Equal(16, sizeof(FfiOption<double>));
-        Assert.Equal(40, sizeof(FfiOption<FfiOwnedSlice>));
-        Assert.Equal(88, sizeof(FfiOutcome<FfiOption<FfiOwnedSlice>>));
+        Assert.Equal(a + 8, sizeof(FfiOption<double>));
+        Assert.Equal(5 * p, sizeof(FfiOption<FfiOwnedSlice>));
+        Assert.Equal(6 * p + 8 + 12 * p, sizeof(FfiOutcome<FfiOption<FfiOwnedSlice>>));
 
         FfiOption<byte> b = default;
         Assert.Equal(1, (byte*)&b.Value - (byte*)&b);
         FfiOption<int> i = default;
         Assert.Equal(4, (byte*)&i.Value - (byte*)&i);
+        FfiOption<double> d = default;
+        Assert.Equal(a, (byte*)&d.Value - (byte*)&d);
         FfiOption<FfiOwnedSlice> s = default;
-        Assert.Equal(8, (byte*)&s.Value - (byte*)&s);
+        Assert.Equal(p, (byte*)&s.Value - (byte*)&s);
         FfiOutcome<FfiOption<FfiOwnedSlice>> o = default;
-        Assert.Equal(48, (byte*)&o.Err - (byte*)&o);
+        Assert.Equal(6 * p, (byte*)&o.Err - (byte*)&o);
     }
 
-    /// <summary>Must match <c>record_layouts</c> in taskferry-example/src/types_ops.rs.</summary>
+    /// <summary>Must match <c>record_layouts</c> in taskferry-example/src/types_ops.rs (any pointer size).</summary>
     [Fact]
     public void RecordLayoutParity()
     {
+        int a = Abi.DoubleAlign;
         Assert.Equal(16, Unsafe.SizeOf<Point>());
-        Assert.Equal(48, Unsafe.SizeOf<Segment>());
-        // The generated load-time check agrees with Rust (it would have thrown otherwise).
+        Assert.Equal((a + 36 + a - 1) / a * a, Unsafe.SizeOf<Segment>());
+        // Field offsets: the generated load-time check compares them with Rust's (it would have thrown otherwise).
         using var ops = TypeOps.Create();
         Assert.NotNull(NativeMethods.Library);
     }
@@ -69,6 +74,20 @@ public class TypeSurfaceTests
 
         using var moved = await ops.TranslateAllAsync(points, 10);
         Assert.Equal([new(10, 0), new(12, 0), new(11, 3)], moved.Memory.ToArray());
+    }
+
+    [Fact]
+    public void MisalignedRecordSlices_AreCopiedNotRejected()
+    {
+        // 32-bit .NET only guarantees 4-byte alignment for arrays of 8-byte-aligned structs; any
+        // platform can produce a misaligned span with MemoryMarshal.Cast over an offset buffer.
+        using var ops = TypeOps.Create();
+        Point[] points = [new(0, 0), new(2, 0), new(1, 3)];
+        byte[] buffer = new byte[1 + points.Length * Unsafe.SizeOf<Point>()];
+        MemoryMarshal.AsBytes(points.AsSpan()).CopyTo(buffer.AsSpan(1));
+        ReadOnlySpan<Point> misaligned = MemoryMarshal.Cast<byte, Point>(buffer.AsSpan(1));
+        Assert.Equal(new Point(1, 1), ops.Centroid(misaligned));
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
     [Fact]

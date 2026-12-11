@@ -4,7 +4,6 @@ use std::ffi::c_void;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -12,7 +11,7 @@ use std::task::{Context, Poll};
 use pin_project_lite::pin_project;
 
 use crate::memory::{FfiOutcome, IntoFfi, RustError, RustResult};
-use crate::panic::{catch_async, guarded_drop, panic_message};
+use crate::panic::{catch, catch_async, guarded_drop, panic_message};
 use crate::runtime::{runtime, CancelCell};
 
 /// `.NET [UnmanagedCallersOnly]` callback: `(GCHandle state, FfiOutcome<T>* outcome)`.
@@ -20,8 +19,8 @@ use crate::runtime::{runtime, CancelCell};
 /// the pointee is only valid for the duration of the call.
 pub type CompletionCallback = unsafe extern "C" fn(state: *mut c_void, outcome: *const c_void);
 
-/// Guarantees the .NET callback fires exactly once: on `complete`, or with a
-/// cancelled outcome if dropped first (task abort, runtime shutdown), so .NET
+/// Guarantees the .NET callback fires exactly once: on `complete`, or with an
+/// aborted outcome (`CODE_ABORTED`) if dropped first (task abort, runtime shutdown), so .NET
 /// never leaks its `GCHandle` or hangs a `Task`. `complete` consumes the guard
 /// and suppresses `Drop`, so no runtime flag is needed for single-fire.
 pub struct CompletionGuard<T> {
@@ -66,7 +65,7 @@ impl<T> CompletionGuard<T> {
 
 impl<T> Drop for CompletionGuard<T> {
     fn drop(&mut self) {
-        self.fire(FfiOutcome::cancelled());
+        self.fire(FfiOutcome::aborted());
     }
 }
 
@@ -77,7 +76,7 @@ pin_project! {
     /// * Completion: `poll` drops the future in place (`set(None)`) and only then
     ///   calls `complete`.
     /// * Abort (Tokio drops the task unfinished): fields drop in declaration
-    ///   order, so `fut` goes first and `guard`'s `Drop` fires the cancelled
+    ///   order, so `fut` goes first and `guard`'s `Drop` fires the aborted
     ///   outcome afterwards. Keep `fut` declared before `guard`.
     ///
     /// The future is stored inline (pinned inside Tokio's task allocation)
@@ -171,9 +170,9 @@ pub(crate) fn run_bridged<F: Future<Output = ()> + Send + 'static>(
     if inline {
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         // The user future is wrapped in `catch_async`, so only a panicking `Drop` of it can
-        // unwind here. Dropping `task` then fires the guard's cancelled outcome, exactly as
+        // unwind here. Dropping `task` then fires the guard's aborted outcome, exactly as
         // when Tokio drops a panicked task.
-        match catch_unwind(AssertUnwindSafe(|| task.as_mut().poll(&mut cx))) {
+        match catch(|| task.as_mut().poll(&mut cx)) {
             Ok(Poll::Pending) => {}
             Ok(Poll::Ready(())) | Err(_) => return guarded_drop(move || drop(task)),
         }
@@ -202,7 +201,8 @@ where
     match job.await {
         Ok(r) => r,
         Err(e) if e.is_panic() => Err(RustError::panic(panic_message(e.into_panic()))),
-        Err(_) => Err(RustError::cancelled()),
+        // The blocking task itself was cancelled: only at runtime shutdown.
+        Err(_) => Err(RustError::aborted()),
     }
 }
 
@@ -227,13 +227,10 @@ mod tests {
     }
 
     #[test]
-    fn dropped_guard_fires_cancelled_once() {
+    fn dropped_guard_fires_aborted_once() {
         let (tx, rx) = mpsc::channel();
         drop(guard(&tx));
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            (0, crate::memory::CODE_CANCELLED, 0)
-        );
+        assert_eq!(rx.try_recv().unwrap(), (0, crate::memory::CODE_ABORTED, 0));
         assert!(rx.try_recv().is_err());
     }
 
@@ -273,6 +270,18 @@ mod tests {
             caller,
             "pending future was not handed to Tokio"
         );
+    }
+
+    #[test]
+    fn aborted_task_resolves_as_aborted_not_cancelled() {
+        let (tx, rx) = mpsc::channel();
+        let g = guard(&tx);
+        let task = runtime().spawn(async move {
+            let _g = g;
+            std::future::pending::<()>().await
+        });
+        task.abort();
+        assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_ABORTED, 0));
     }
 
     #[test]

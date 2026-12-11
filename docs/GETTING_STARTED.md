@@ -143,7 +143,8 @@ The build copies the native library next to the app; `dotnet publish -p:PublishA
 
 - **Dispose every `IMemoryOwner<T>`.** It wraps Rust's own buffer; `Dispose` frees it. There is deliberately no
   finalizer (a `Span<T>` would not keep it alive), so a forgotten owner leaks native memory.
-  `NativeMethods.Library.LiveBuffers` (generated, internal) reports how many are outstanding.
+  `RustDiagnostics.LiveBuffers` reports how many are outstanding, and `RustDiagnostics.TrackLeaks` reports where
+  each undisposed one was created ([CONFIGURATION.md](CONFIGURATION.md)).
 - **Do not use a `Span` or `Memory` from an owner after disposing it.**
 - **Await each returned `ValueTask` once.** The contexts behind them are pooled; awaiting twice throws. Call
   `.AsTask()` if you need to await a result more than once.

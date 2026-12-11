@@ -1,0 +1,5 @@
+error: callback arguments must be (), a primitive, bool, String, a #[dotnet_export] record / enum, or a tuple of 2 or 3 of those
+ --> tests/ui/callback_unsupported_arg.rs:9:44
+  |
+9 |     pub fn bytes(&self, cb: Callback<(u32, Vec<u8>)>) {
+  |                                            ^^^^^^^

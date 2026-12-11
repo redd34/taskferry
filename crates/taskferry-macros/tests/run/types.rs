@@ -160,11 +160,11 @@ fn main() {
         let this = out.assume_init().value.assume_init();
 
         let mut out = MaybeUninit::<FfiOutcome<Point>>::uninit();
-        __tfy_Probe__shift(this, Point { x: 1.0, y: 2.0 }, 0.5, out.as_mut_ptr());
+        __tfy_Probe__shift(this, MaybeUninit::new(Point { x: 1.0, y: 2.0 }), 0.5, out.as_mut_ptr());
         assert_eq!(out.assume_init().value.assume_init(), Point { x: 1.5, y: 2.5 });
 
         let mut out = MaybeUninit::<FfiOutcome<f64>>::uninit();
-        __tfy_Probe__tag_x(this, Tagged { tag: 3, at: Point { x: 1.0, y: 0.0 } }, out.as_mut_ptr());
+        __tfy_Probe__tag_x(this, MaybeUninit::new(Tagged { tag: 3, at: Point { x: 1.0, y: 0.0 } }), out.as_mut_ptr());
         assert_eq!(out.assume_init().value.assume_init(), 4.0);
 
         let pts = [Point { x: 1.0, y: 0.0 }, Point { x: 2.0, y: 0.0 }];
