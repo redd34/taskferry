@@ -51,6 +51,10 @@ still rewrites the fragment). Contained on the .NET side: exports are resolved l
 (a missing one throws `EntryPointNotFoundException` naming the symbol, only for that call), and
 symbol names carry a signature hash, so a stale entry cannot call into a changed ABI.
 **Workaround:** delete `<target>/<profile>/taskferry-bindings/` and rebuild.
+No build warning detects it: fragments are written during macro expansion (before the artifact exists),
+rewritten only when they change, and a crate without exports runs no taskferry code, so neither file times nor
+contents tell a stale fragment from a current one. A reliable check needs a hook that runs after each crate's
+compile (a `build.rs` or a cargo wrapper).
 
 ### B14 — The release workflow has not run on GitHub yet
 Every CI and assurance job has passed on GitHub (PR #2): linux x64/arm64, macOS arm64/x64 and Windows
@@ -75,15 +79,8 @@ installing your own hook. Related details:
   stderr.
 - If the very first exported call ever happens while the thread is already panicking (during an unwind),
   `std::panic::take_hook` panics and the process aborts. Theoretical.
-- `SetBacktraceCapture` / `set_backtrace_capture` is process-wide and sticky: once called, it overrides
-  `RUST_BACKTRACE` / `TASKFERRY_BACKTRACE` for the rest of the process; there is no "unset".
-- `RustFfiException.ToString()` appends the whole Rust backtrace when one was captured, which can be large in
-  logs.
-
-### B17 — Callbacks can be released during .NET shutdown
-Rust releases a delegate when the last `Callback` clone drops. A callback stored in a Rust object or held
-by a Tokio task can therefore be released (its `GCHandle` freed through an `[UnmanagedCallersOnly]` entry
-point) while the .NET runtime is shutting down. Nothing skips the release after `AppDomain.ProcessExit`.
+- `SetBacktraceCapture` / `set_backtrace_capture` is process-wide: it overrides `RUST_BACKTRACE` /
+  `TASKFERRY_BACKTRACE` until `ResetBacktraceCapture` / `reset_backtrace_capture` (fixed, see below).
 
 ### B18 — The default context pool still allocates past its bound
 The pool is now configurable and grows on demand (B11 below), but the default bound is unchanged
@@ -108,6 +105,9 @@ Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the 
 
 | Bug | Fix | Covered by |
 |---|---|---|
+| B17: callbacks could be released (their `GCHandle` freed) while .NET shut down | `RustCallbacks` sets a flag on `AppDomain.ProcessExit`; the release entry point is a no-op from then on (the handle is left to process exit). Limit: a release that reaches the trampoline after the runtime has stopped running managed code at all cannot be intercepted from .NET; the test sets the flag directly, as a real exit cannot be observed in-process | `CallbackTests.ReleaseAfterProcessExit_IsANoOp` |
+| B16 (part): `SetBacktraceCapture` could not be undone; `RustFfiException.ToString()` appended the whole Rust backtrace | `ResetBacktraceCapture()` / `reset_backtrace_capture` return capture to the environment default; `ToString()` keeps the first 20 lines (`BacktraceLinesInToString`) plus a count of the rest, `RustBacktrace` keeps all of it | `panic::tests::backtrace_capture_can_be_reset_to_the_environment_default`; `ErrorReportingTests.ToString_CapsTheRustBacktrace_ButRustBacktraceKeepsAllOfIt`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
+| F7: callback shape names joined type names with `__`, so `callback<A__B>` and `callback<A,B>` shared a trampoline name | Shape names are length-prefixed (`__tfy_cb_4A__B`, `__tfy_cb_1A1B`) | generator `CallbackShapeNames_DoNotCollide_ForRecordsNamedLikeJoinedShapes` |
 | B3: a dropped Rust task reported "cancelled" even when nobody cancelled | A `CompletionGuard` dropped without completing reports `CODE_ABORTED` (5), which .NET turns into `RustFfiException { Code = Aborted }` unless the caller's token was cancelled (ABI 3) | `task_bridge::tests::dropped_guard_fires_aborted_once`, `aborted_task_resolves_as_aborted_not_cancelled`; `ErrorReportingTests.AbortedTask_IsNotACancellation`, `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` |
 | B4: Rust panics printed to stderr and carried no location or backtrace | A panic hook, chained to the previous one, records the location and (when enabled) a backtrace while a shim runs and keeps caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` restores the output); `RustFfiException.RustLocation` / `RustBacktrace`. See B16 for a hook installed later | `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics`, `hook_prints_shim_panics_when_asked_and_captures_backtraces`, `caught_panics_carry_their_location`; `ErrorReportingTests.SyncPanic_CarriesLocation`, `AsyncPanic_CarriesLocation`, `StreamPanic_CarriesLocation`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
 | B6: layout-parity tests were 64-bit only | Rust and C# expectations written in terms of pointer size and `f64` alignment; Rust side checked for `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` under Miri. Covered by the CI `x86` job (win-x86 .NET, green on GitHub) | `memory::tests::layout_matches_csharp` (Miri i686), `types_ops::tests::record_layouts`, `callback_ops::tests::callback_arg_layouts`; `LayoutParity`, `OptionLayoutParity`, `RecordLayoutParity`, `CallbackTests.LayoutParity`; `assurance.yml` `x86` |

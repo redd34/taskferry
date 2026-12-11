@@ -131,7 +131,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
 `callback_unsupported_arg`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `old_blocking_marker`,
-`option_borrowed`, `packed_record`, `record_bool_field`, `ref_to_record`, `reserved_param_name`,
+`option_borrowed`, `packed_record`, `ref_to_record`, `reserved_param_name`,
 `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
 
@@ -241,19 +241,20 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `AsyncConstructors_SuccessErrorAndCancellation` | `CreateAsync` / `OpenAsync`: success, Rust error, cancellation (pending and pre-cancelled) |
 | `UnobservedObjectResults_AreReleasedByTheFinalizer` | Undisposed returned objects are freed by the SafeHandle finalizer |
 
-### ErrorReportingTests (8: 7 methods, one theory with 2 cases)
+### ErrorReportingTests (9: 8 methods, one theory with 2 cases)
 
 | Test | Verifies |
 |---|---|
 | `SyncPanic_CarriesLocation` | `RustLocation` points at the `panic!` in a sync method |
 | `AsyncPanic_CarriesLocation` (inline first poll, Tokio worker) | Same for an async body, on both paths |
 | `StreamPanic_CarriesLocation` | Same for a stream item |
-| `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` | `SetBacktraceCapture`; no backtrace when off; native strings freed |
+| `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` | `SetBacktraceCapture` / `ResetBacktraceCapture`; no backtrace when off; native strings freed |
+| `ToString_CapsTheRustBacktrace_ButRustBacktraceKeepsAllOfIt` | `ToString()` keeps 20 backtrace lines plus a count; `RustBacktrace` is complete (B16) |
 | `ErrorCodes_RoundTrip` | `with_code` and the `ErrorCode` trait reach `RustFfiException.ErrorCode`, sync and async |
 | `AbortedTask_IsNotACancellation` | An aborted Rust task throws `RustFfiException { IsAborted }` (B3) |
 | `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` | Aborted plus a cancelled token is a cancellation |
 
-### CallbackTests (9)
+### CallbackTests (10)
 
 | Test | Verifies |
 |---|---|
@@ -266,6 +267,15 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `Arguments_RoundTrip_StringsRecordsEnumsTuplesAndUnit` | Every argument shape |
 | `Stream_OwnsItsCallback_UntilTheStreamIsDropped` | A stream holding a callback releases it when the stream is dropped |
 | `CallsThatFailOrNeverStart_StillReleaseTheCallback` | Errors, disposed objects and null delegates leave `LiveCallbacks` unchanged |
+| `ReleaseAfterProcessExit_IsANoOp` | After `ProcessExit` a release from Rust leaves the handle alone (B17; flag set directly) |
+
+### EdgeCaseTests (3)
+
+| Test | Verifies |
+|---|---|
+| `BoolRecordLayoutParity` | A record with `bool` fields matches Rust (3 pointer sizes; load-time offset check) |
+| `BoolRecordFields_RoundTrip_ByValueAndInSlices` | `bool` record fields by value and in `&[T]`; `bool` properties and `ToString` |
+| `BoolRecordFields_OtherThanZeroOrOne_AreRejected` | A byte other than 0 / 1 is a `RustFfiException`, by value and in a slice |
 
 ### StringAndEnumSurfaceTests (5)
 
@@ -313,6 +323,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `ImplsJoinStructsByCrate` | An impl binds to the struct of its own crate; TFY003 otherwise |
 | `TypeSurface_Compiles_AndExposesIdiomaticApi` | Records, enums, `Option`, `string[]`, free functions |
 | `Records_AreSequentialStructs_CheckedAgainstRustAtLoad` | Generated record structs and load-time layout check |
+| `BoolRecordFields_AreBytesBehindBoolProperties` | `bool` record fields are `byte` storage with `bool` properties |
+| `CallbackShapeNames_DoNotCollide_ForRecordsNamedLikeJoinedShapes` | `callback<A__B>` and `callback<A,B>` get distinct trampolines |
 | `Enums_KeepUnderlyingTypeAndValues` | Generated enums |
 | `OptionParameters_PassAFlagAndAValue` | `Option` parameter lowering |
 | `Namespaces_FromAttribute_ThenTaskferryNamespace_ThenLibrary` | Namespace precedence |

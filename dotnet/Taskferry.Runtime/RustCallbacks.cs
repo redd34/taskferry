@@ -9,7 +9,7 @@ namespace Taskferry.Runtime;
 /// <see cref="Alloc"/> for each delegate argument and pass Rust the handle, a generated
 /// <c>[UnmanagedCallersOnly]</c> trampoline for the argument shape, and <see cref="Release"/>.
 /// Rust owns the handle from then on and releases it exactly once, when its last clone of the
-/// callback is dropped.
+/// callback is dropped. Releases that arrive after <see cref="AppDomain.ProcessExit"/> are skipped.
 /// </summary>
 /// <remarks>
 /// <para>Threads: Rust calls the delegate synchronously on whichever thread it is running on: a
@@ -23,6 +23,25 @@ namespace Taskferry.Runtime;
 public static unsafe class RustCallbacks
 {
     private static long s_live;
+    private static volatile bool s_shutdown;
+
+    static RustCallbacks()
+    {
+        // Rust may release a delegate it still holds (in a Rust object, a Tokio task, a static)
+        // while the process exits; from then on releases are skipped (B17).
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => s_shutdown = true;
+    }
+
+    /// <summary>
+    /// True once <see cref="AppDomain.ProcessExit"/> has been raised: <see cref="Release"/> then
+    /// leaves the handle alone (the process is exiting; nothing is leaked for long) instead of
+    /// touching runtime state that may be torn down. Settable by tests.
+    /// </summary>
+    internal static bool ShutdownStarted
+    {
+        get => s_shutdown;
+        set => s_shutdown = value;
+    }
 
     /// <summary>Delegates currently held by Rust (leak diagnostics).</summary>
     public static long LiveCallbacks => Interlocked.Read(ref s_live);
@@ -91,6 +110,7 @@ public static unsafe class RustCallbacks
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnRelease(nint state)
     {
+        if (s_shutdown) return;
         try
         {
             // SAFETY: `state` came from Alloc and Rust releases it exactly once.

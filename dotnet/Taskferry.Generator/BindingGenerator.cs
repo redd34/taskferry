@@ -460,24 +460,30 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     prop == name ? "is the struct name" : ObjectMembers.Contains(prop) ? "is an object member it would hide" : "is already taken"));
                 return null;
             }
+            // A `bool` field is a `byte` (0 / 1) behind a `bool` property: the managed layout of a
+            // `bool` field is not guaranteed sequential, and Rust rejects any other byte value.
+            bool isBool = Str(f, "type") == "bool";
             string type;
             try
             {
-                type = ValueType(Str(f, "type"), types);
+                type = isBool ? "bool" : ValueType(Str(f, "type"), types);
             }
             catch (UnknownTypeException e)
             {
                 spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
                 return null;
             }
-            sb.Append($"    private {type} {field};\n");
+            string storage = isBool ? "byte" : type;
+            string store(string v) => isBool ? $"{v} ? (byte)1 : (byte)0" : v;
+            sb.Append($"    private {storage} {field};\n");
             ctorParams.Add($"{type} {param}");
-            ctorBody.Append($"        {field} = {param};\n");
-            properties.Append($"\n{Doc(Str(f, "doc"), "    ")}    public {type} {prop} {{ readonly get => {field}; set => {field} = value; }}\n");
+            ctorBody.Append($"        {field} = {store(param)};\n");
+            string get = isBool ? $"{field} != 0" : field;
+            properties.Append($"\n{Doc(Str(f, "doc"), "    ")}    public {type} {prop} {{ readonly get => {get}; set => {field} = {store("value")}; }}\n");
             offsets.Add($"(nuint)((byte*)&value.{field} - start)");
             equals.Add($"{field}.Equals(other.{field})");
             hash.Append($"        hash.Add({field});\n");
-            show.Add($"{prop} = {{{field}}}");
+            show.Add($"{prop} = {{{(isBool ? prop : field)}}}");
         }
         string self = $"global::{ns}.{name}";
         // `$"Point {{ X = {_x}, Y = {_y} }}"`, like a C# record's ToString.
@@ -955,7 +961,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     break;
             }
         }
-        string name = "__tfy_cb__" + (parts.Length == 0 ? "unit" : string.Join("__", parts));
+        // Each type name is length-prefixed (`__tfy_cb_3u325Pixel`): names are identifiers, which never
+        // start with a digit, so distinct shapes get distinct names even for records named like `A__B`.
+        string mangled = string.Concat(parts.Select(p => p.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + p));
+        string name = parts.Length == 0 ? "__tfy_cb__unit" : "__tfy_cb_" + mangled;
         string action = parts.Length == 0 ? "global::System.Action" : $"global::System.Action<{string.Join(", ", managed)}>";
         string argStruct = "", invoke = "";
         if (parts.Length == 1)
@@ -964,7 +973,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         }
         else if (parts.Length > 1)
         {
-            string s = "__tfy_cbargs__" + string.Join("__", parts);
+            string s = "__tfy_cbargs_" + mangled;
             argStruct = $"\n    [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]\n    internal struct {s}\n    {{\n"
                 + string.Concat(natives.Select((t, i) => $"        public {t} Item{i};\n")) + "    }\n";
             invoke = string.Join(", ", parts.Select((_, i) => convert[i]($"(({s}*)args)->Item{i}")));

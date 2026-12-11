@@ -8,7 +8,9 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **W2 — Test on .NET 8.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target `net8.0;net9.0`;
   `verify.sh` runs the suite and the NativeAOT publish on both (84/84 on each, macOS arm64, 2026-12-11).
   CI is configured for Linux x64/arm64, macOS arm64/x64 and Windows x64; the workflow as it stands on this branch
-  has not run on GitHub yet (BUGS B14). `samples/QuickStart` is still `net9.0` only.
+  has not run on GitHub yet (BUGS B14). `samples/QuickStart` is still `net9.0` only: multi-targeting it is not
+  a one-line change, because `dotnet run` / `dotnet publish` then need `-f` in `verify.sh`, the README quick
+  start and the CI `packages` job.
 - **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 25
   `trybuild` compile-fail cases (`tests/ui/`) and 3 run-pass cases (`tests/run/`).
 - **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (46 tests over hand-written manifests).
@@ -24,15 +26,16 @@ Status of the four phases and the deliberate deviations from the original spec a
 ## Features
 
 - **F1 — More types.** Done: `Option<T>`, `#[repr(C)]` records, fieldless enums, `Vec<String>`
-  returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, exported objects as returns
+  returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
   (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
-  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool`
-  record fields, `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
+  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool` slice /
+  `Vec` elements, `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
   objects in callbacks.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
-  `taskferry_core::panic::set_backtrace_capture` / `RustLibrary.SetBacktraceCapture(bool)`. Caveats in BUGS B16.
+  `taskferry_core::panic::set_backtrace_capture` / `RustLibrary.SetBacktraceCapture(bool)` (undone by
+  `reset_backtrace_capture` / `ResetBacktraceCapture()`). Caveats in BUGS B16.
 - **F3b — Typed errors.** Done: `RustError::with_code`, the `ErrorCode` trait with `RustError::from_coded`, surfaced
   as `RustFfiException.ErrorCode`.
 - **F4 — Configurable runtime.** Done ([CONFIGURATION.md](CONFIGURATION.md)): `taskferry_core::runtime::configure`,
@@ -49,8 +52,8 @@ Status of the four phases and the deliberate deviations from the original spec a
   - **Async callbacks**: `Func<A, ValueTask>` awaited from a Rust future. Skipped as risky so far.
   - **`Func` callbacks**: delegates that return a value to Rust (`Func<A, R>`).
   - Callbacks inside records or `Option`, and as return types.
-  - A callback shape name joins Rust type names with `__`, so contrived record names (`A__B` vs `(A, B)`) could
-    collide; not handled.
+  - Resolved: callback shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`), so they no longer
+    collide.
 
 ## Packaging
 

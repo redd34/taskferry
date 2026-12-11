@@ -65,11 +65,20 @@ public sealed unsafe partial class RustLibrary
     /// <summary>
     /// Captures a Rust backtrace into <see cref="RustFfiException.RustBacktrace"/> for every caught panic
     /// (<c>true</c>) or never (<c>false</c>), overriding <c>TASKFERRY_BACKTRACE</c> / <c>RUST_BACKTRACE</c>.
-    /// Process-wide for this library.
+    /// Process-wide for this library, until <see cref="ResetBacktraceCapture"/>.
     /// </summary>
     public void SetBacktraceCapture(bool enabled) =>
         // SAFETY: the export is `extern "C" fn(u8)` in every ABI-3 taskferry-core.
         ((delegate* unmanaged[Cdecl]<byte, void>)GetExport("taskferry_set_backtrace_capture"))(enabled ? (byte)1 : (byte)0);
+
+    /// <summary>
+    /// Undoes <see cref="SetBacktraceCapture"/>: capture follows <c>TASKFERRY_BACKTRACE</c> /
+    /// <c>RUST_BACKTRACE</c> again. Throws <see cref="EntryPointNotFoundException"/> for a library built with a
+    /// taskferry-core that predates this export.
+    /// </summary>
+    public void ResetBacktraceCapture() =>
+        // SAFETY: the export is `extern "C" fn()`; GetExport throws if the library does not have it.
+        ((delegate* unmanaged[Cdecl]<void>)GetExport("taskferry_reset_backtrace_capture"))();
 
     /// <summary>Rust buffers of this library currently owned by .NET (all libraries: <see cref="RustDiagnostics.LiveBuffers"/>).</summary>
     public long LiveBuffers => _liveBuffers();

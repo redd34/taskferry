@@ -156,6 +156,9 @@ in `.github/workflows/assurance.yml` have not run yet.
   32-bit assurance (`docs/ASSURANCE.md`); tokenizer showcase vs Microsoft.ML.Tokenizers (`docs/SHOWCASE.md`)
 - [x] Wave 3 objects (branch `wave3-objects`): exported objects as returns and `&T` / `Arc<T>` parameters, async
   constructors (manifest 5); gate: `ObjectSurfaceTests`
+- [x] Edge fixes (branch `wave3-edges`): `bool` record fields, callback release skipped after `ProcessExit` (B17),
+  collision-free callback shape names, capped backtrace in `RustFfiException.ToString()` and
+  `ResetBacktraceCapture` (B16)
 
 ### Deviations from this spec (deliberate)
 
@@ -227,7 +230,8 @@ the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constru
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), each optionally in
 `RustResult<_>`; `impl Stream<Item = RustResult<T>>` (not of objects: TFY008). Async constructors: an `async fn`
 without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
-primitives/records/enums (no `bool` fields; C# sequential struct, layout checked at load). Enums: fieldless with explicit
+primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
+a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed

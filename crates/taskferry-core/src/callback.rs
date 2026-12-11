@@ -48,18 +48,11 @@ pub trait CallbackArg {
     fn with_ffi<R>(&self, f: impl FnOnce(&Self::Ffi) -> R) -> R;
 }
 
-/// Primitives, records and enums are passed as themselves.
+/// Primitives, `bool` (one byte, 0 / 1), records and enums are passed as themselves.
 impl<T: FfiField + Copy> CallbackArg for T {
     type Ffi = T;
     fn with_ffi<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(self)
-    }
-}
-
-impl CallbackArg for bool {
-    type Ffi = u8;
-    fn with_ffi<R>(&self, f: impl FnOnce(&u8) -> R) -> R {
-        f(&u8::from(*self))
     }
 }
 
