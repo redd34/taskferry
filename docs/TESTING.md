@@ -407,10 +407,10 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 
 | Check | Where | Result |
 |---|---|---|
-| `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 | Pass (core: 30 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
+| `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 (`wave4-hotpath`) | Pass (core: 46 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
-| `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 | 84/84, no reports |
+| `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
 | CI `asan` job (Linux x64, net8.0 and net9.0) | `.github/workflows/assurance.yml` | Not run yet |
 | CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Not run yet |
 
@@ -513,6 +513,33 @@ The remaining managed allocation of the owned-item streams is the item itself (t
   error part only on failure. Not worth an ABI change for the remaining Rust-side cost.
 - **Batch size for owned items.** 16 instead of 64, so a fast producer of large buffers keeps at most 16 alive
   ahead of the consumer; at 16 the per-pull cost is already amortised below the cost of the item itself.
+
+### Wave 4 hot-path work (`wave4-hotpath`: H1, H2, H4)
+
+`HotPathBenchmarks` plus `CallOverheadBenchmarks.Taskferry_Async*` (for the native allocation column) on 2026-12-11,
+same machine, net9.0, ShortRun. Four runs of each build, alternating (before, after, before, after, after, before,
+after, before) under load average 4–50. One run of each build (the first "after", the last "before") was uniformly
+60–80 ns slower on every async row; both are left out as a machine-noise mode. Mean per op of the remaining three
+runs of each build:
+
+| Method | Before | After | Change |
+|---|---:|---:|---|
+| `Taskferry_Async` native allocated | 256 B | 0 B | H1: ready-inline call reuses the thread's spare task allocation |
+| `Taskferry_Async_WithToken` native allocated | 304 B | 48 B | H1 (the 48 B left is the `CancelCell`) |
+| `Taskferry_Async` | 145.9 / 145.9 / 143.2 ns | 132.5 / 146.3 / 135.7 ns | about −5 ns (noisy) |
+| `AsyncNoop` | 142.3 / 139.5 / 141.9 ns | 126.6 / 136.9 / 130.0 ns | about −10 ns |
+| `AsyncNoopWithToken` | 242.0 / 240.1 / 237.7 ns | 228.3 / 230.3 / 227.5 ns | about −11 ns |
+| `AsyncNoopPipelined` | 165.4 / 162.9 / 163.1 ns | 152.4 / 159.1 / 151.5 ns | about −9 ns |
+| `AsyncStr` (32-byte `&str`) | 227.5 / 210.5 / 220.4 ns | 161.5 / 161.1 / 166.5 ns | about −55 ns (larger future: larger `malloc` / `free` saved) |
+| `SyncNoop` | 27.1 / 26.6 / 26.9 ns | 24.5 / 24.9 / 24.2 ns | about −2.5 ns: H4, no empty error written |
+| `SyncStr` | 43.5 / 45.8 / 43.4 ns | 41.7 / 43.6 / 43.3 ns | within noise |
+| `StreamItem` (100k ready `u32`) | 50.2 / 45.5 / 47.2 ns | 44.9 / 42.6 / 42.3 ns | about −4 ns: H2 + H4 |
+| `StreamString` | 160.9 / 149.7 / 145.3 ns | 216.3* / 152.2 / 142.0 ns | unchanged (*load spike in that run) |
+| `StreamVec` | 116.0 / 107.1 / 106.0 ns | 139.5* / 102.6 / 101.7 ns | about −4 ns |
+| `StreamOptionString` | 132.2 / 123.3 / 119.0 ns | 124.8 / 118.1 / 117.3 ns | about −3 ns |
+
+Managed allocation is unchanged on every row. The pending path is unchanged (still two native allocations:
+the task allocation and Tokio's task cell; OPEN_ITEMS H8).
 
 For comparison, the same machine before the hot-path work (Task-based API, a cancellation handle per call, one
 Tokio hop per call and per stream item): async no-op 6.44 µs / 168 B managed, with token 7.68 µs, stream `u32`
