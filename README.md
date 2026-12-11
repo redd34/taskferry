@@ -189,8 +189,10 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `ValueTask` |
 | `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | `async fn` → `static ValueTask<T>` (`new` → `CreateAsync`, `open` → `OpenAsync`) |
 | `#[dotnet_export]` struct `T` / `Arc<T>` return (also in `Option` / `RustResult`) | the generated class (the caller disposes it) | `ValueTask<T>` |
+| `Vec<Arc<T>>` return (`T` a `#[dotnet_export]` struct) | `T[]` (the caller disposes each element) | `ValueTask<T[]>` |
 | `&T` / `Arc<T>` parameter (`T` a `#[dotnet_export]` struct) | the generated class (disposed → `ObjectDisposedException`) | same; async calls take their own reference, so the argument may be disposed mid-flight (`&T` not allowed on streams) |
-| `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
+| `Option<&T>` / `Option<Arc<T>>` parameter | `T?` (`null` → `None`; disposed → `ObjectDisposedException`) | same (`Option<&T>` not allowed on streams) |
+| `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>`; `T` may be an exported object (`T` / `Arc<T>`, also in `Option` / `Vec<Arc<T>>`): the consumer disposes each item, items prefetched but not consumed are released on break / dispose / cancellation |
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
 | `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
 
@@ -200,8 +202,9 @@ receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functio
 `#[dotnet_export]` enum (enum values coming from .NET are validated); records may contain enum fields.
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
 Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
-methods cannot take borrowed parameters. Exported objects cannot be stream items, record fields, `Vec` / slice
-elements or callback arguments. Not supported yet: `Option` of borrowed types, `bool` slice / `Vec` elements,
+methods cannot take borrowed parameters. Exported objects cannot be record fields, slice elements, `Vec`
+parameters or callback arguments (TFY008). Not supported yet: `Option` of borrowed types other than objects,
+`Option<Vec<Arc<T>>>`, `bool` slice / `Vec` elements,
 `&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks returning `Option` or `Vec`,
 and callbacks inside records, `Option` or return types.
 

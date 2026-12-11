@@ -99,8 +99,8 @@ leaks; leaks are covered only by the .NET suite's counters (`LiveBuffers`, live 
 Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the .NET side.
 
 ### B22 — Some misuse is caught only by the C# generator
-The macro sees one item at a time, so a stream of exported objects, or returning a struct exported by a different
-library, compiles in Rust and is reported only when the C# generator runs (TFY008 / TFY006).
+The macro sees one item at a time, so returning a struct exported by a different library compiles in Rust and is
+reported only when the C# generator runs (TFY006). (Streams of exported objects are now supported.)
 
 ### B23 — Delegates can still run after `ProcessExit`
 B17's fix skips callback *releases* after `AppDomain.ProcessExit`; Rust can still *invoke* a `Callback` / `Func`

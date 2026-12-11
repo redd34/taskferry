@@ -163,6 +163,11 @@ false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). Th
   `ResetBacktraceCapture` (B16)
 - [x] Perf (`wave3-perf`): batched pulls for every stream item type (F5), context pool default 1024
   (B18) and `ResetPoolStats`, one-time Tokio context entry per thread, outcomes read in place (`docs/TESTING.md`)
+- [x] Wave 4 objects (branch `wave4-objects`, on `wave3`): objects as stream items (also `Arc<T>`,
+  `Option<Arc<T>>`, `Vec<Arc<T>>`; prefetched items disposed on break / dispose / cancel), `Option<&T>` /
+  `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns, TFY008 for objects by value; AotSmoke covers objects.
+  `verify.sh` on that branch: Rust 66 unit (1 ignored), trybuild 38 + 4, `Taskferry.Tests` 126/126 (net8.0 and
+  net9.0), `Taskferry.Generator.Tests` 58/58, AOT net8.0 + net9.0; clippy / fmt clean. Miri / ASan not re-run.
 - [x] B21 (`wave3-b21`): same-named exported types are a compile error (macro) / TFY009 (generator) instead of
   binding the wrong C# type
 
@@ -240,11 +245,14 @@ Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T 
 `Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those),
 `&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
 one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
+`Option<&T>` / `Option<Arc<T>>` of such a struct (`T?`: one handle argument, null = `None`; `Option<&T>` not on streams),
 `Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
-`T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), each optionally in
-`RustResult<_>`; `impl Stream<Item = RustResult<T>>` (not of objects: TFY008). Async constructors: an `async fn`
+`T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), `Vec<Arc<T>>` (`T[]`;
+an owned slice of handles whose drop function releases the ones .NET did not take over), each optionally in
+`RustResult<_>`; `impl Stream<Item = RustResult<T>>` (also of objects `T` / `Arc<T>` / `Option<Arc<T>>` /
+`Vec<Arc<T>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
 without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
@@ -252,7 +260,8 @@ a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fi
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
+types other than objects, objects by value / in records / callbacks / slice or `Vec` params (TFY008),
+`Option<Vec<Arc<T>>>`, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
 types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).

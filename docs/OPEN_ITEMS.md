@@ -59,8 +59,10 @@ Status of the four phases and the deliberate deviations from the original spec a
   - Generator: `CallbackShape` and `FuncShape` duplicate about 12 lines of argument lowering, and `CallbackShape`
     embeds its argument struct in the trampoline source (a second consumer of the same name would hit CS0102);
     share one helper that keys argument structs by name, as `FuncShape` does.
-- **F8 — Objects, remaining.** Exported objects as stream items (TFY008), in `Vec` / slices, in records, in
-  callbacks; `Option<&T>` / `Option<Arc<T>>` parameters. `Taskferry.AotSmoke` does not exercise objects yet.
+- **F8 — Objects, remaining.** Exported objects in records, in callbacks (arguments and `Func` returns), as
+  `Vec<Arc<T>>` / slice parameters, and `Option<Vec<Arc<T>>>`. Done: stream items (`T`, `Arc<T>`,
+  `Option<Arc<T>>`, `Vec<Arc<T>>`), `Option<&T>` / `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns;
+  `Taskferry.AotSmoke` exercises objects.
 - **F9 — `bool` elements.** `bool` slice / `Vec` elements are rejected by the parser; `IntoFfi for Vec<T: FfiField>`
   now covers `Vec<bool>` on the Rust side but there is no C# mapping, so guard it if the parser ever allows it.
   - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;

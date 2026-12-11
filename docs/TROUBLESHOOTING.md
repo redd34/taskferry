@@ -52,9 +52,9 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | TFY003 | warning | A `#[dotnet_export] impl` block has no `#[dotnet_export]` struct, so its methods are not bound |
 | TFY004 | warning | The manifest has no exports for the `TaskferryLibrary` you set (the message lists the libraries it has) |
 | TFY005 | warning | A generated type is named like a segment of its namespace (`tokenizer::Tokenizer`); set `TaskferryNamespace` or `#[dotnet_export(namespace = "..")]` |
-| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record or enum of the same library (an exported struct by value, in an `Option` parameter, a record field or a callback argument counts too: objects are returned or passed as `&T` / `Arc<T>`); only that member is skipped |
+| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record, enum or struct of the same library; only that member is skipped |
 | TFY007 | error | Two exports map to the same C# type; rename one or move it with `namespace = ".."` |
-| TFY008 | error | An exported object (`#[dotnet_export]` struct) is used where only records / enums / primitives work (a stream item); only that member is skipped |
+| TFY008 | error | An exported object (`#[dotnet_export]` struct) is used by value where only records / enums / primitives work: a by-value or `Option<T>` parameter, a slice / `Vec` parameter element, a record field, a callback argument, `Option<Vec<Arc<T>>>`. Objects are passed as `&T` / `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` and returned (also as stream items) as `T` / `Arc<T>` / `Option<Arc<T>>` / `Vec<Arc<T>>`. Only that member (or record) is skipped. Most of these also fail to compile in Rust first |
 | TFY009 | error | Two records / enums / structs of one native library share a name, even in different crates or namespaces (the message names each). Signatures name types by their bare Rust name, so neither type and no member using it is generated; rename all but one in Rust. Within one crate the macro already rejects this: "another #[dotnet_export] item in this crate is already named .." ([BUGS.md](BUGS.md), B21) |
 
 ## Run-time errors

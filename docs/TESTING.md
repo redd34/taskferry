@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave3` (the four wave-3 branches merged). Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave4-objects` (based on `wave3`). Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 43, `taskferry-macros` 10, `taskferry-example` 11) | 64 | 63 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 44, `taskferry-macros` 11, `taskferry-example` 11) | 66 | 65 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 34 compile-fail + 4 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 117 | 117 |
-| `Taskferry.Tests` on net9.0 | 117 | 117 |
-| `Taskferry.Generator.Tests` | 57 | 57 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 38 compile-fail + 4 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 126 | 126 |
+| `Taskferry.Tests` on net9.0 | 126 | 126 |
+| `Taskferry.Generator.Tests` | 58 | 58 |
 | Quick-start sample (`samples/QuickStart`) | 1 | 1 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -71,6 +71,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `memory::slice_tests::borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null` | `FfiReadOnlySlice::borrow` (S3) |
 | `memory::slice_tests::borrow_str_validates_utf8` | `borrow_str` rejects invalid UTF-8 |
 | `memory::slice_tests::object_handles_borrow_clone_and_return` | `borrow_object` / `clone_object` reject null and take strong references correctly; `Arc<T>` returns |
+| `memory::slice_tests::object_vec_releases_the_handles_left_in_it` | `Vec<Arc<T>>` returns: freeing the slice releases the handles .NET did not take over (zeroed slots) |
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
@@ -110,6 +111,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
+| `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
 | `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
 | `callback_ops::tests::callback_arg_layouts` | Callback argument struct layouts (mirrored by `CallbackTests.LayoutParity`) |
@@ -134,15 +136,18 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
 `blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
-`misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `old_blocking_marker`,
-`option_borrowed`, `packed_record`, `ref_to_record`, `reserved_param_name`,
-`self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
-`stream_borrowed_object`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
+`misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_vec_param`,
+`old_blocking_marker`, `option_borrowed`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
+`reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
+`stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
+`unsupported_type`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`,
+`func_unsupported_ret`.
 
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
-(object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors).
+(object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors, `Option<&T>` /
+`Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects).
 
-## .NET tests — `Taskferry.Tests` (117, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (126, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -233,7 +238,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `ArcSelfStream_OutlivesDispose` | A `self: Arc<Self>` stream keeps the object alive after `Dispose` |
 | `MisalignedRecordSlices_AreCopiedNotRejected` | A misaligned record span is copied to aligned memory and still validated |
 
-### ObjectSurfaceTests (8)
+### ObjectSurfaceTests (17: 16 methods, one theory with 2 cases)
 
 | Test | Verifies |
 |---|---|
@@ -245,6 +250,14 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `DisposedArguments_ThrowObjectDisposedException` | Disposed arguments (and `this`) throw `ObjectDisposedException` before any native work, `null` throws `ArgumentNullException`; no handle leaks |
 | `AsyncConstructors_SuccessErrorAndCancellation` | `CreateAsync` / `OpenAsync`: success, Rust error, cancellation (pending and pre-cancelled) |
 | `UnobservedObjectResults_AreReleasedByTheFinalizer` | Undisposed returned objects are freed by the SafeHandle finalizer |
+| `StreamOfObjects_ArrivesInOrder_OneWrapperPerItem` (theory: all ready / one per pull) | A stream of new objects arrives in order, one wrapper per item owned by the consumer |
+| `StreamOfObjects_EarlyBreak_ReleasesPrefetchedObjects` | Breaking out of `await foreach` releases the objects prefetched with the batch (Rust live count back to baseline) |
+| `StreamOfObjects_DisposeOrCancel_ReleasesPrefetchedObjects` | `DisposeAsync` after one pull, cancel-and-drain, and cancel-then-dispose all release every prefetched object; `LiveHandles` 0 |
+| `StreamOfObjects_ErrorMidStream_AfterTheItemsBeforeIt` | An error after ready objects surfaces after them; nothing leaks |
+| `StreamsOfSharedOptionalAndVecObjects` | Streams of `Arc<T>`, `Option<Arc<T>>` (with early break) and `Vec<Arc<T>>` items; prefetched items released, no buffer leaks |
+| `VecOfObjects_SyncAndAsync` | `Vec<Arc<T>>` returns as `T[]` of wrappers sharing the Rust objects |
+| `OptionalObjectParameters_NullSomeAndDisposed` | `Option<&T>` / `Option<Arc<T>>` parameters, sync and async: null is `None`, a disposed argument throws `ObjectDisposedException` |
+| `OptionalObjectParameters_AsyncKeepsTheArgumentAlive` | An async `Option<&T>` argument disposed mid-flight stays alive until the call finishes |
 
 ### ErrorReportingTests (9: 8 methods, one theory with 2 cases)
 
@@ -340,7 +353,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (57)
+## Generator tests — `Taskferry.Generator.Tests` (58)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -373,7 +386,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `StringArrays_AreSpansOrArrays_EncodedForTheCallOnly` | `ReadOnlySpan<string>` / `string[]` lowering |
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
-| `Objects_ByValueOrAsStreamItems_AreReported` | Objects by value, in `Option` parameters, callbacks and records (TFY006) and as stream items (TFY008) |
+| `Objects_ByValue_AreReportedAsTfy008` | Objects by value, in `Option<T>` / slice parameters, callbacks, records and `Option<Vec<..>>` returns (TFY008) |
+| `Objects_StreamItemsOptionalParametersAndVecs` | Object stream items (plain, optional, `Vec`), `option<ref<T>>` parameters (null = handle 0, no AddRef), `vec<T>` object returns |
 | `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks |
 | `FuncOfUnknownType_ReportsTfy006` (theory) | TFY006 for a `Func` argument or return type that is not exported |
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |

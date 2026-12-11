@@ -23,7 +23,13 @@ First public release.
   disposed; async calls clone the `Arc` before returning, so disposing the argument mid-flight is safe). Async
   constructors: an `async fn` without receiver returning `Self` / `RustResult<Self>` becomes
   `static ValueTask<T> NameAsync(.., CancellationToken)` (`new` → `CreateAsync`). Manifest version 5;
-  `taskferry_core::FfiObject`; diagnostic TFY008 (object used as a stream item).
+  `taskferry_core::FfiObject`; diagnostic TFY008 (object used by value: parameter, slice element, record
+  field, callback argument).
+- More object shapes: streams of exported objects (`T`, `Arc<T>`, `Option<Arc<T>>`, `Vec<Arc<T>>` items) as
+  `IAsyncEnumerable<TWrapper>` (each item a wrapper the consumer disposes; prefetched items not consumed are
+  released on break, dispose, cancellation or error); `Option<&T>` / `Option<Arc<T>>` parameters as a nullable
+  wrapper (one handle argument, null for `None`); `Vec<Arc<T>>` returns as `T[]` (`ObjectArrayConverter`).
+  Additive manifest type strings (`option<ref<T>>`, `vec<T>` of a struct): still manifest version 5.
 - `&[&str]` / `Vec<String>` parameters (`ReadOnlySpan<string>`; `string[]` on stream methods); enums as record
   fields and as `&[T]` / `Vec<T>` elements, validated when they come from .NET.
 - `Callback<A>` parameters: .NET `Action<..>` delegates that Rust can store, clone and call from any thread,
