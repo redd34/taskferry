@@ -120,11 +120,11 @@ First public release.
 - Generated sync methods are `[SkipLocalsInit]` and do not zero their outcome or `stackalloc` buffers (about
   2–5 ns per call).
 
-### Fixed (- A cancelled stream stopped only after serving the items already fetched by the last batch (up to 15 more
+### Fixed (pre-release audit)
+
+- A cancelled stream stopped only after serving the items already fetched by the last batch (up to 15 more
   items, or 63 for plain values); it now throws `OperationCanceledException` at the next `MoveNextAsync` and
   returns the buffered items to Rust on dispose.
-pre-release audit)
-
 - Soundness: borrowed parameters with named lifetimes are rejected and shims borrow through a local scope;
   slice borrows reject null-with-length pointers, and misaligned slices (32-bit .NET arrays of 8-byte-aligned
   records) are copied into an aligned buffer and validated instead of being rejected; disposing a pinned `IMemoryOwner<T>` defers the
