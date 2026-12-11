@@ -219,7 +219,7 @@ fn library_fields(args: &ExportArgs) -> String {
     )
 }
 
-pub fn emit_struct(export: &StructExport, args: &ExportArgs) {
+pub fn emit_struct(export: &StructExport, args: &ExportArgs) -> syn::Result<()> {
     let name = export.name.unraw();
     let json = format!(
         r#"{{"kind":"struct",{},"name":"{}","free":"{}","doc":"{}"}}"#,
@@ -228,10 +228,10 @@ pub fn emit_struct(export: &StructExport, args: &ExportArgs) {
         free_symbol(&export.name),
         escape(&export.doc)
     );
-    write_fragment(&format!("{name}.struct"), &json);
+    write_fragment(&type_stem(&name), &json, &export.name)
 }
 
-pub fn emit_record(export: &RecordExport, args: &ExportArgs) {
+pub fn emit_record(export: &RecordExport, args: &ExportArgs) -> syn::Result<()> {
     let name = export.name.unraw();
     let fields: Vec<String> = export
         .fields
@@ -253,11 +253,11 @@ pub fn emit_record(export: &RecordExport, args: &ExportArgs) {
         fields.join(","),
         escape(&export.doc)
     );
-    write_fragment(&format!("{name}.record"), &json);
+    write_fragment(&type_stem(&name), &json, &export.name)
 }
 
 /// Values are JSON strings: a `u64` / `i64` discriminant does not survive a JSON double.
-pub fn emit_enum(export: &EnumExport, args: &ExportArgs) {
+pub fn emit_enum(export: &EnumExport, args: &ExportArgs) -> syn::Result<()> {
     let name = export.name.unraw();
     let variants: Vec<String> = export
         .variants
@@ -279,18 +279,18 @@ pub fn emit_enum(export: &EnumExport, args: &ExportArgs) {
         variants.join(","),
         escape(&export.doc)
     );
-    write_fragment(&format!("{name}.enum"), &json);
+    write_fragment(&type_stem(&name), &json, &export.name)
 }
 
 /// `class`: the C# static class (`#[dotnet_export(class = "..")]`), empty for the default.
-pub fn emit_function(m: &Method, args: &ExportArgs) {
+pub fn emit_function(m: &Method, args: &ExportArgs) -> syn::Result<()> {
     let json = format!(
         r#"{{"kind":"function",{},"class":"{}","method":{}}}"#,
         library_fields(args),
         args.class.as_ref().map(LitStr::value).unwrap_or_default(),
         method_json(m, &function_symbol(m).to_string())
     );
-    write_fragment(&format!("fn.{}", m.name.unraw()), &json);
+    write_fragment(&format!("fn.{}", m.name.unraw()), &json, &m.name)
 }
 
 fn method_json(m: &Method, symbol: &str) -> String {
@@ -317,9 +317,9 @@ fn method_json(m: &Method, symbol: &str) -> String {
     )
 }
 
-pub fn emit_impl(export: &ImplExport) {
+pub fn emit_impl(export: &ImplExport) -> syn::Result<()> {
     let Some(first) = export.methods.first() else {
-        return;
+        return Ok(());
     };
     let name = export.name.unraw();
     let methods: Vec<String> = export
@@ -334,7 +334,11 @@ pub fn emit_impl(export: &ImplExport) {
         methods.join(",\n  ")
     );
     // Keyed by the first method so several impl blocks of one struct don't collide.
-    write_fragment(&format!("{name}.impl.{}", first.name.unraw()), &json);
+    write_fragment(
+        &format!("{name}.impl.{}", first.name.unraw()),
+        &json,
+        &export.name,
+    )
 }
 
 fn escape(s: &str) -> String {
@@ -351,22 +355,55 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// Records, enums and structs share one stem per name: the manifest (and every signature in it)
+/// names types by their bare Rust name, so two of them named alike cannot both be bound.
+fn type_stem(name: &syn::Ident) -> String {
+    format!("{name}.type")
+}
+
 /// Fragments emitted by this compiler process, keyed by stem. One rustc process
 /// expands every `#[dotnet_export]` of a crate, so after the last expansion this
 /// holds exactly the crate's current exports - nothing stale survives a rebuild.
 static FRAGMENTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-// Best effort: a failed write must not break compilation (e.g. read-only target dirs).
-fn write_fragment(stem: &str, json: &str) {
-    let Some(root) = &invocation().out_root else {
-        return;
-    };
-    let entries = {
-        let mut fragments = FRAGMENTS.lock().unwrap_or_else(|e| e.into_inner());
-        fragments.insert(stem.to_owned(), json.to_owned());
-        fragments.values().cloned().collect::<Vec<_>>().join(",\n")
-    };
-    publish(root, &crate_name(), &entries);
+/// Adds a fragment; `false` when another item of this compilation already holds `stem` with
+/// different content (same-named exports in different modules, BUGS B21). Expanding the same
+/// item again yields the same content and is fine.
+fn insert_fragment(fragments: &mut BTreeMap<String, String>, stem: &str, json: &str) -> bool {
+    match fragments.get(stem) {
+        Some(existing) => existing == json,
+        None => {
+            fragments.insert(stem.to_owned(), json.to_owned());
+            true
+        }
+    }
+}
+
+/// Fails on a name clash within the crate; writing is best effort: a failed write must not
+/// break compilation (e.g. read-only target dirs).
+fn write_fragment(stem: &str, json: &str, name: &syn::Ident) -> syn::Result<()> {
+    // Only inside rustc, which expands one crate per process: rust-analyzer's long-lived
+    // proc-macro server expands edited items and other crates in the same process.
+    let inv = invocation();
+    if inv.crate_name.is_none() && inv.out_root.is_none() {
+        return Ok(());
+    }
+    let mut fragments = FRAGMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if !insert_fragment(&mut fragments, stem, json) {
+        return Err(syn::Error::new(
+            name.span(),
+            format!(
+                "another #[dotnet_export] item in this crate is already named `{}`; exported names must be unique per crate (the .NET bindings name types and functions without their module path), so rename one of them",
+                name.unraw()
+            ),
+        ));
+    }
+    if let Some(root) = &inv.out_root {
+        let entries = fragments.values().cloned().collect::<Vec<_>>().join(",\n");
+        drop(fragments);
+        publish(root, &crate_name(), &entries);
+    }
+    Ok(())
 }
 
 /// Writes `<root>/taskferry-bindings/<krate>.json` and rebuilds `<root>/taskferry-bindings.json`
@@ -508,6 +545,18 @@ mod tests {
         ] {
             assert_eq!(inv(cmd).out_root, None, "{cmd}");
         }
+    }
+
+    #[test]
+    fn same_stem_with_other_content_is_a_clash() {
+        let mut f = BTreeMap::new();
+        assert!(insert_fragment(&mut f, "Point.type", r#"{"x":"f64"}"#));
+        // Re-expanding the same item is not a clash.
+        assert!(insert_fragment(&mut f, "Point.type", r#"{"x":"f64"}"#));
+        // A different item with the same name (B21): the first one is kept, not overwritten.
+        assert!(!insert_fragment(&mut f, "Point.type", r#"{"x":"u8"}"#));
+        assert_eq!(f["Point.type"], r#"{"x":"f64"}"#);
+        assert!(insert_fragment(&mut f, "Line.type", r#"{}"#));
     }
 
     #[test]

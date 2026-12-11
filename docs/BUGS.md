@@ -98,15 +98,6 @@ process and its threads are still running when the test harness exits. Miri ther
 leaks; leaks are covered only by the .NET suite's counters (`LiveBuffers`, live handles, in-flight calls).
 Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the .NET side.
 
-### B21 — Two exported types with the same name in one library can bind to the wrong C# type
-**Severity: high (possible memory corruption).** The generator keys its type table by the bare Rust name
-(`dotnet/Taskferry.Generator/BindingGenerator.cs`, the `types` dictionary), so two `#[dotnet_export]` records,
-enums or structs named alike in different namespaces or crates of one library silently overwrite each other: a
-parameter `Point` may be lowered with the other `Point`'s C# struct, and the load-time layout check only compares
-each struct with its own Rust twin. Within one crate, same-named records in different modules also overwrite each
-other's manifest fragment (`crates/taskferry-macros/src/codegen_meta.rs`, stems like `{name}.record`), so one of them
-silently disappears. TFY007 only catches same-namespace clashes. Found by two wave-3 agents independently.
-
 ### B22 — Some misuse is caught only by the C# generator
 The macro sees one item at a time, so a stream of exported objects, or returning a struct exported by a different
 library, compiles in Rust and is reported only when the C# generator runs (TFY008 / TFY006).
@@ -137,6 +128,7 @@ runtime-handle reference until it exits.
 
 | Bug | Fix | Covered by |
 |---|---|---|
+| B21: two exported types with the same bare name in one library could bind to the wrong C# type (the generator's type table kept the last one), and same-named exports in different modules of one crate overwrote each other's manifest fragment | The manifest names types by their bare Rust name (a proc macro cannot see module paths), so a clash is now a hard error instead of a guess. Generator: any two records / enums / structs of one library sharing a name (any crate, namespace or kind) report **TFY009** naming each, and neither the types nor any member using them is generated (no TFY006 noise for those members). Macro: records, enums and structs share one fragment stem per name (`{name}.type`), and a stem claimed again in the same rustc process with different content (another type, or a free function of the same name) is a `compile_error!` on the second item, also under `cargo check`; re-expanding the same item is not an error. The check is skipped outside rustc (rust-analyzer's long-lived proc-macro server expands edited items and other crates in one process) | `SameNameInTwoNamespaces_ReportsTfy009_AndBindsNothingThatUsesIt`, `SameNameAcrossKindsAndCrates_ReportsTfy009`; `codegen_meta::tests::same_stem_with_other_content_is_a_clash`; trybuild `duplicate_type_name` |
 | B17: callbacks could be released (their `GCHandle` freed) while .NET shut down | `RustCallbacks` sets a flag on `AppDomain.ProcessExit`; the release entry point is a no-op from then on (the handle is left to process exit). Limit: a release that reaches the trampoline after the runtime has stopped running managed code at all cannot be intercepted from .NET; the test sets the flag directly, as a real exit cannot be observed in-process | `CallbackTests.ReleaseAfterProcessExit_IsANoOp` |
 | B16 (part): `SetBacktraceCapture` could not be undone; `RustFfiException.ToString()` appended the whole Rust backtrace | `ResetBacktraceCapture()` / `reset_backtrace_capture` return capture to the environment default; `ToString()` keeps the first 20 lines (`BacktraceLinesInToString`) plus a count of the rest, `RustBacktrace` keeps all of it | `panic::tests::backtrace_capture_can_be_reset_to_the_environment_default`; `ErrorReportingTests.ToString_CapsTheRustBacktrace_ButRustBacktraceKeepsAllOfIt`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
 | F7: callback shape names joined type names with `__`, so `callback<A__B>` and `callback<A,B>` shared a trampoline name | Shape names are length-prefixed (`__tfy_cb_4A__B`, `__tfy_cb_1A1B`) | generator `CallbackShapeNames_DoNotCollide_ForRecordsNamedLikeJoinedShapes` |
