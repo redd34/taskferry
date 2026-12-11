@@ -366,6 +366,18 @@ public class BindingGeneratorTests
     }
 
     [Fact]
+    public void BoolRecordFields_AreBytesBehindBoolProperties()
+    {
+        var r = Run(Manifest(Record("Flags", fields: [("enabled", "bool"), ("weight", "u32")])));
+        AssertClean(r);
+        Assert.Contains("private byte _enabled;", r.Source);
+        Assert.Contains("public bool Enabled { readonly get => _enabled != 0; set => _enabled = value ? (byte)1 : (byte)0; }", r.Source);
+        Assert.Contains("_enabled = @enabled ? (byte)1 : (byte)0;", r.Source);
+        Assert.Contains("Enabled = {Enabled}", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Fact]
     public void Enums_KeepUnderlyingTypeAndValues()
     {
         var r = Run(Manifest(TypeShapes()));
@@ -446,14 +458,14 @@ public class BindingGeneratorTests
         Assert.Contains("public unsafe void Tick(global::System.Action @cb)", r.Source);
         Assert.Contains("public unsafe void Describe(global::System.Action<global::Demo.Pixel, string, bool> @cb)", r.Source);
         // One trampoline per shape and library, however many methods use it.
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_cb__u32\("));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_cb_3u32\("));
         Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);", r.Source);
-        Assert.Contains("internal struct __tfy_cbargs__Pixel__string__bool\n    {\n        public global::Demo.Pixel Item0;\n        public global::Taskferry.Runtime.FfiReadOnlySlice Item1;\n        public byte Item2;\n    }", r.Source);
-        Assert.Contains("(state)(((__tfy_cbargs__Pixel__string__bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs__Pixel__string__bool*)args)->Item1), ((__tfy_cbargs__Pixel__string__bool*)args)->Item2 != 0);", r.Source);
+        Assert.Contains("internal struct __tfy_cbargs_5Pixel6string4bool\n    {\n        public global::Demo.Pixel Item0;\n        public global::Taskferry.Runtime.FfiReadOnlySlice Item1;\n        public byte Item2;\n    }", r.Source);
+        Assert.Contains("(state)(((__tfy_cbargs_5Pixel6string4bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs_5Pixel6string4bool*)args)->Item1), ((__tfy_cbargs_5Pixel6string4bool*)args)->Item2 != 0);", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.OnUnhandledException(e);", r.Source);
         // Three native arguments per callback; the handle is freed only if the native call never started.
-        Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb__u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
+        Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb_3u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
         Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, delegate* unmanaged[Cdecl]<nint, void>, global::Taskferry.Runtime.FfiOutcome<byte>*, void>", r.Source);
         // Every delegate is null-checked before any handle is allocated (no stranded first handle).
         int nullCheck = r.Source.IndexOf("ArgumentNullException.ThrowIfNull(@other);", StringComparison.Ordinal);
@@ -462,6 +474,25 @@ public class BindingGeneratorTests
         Assert.Contains("nint __p_cb = global::Taskferry.Runtime.RustCallbacks.Alloc(@cb);\n        nint __p_other = global::Taskferry.Runtime.RustCallbacks.Alloc(@other);", r.Source);
         Assert.Contains("catch\n        {\n            // The native call never started: the delegates were not handed to Rust.\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_cb);\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_other);\n            throw;\n        }", r.Source);
         Assert.Contains("__tfy_ctx.Abort();\n            global::Taskferry.Runtime.RustCallbacks.Free(__p_cb);\n            throw;", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Fact]
+    public void CallbackShapeNames_DoNotCollide_ForRecordsNamedLikeJoinedShapes()
+    {
+        var r = Run(Manifest(
+            Record("A", fields: [("x", "u32")]),
+            Record("B", fields: [("y", "u32")]),
+            Record("A__B", fields: [("z", "u64")]),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("one", ret: "unit", ps: [("cb", "callback<A__B>")]),
+                M("two", ret: "unit", ps: [("cb", "callback<A,B>")]))));
+        AssertClean(r);
+        Assert.Contains("internal static void __tfy_cb_4A__B(nint state, void* args)", r.Source);
+        Assert.Contains("internal static void __tfy_cb_1A1B(nint state, void* args)", r.Source);
+        Assert.Contains("global::System.Action<global::Demo.A__B>>(state)(*(global::Demo.A__B*)args);", r.Source);
+        Assert.Contains("internal struct __tfy_cbargs_1A1B", r.Source);
         Assert.True(r.Output.Emit(Stream.Null).Success);
     }
 

@@ -128,7 +128,7 @@ pub fn record_shims(r: &RecordExport) -> TokenStream {
     let alias = format_ident!("__tfy_layout__{}", name.unraw());
     let copy = quote_spanned!(name.span()=> __copy::<#name>(););
     quote! {
-        // Every field must itself be an element type (primitive, record or enum; not bool).
+        // Every field must itself be an element type (primitive, bool, record or enum).
         const _: fn() = || {
             fn __field<T: #core::FfiField>() {}
             #(#checks)*

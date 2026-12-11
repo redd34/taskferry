@@ -70,9 +70,25 @@ public class ErrorReportingTests
         }
         finally
         {
-            NativeMethods.Library.SetBacktraceCapture(false);
+            NativeMethods.Library.ResetBacktraceCapture();
         }
         Assert.Equal(buffers, NativeMethods.Library.LiveBuffers); // message, location, backtrace freed
+    }
+
+    [Fact]
+    public void ToString_CapsTheRustBacktrace_ButRustBacktraceKeepsAllOfIt()
+    {
+        string full = string.Join("\n", Enumerable.Range(0, 100).Select(i => $"  {i}: frame_{i}"));
+        var e = new RustFfiException("boom", RustErrorCode.Panic, 0, "src/lib.rs:1:1", full);
+        Assert.Equal(full, e.RustBacktrace);
+        string text = e.ToString();
+        Assert.Contains("  19: frame_19", text);
+        Assert.DoesNotContain("frame_20", text);
+        Assert.Contains("... 80 more lines (see RustFfiException.RustBacktrace)", text);
+
+        string shortTrace = "  0: main";
+        Assert.EndsWith($"--- Rust backtrace ---{Environment.NewLine}{shortTrace}",
+            new RustFfiException("boom", RustErrorCode.Panic, 0, null, shortTrace).ToString());
     }
 
     [Fact]

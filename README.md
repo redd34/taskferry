@@ -294,12 +294,12 @@ every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 33, macros 8, example 8; 1 is a child-process helper, ignored) | 49 | 48 | 0 |
+| Rust unit tests (core 36, macros 8, example 10; 1 is a child-process helper, ignored) | 54 | 53 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (25 compile-fail + 3 run-pass cases) | 1 | 1 | 0 |
-| .NET `Taskferry.Tests` on net8.0 | 84 | 84 | 0 |
-| .NET `Taskferry.Tests` on net9.0 | 84 | 84 | 0 |
-| .NET `Taskferry.Generator.Tests` | 46 | 46 | 0 |
+| Macro `trybuild` harness (24 compile-fail + 3 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 90 | 90 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 90 | 90 | 0 |
+| .NET `Taskferry.Generator.Tests` | 48 | 48 | 0 |
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
 Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`

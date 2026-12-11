@@ -49,6 +49,10 @@ First public release.
 - Docs: getting started, packaging (multi-RID CI recipe), troubleshooting, contributing, security policy.
 - `rust-version` (MSRV 1.85) for the published crates; symbol packages (`.snupkg`) and Source Link repository
   metadata for the NuGet packages.
+- `bool` fields in `#[dotnet_export]` records: a `byte` (0 / 1) behind a `bool` property in C#; any other byte
+  from .NET is rejected with a `RustFfiException`, never read as a `bool`.
+- `RustLibrary.ResetBacktraceCapture()` / `taskferry_core::panic::reset_backtrace_capture` (native export
+  `taskferry_reset_backtrace_capture`): undoes `SetBacktraceCapture`, so capture follows the environment again.
 - Example and showcase: `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` (rayon), `samples/TokenizerShowcase`
   comparing it with Microsoft.ML.Tokenizers (`scripts/showcase.sh`, `scripts/fetch-showcase-data.sh`,
   docs/SHOWCASE.md).
@@ -66,6 +70,13 @@ First public release.
   C ABI).
 - The context pool is a lock-protected stack that grows on demand up to its bound, behind the lock-free single
   slot. The default bound is unchanged.
+- `RustFfiException.ToString()` includes only the first `BacktraceLinesInToString` (20) lines of the Rust
+  backtrace, with a count of the rest; `RustBacktrace` still holds all of it.
+- Callback trampolines and argument structs are named with length-prefixed type names
+  (`__tfy_cb_3u32`, `__tfy_cbargs_5Pixel6string4bool`), so shapes such as `callback<A__B>` and
+  `callback<A,B>` no longer collide.
+- Rust releases of callbacks that arrive after `AppDomain.ProcessExit` are skipped instead of freeing the
+  `GCHandle` while the runtime shuts down.
 - The example uses `tokenizers` 0.23.2 (was 0.21) and `encode_fast`; its counting allocator is striped per thread.
 
 ### Performance

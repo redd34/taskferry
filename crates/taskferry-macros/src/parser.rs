@@ -274,14 +274,10 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
     let mut fields = Vec::new();
     for f in &named.named {
         let ty = &f.ty;
-        if last_segment(ty).is_some_and(|s| s.ident == "bool") {
-            return Err(Error::new_spanned(
-                ty,
-                "`bool` record fields are not FFI-safe (a C# bool may hold any byte); use `u8` (0 / 1)",
-            ));
-        }
-        let elem = elem_ty(ty).ok_or_else(|| {
-            Error::new_spanned(ty, "record fields must be integer / float primitives or #[dotnet_export] records / enums")
+        // `bool` crosses as one byte; .NET values other than 0 / 1 are rejected by `FfiField`.
+        let is_bool = last_segment(ty).is_some_and(|s| s.ident == "bool" && s.arguments.is_none());
+        let elem = if is_bool { Some(Elem::Prim("bool".into())) } else { elem_ty(ty) }.ok_or_else(|| {
+            Error::new_spanned(ty, "record fields must be integer / float primitives, bool or #[dotnet_export] records / enums")
         })?;
         fields.push(Field {
             name: f.ident.clone().expect("named field"),

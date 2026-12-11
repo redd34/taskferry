@@ -134,11 +134,11 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `next-wave` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (49 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 25 compile-fail and 3 run-pass cases), `Taskferry.Tests` 84/84 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 46/46, quick-start sample, NativeAOT publish + run on net8.0 and
-net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day, locally: `./scripts/miri.sh` passes
+Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3-edges` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+.NET 8 runtime): Rust workspace tests (54 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 24 compile-fail and 3 run-pass cases), `Taskferry.Tests` 90/90 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 48/48, quick-start sample, NativeAOT publish + run on net8.0 and
+net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. On `next-wave`, locally: `./scripts/miri.sh` passes
 (Tree + Stacked Borrows on aarch64-apple-darwin, Tree Borrows on i686-unknown-linux-gnu and i686-pc-windows-msvc;
 core: 30 passed, 3 ignored) and `./scripts/asan.sh` passes (84/84 under ASan). The Linux ASan and win-x86 CI jobs
 in `.github/workflows/assurance.yml` have not run yet.
@@ -154,6 +154,9 @@ in `.github/workflows/assurance.yml` have not run yet.
   `Callback<A>` parameters, `&[&str]` / `Vec<String>` parameters, enums in records and slices (manifest 4);
   configurable Tokio runtime, `RustDiagnostics` with opt-in leak tracking, growable context pool; Miri / ASan /
   32-bit assurance (`docs/ASSURANCE.md`); tokenizer showcase vs Microsoft.ML.Tokenizers (`docs/SHOWCASE.md`)
+- [x] Edge fixes (branch `wave3-edges`): `bool` record fields, callback release skipped after `ProcessExit` (B17),
+  collision-free callback shape names, capped backtrace in `RustFfiException.ToString()` and
+  `ResetBacktraceCapture` (B16)
 
 ### Deviations from this spec (deliberate)
 
@@ -221,7 +224,8 @@ Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T 
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), each optionally in
 `RustResult<_>`; `impl Stream<Item = RustResult<T>>`. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
-primitives/records/enums (no `bool` fields; C# sequential struct, layout checked at load). Enums: fieldless with explicit
+primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
+a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed

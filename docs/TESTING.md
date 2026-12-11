@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `next-wave`. Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave3-edges`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 33, `taskferry-macros` 8, `taskferry-example` 8) | 49 | 48 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 36, `taskferry-macros` 8, `taskferry-example` 10) | 54 | 53 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 25 compile-fail + 3 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 84 | 84 |
-| `Taskferry.Tests` on net9.0 | 84 | 84 |
-| `Taskferry.Generator.Tests` | 46 | 46 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 24 compile-fail + 3 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 90 | 90 |
+| `Taskferry.Tests` on net9.0 | 90 | 90 |
+| `Taskferry.Generator.Tests` | 48 | 48 |
 | Quick-start sample (`samples/QuickStart`) | 1 | 1 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -130,12 +130,12 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
 `callback_unsupported_arg`, `enum_with_fields`, `enum_without_repr`, `lifetime_generic`, `misplaced_namespace`,
 `mut_self`, `non_copy_record`, `not_exported_type`, `old_blocking_marker`, `option_borrowed`, `packed_record`,
-`record_bool_field`, `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`,
+`reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`,
 `static_slice_param`, `static_str_param`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
 
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`.
 
-## .NET tests — `Taskferry.Tests` (84, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (90, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -225,19 +225,20 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `SkippedMethods_AreNotBound` | `#[taskferry(skip)]` |
 | `ArcSelfStream_OutlivesDispose` | A `self: Arc<Self>` stream keeps the object alive after `Dispose` |
 
-### ErrorReportingTests (8: 7 methods, one theory with 2 cases)
+### ErrorReportingTests (9: 8 methods, one theory with 2 cases)
 
 | Test | Verifies |
 |---|---|
 | `SyncPanic_CarriesLocation` | `RustLocation` points at the `panic!` in a sync method |
 | `AsyncPanic_CarriesLocation` (inline first poll, Tokio worker) | Same for an async body, on both paths |
 | `StreamPanic_CarriesLocation` | Same for a stream item |
-| `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` | `SetBacktraceCapture`; no backtrace when off; native strings freed |
+| `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` | `SetBacktraceCapture` / `ResetBacktraceCapture`; no backtrace when off; native strings freed |
+| `ToString_CapsTheRustBacktrace_ButRustBacktraceKeepsAllOfIt` | `ToString()` keeps 20 backtrace lines plus a count; `RustBacktrace` is complete (B16) |
 | `ErrorCodes_RoundTrip` | `with_code` and the `ErrorCode` trait reach `RustFfiException.ErrorCode`, sync and async |
 | `AbortedTask_IsNotACancellation` | An aborted Rust task throws `RustFfiException { IsAborted }` (B3) |
 | `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` | Aborted plus a cancelled token is a cancellation |
 
-### CallbackTests (9)
+### CallbackTests (10)
 
 | Test | Verifies |
 |---|---|
@@ -250,6 +251,15 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `Arguments_RoundTrip_StringsRecordsEnumsTuplesAndUnit` | Every argument shape |
 | `Stream_OwnsItsCallback_UntilTheStreamIsDropped` | A stream holding a callback releases it when the stream is dropped |
 | `CallsThatFailOrNeverStart_StillReleaseTheCallback` | Errors, disposed objects and null delegates leave `LiveCallbacks` unchanged |
+| `ReleaseAfterProcessExit_IsANoOp` | After `ProcessExit` a release from Rust leaves the handle alone (B17; flag set directly) |
+
+### EdgeCaseTests (3)
+
+| Test | Verifies |
+|---|---|
+| `BoolRecordLayoutParity` | A record with `bool` fields matches Rust (3 pointer sizes; load-time offset check) |
+| `BoolRecordFields_RoundTrip_ByValueAndInSlices` | `bool` record fields by value and in `&[T]`; `bool` properties and `ToString` |
+| `BoolRecordFields_OtherThanZeroOrOne_AreRejected` | A byte other than 0 / 1 is a `RustFfiException`, by value and in a slice |
 
 ### StringAndEnumSurfaceTests (5)
 
@@ -280,7 +290,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (46)
+## Generator tests — `Taskferry.Generator.Tests` (48)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -297,6 +307,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `ImplsJoinStructsByCrate` | An impl binds to the struct of its own crate; TFY003 otherwise |
 | `TypeSurface_Compiles_AndExposesIdiomaticApi` | Records, enums, `Option`, `string[]`, free functions |
 | `Records_AreSequentialStructs_CheckedAgainstRustAtLoad` | Generated record structs and load-time layout check |
+| `BoolRecordFields_AreBytesBehindBoolProperties` | `bool` record fields are `byte` storage with `bool` properties |
+| `CallbackShapeNames_DoNotCollide_ForRecordsNamedLikeJoinedShapes` | `callback<A__B>` and `callback<A,B>` get distinct trampolines |
 | `Enums_KeepUnderlyingTypeAndValues` | Generated enums |
 | `OptionParameters_PassAFlagAndAValue` | `Option` parameter lowering |
 | `Namespaces_FromAttribute_ThenTaskferryNamespace_ThenLibrary` | Namespace precedence |
