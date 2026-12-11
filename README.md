@@ -303,7 +303,7 @@ every test are in [docs/TESTING.md](docs/TESTING.md).
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
 Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
-(`Taskferry.Tests` 84/84 under AddressSanitizer). The Linux ASan and win-x86 CI jobs have not run yet.
+(`Taskferry.Tests` 84/84 under AddressSanitizer). All of these, plus the win-x86 job, run in CI (`.github/workflows/assurance.yml`).
 
 ### Benchmarks
 

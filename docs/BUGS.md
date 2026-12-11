@@ -52,13 +52,12 @@ still rewrites the fragment). Contained on the .NET side: exports are resolved l
 symbol names carry a signature hash, so a stale entry cannot call into a changed ABI.
 **Workaround:** delete `<target>/<profile>/taskferry-bindings/` and rebuild.
 
-### B14 — The updated CI workflows have not run on GitHub yet
-The linux-arm64 and osx-x64 legs, the package-consumer job, the release workflow and trusted
-publishing were verified only locally (macOS arm64) so far. The same holds for
-`.github/workflows/assurance.yml`: its Miri and ASan steps passed locally (macOS arm64), but the Linux
-ASan job (`libclang-rt` install, `LD_PRELOAD` through vstest run settings) and the win-x86 job
-(x86 `setup-dotnet`, 32-bit test host, about 175 MB pinned by `GcCompactionTorture_10kCallsPendingAtOnce`)
-have not run anywhere. Both run on every pull request.
+### B14 — The release workflow has not run on GitHub yet
+Every CI and assurance job has passed on GitHub (PR #2): linux x64/arm64, macOS arm64/x64 and Windows
+verify, the package-consumer jobs, MSRV, rustfmt/clippy, Miri (host, i686 Linux, i686 Windows), Linux
+ASan on net8.0 and net9.0, and the win-x86 job. Only `release.yml` and trusted publishing remain
+unexercised: they run on the first `v*` tag and need the `release` environment and registry trusted
+publishers set up first (see CONTRIBUTING.md, "Releasing").
 
 ### B15 — A callback blocks the Rust thread that calls it
 `Callback<A>` delegates run synchronously on the calling Rust thread: a Tokio worker, a blocking-pool
@@ -111,7 +110,7 @@ Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the 
 |---|---|---|
 | B3: a dropped Rust task reported "cancelled" even when nobody cancelled | A `CompletionGuard` dropped without completing reports `CODE_ABORTED` (5), which .NET turns into `RustFfiException { Code = Aborted }` unless the caller's token was cancelled (ABI 3) | `task_bridge::tests::dropped_guard_fires_aborted_once`, `aborted_task_resolves_as_aborted_not_cancelled`; `ErrorReportingTests.AbortedTask_IsNotACancellation`, `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` |
 | B4: Rust panics printed to stderr and carried no location or backtrace | A panic hook, chained to the previous one, records the location and (when enabled) a backtrace while a shim runs and keeps caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` restores the output); `RustFfiException.RustLocation` / `RustBacktrace`. See B16 for a hook installed later | `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics`, `hook_prints_shim_panics_when_asked_and_captures_backtraces`, `caught_panics_carry_their_location`; `ErrorReportingTests.SyncPanic_CarriesLocation`, `AsyncPanic_CarriesLocation`, `StreamPanic_CarriesLocation`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
-| B6: layout-parity tests were 64-bit only | Rust and C# expectations written in terms of pointer size and `f64` alignment; Rust side checked for `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` under Miri. **Covered by the CI `x86` job, pending its first green run** (B14): the C# expectations have only run as 64-bit so far | `memory::tests::layout_matches_csharp` (Miri i686), `types_ops::tests::record_layouts`, `callback_ops::tests::callback_arg_layouts`; `LayoutParity`, `OptionLayoutParity`, `RecordLayoutParity`, `CallbackTests.LayoutParity`; `assurance.yml` `x86` |
+| B6: layout-parity tests were 64-bit only | Rust and C# expectations written in terms of pointer size and `f64` alignment; Rust side checked for `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` under Miri. Covered by the CI `x86` job (win-x86 .NET, green on GitHub) | `memory::tests::layout_matches_csharp` (Miri i686), `types_ops::tests::record_layouts`, `callback_ops::tests::callback_arg_layouts`; `LayoutParity`, `OptionLayoutParity`, `RecordLayoutParity`, `CallbackTests.LayoutParity`; `assurance.yml` `x86` |
 | B11: the context pool allocated once it was exhausted, with a fixed size | The bound is configurable (`RustTaskBridge.MaxPooledContexts`, runtimeconfig `Taskferry.MaxPooledContexts`, `TASKFERRY_MAX_POOLED_CONTEXTS`) and pools grow on demand up to it. With 1024, 1,000 calls in flight allocate 0 B per call (`AsyncNoopPipelined` 260 ns / 189 B to 162 ns / 0 B). The default is unchanged (B18) | `RuntimeConfigTests.ContextPool_GrowsToTheConfiguredHighWaterMark_ThenStopsAllocating` |
 | B12: `Option<String>` parameters allocated a `byte[]` per call | Encoded with `Utf8Arg` (stack or pooled buffer), like `&str` | `StringAndEnumSurfaceTests.OptionalStrings_NullEmptyShortAndLong_RoundTrip`; generator `OptionParameters_PassAFlagAndAValue` |
 | B1: editor tooling and `cargo check` / `test` / `clippy` could write a stale or mismatched manifest | Manifest written only for real builds (rustc `--emit` with `link`, no `--test`, a library crate type), next to the artifact in `<target>/[<triple>/]<profile>/`; `--target-dir` honoured; fragment merge under a lock; exports resolved lazily per method | `codegen_meta::tests::non_shipping_invocations_write_nothing`, `cargo_build_writes_next_to_artifact`, `publish_merges_fragments_under_a_lock`; `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` |
