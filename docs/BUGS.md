@@ -124,6 +124,13 @@ runtime-handle reference until it exits.
 `crates/taskferry-macros/src/parser.rs` (`NOT_NAMED`) treats those names as the callback types, so a
 `#[dotnet_export]` record or enum with either name is not accepted as a parameter.
 
+### B28 — An identical exported item generated twice passes the duplicate-name check
+The B21 check treats an identical fragment as a re-expansion of the same item, so one `macro_rules!` that defines
+the same `#[dotnet_export]` record in two modules leaves one manifest entry for two Rust types (their duplicate
+`#[no_mangle]` layout exports probably fail at link time; untested). The check also relies on rustc expanding one
+crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macros/src/codegen_meta.rs`,
+`insert_fragment`).
+
 ## Fixed
 
 | Bug | Fix | Covered by |
