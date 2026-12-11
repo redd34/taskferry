@@ -96,4 +96,36 @@ public class HotPathBenchmarks
         await foreach (uint i in _ops.Range(StreamItems)) sum += i;
         return sum;
     }
+
+    private const int OwnedStreamItems = 10_000;
+
+    /// <summary>Per-item cost of a 10k-item stream of ready <c>String</c>s ("w0".."w9999").</summary>
+    [Benchmark(OperationsPerInvoke = OwnedStreamItems)]
+    public async Task<int> StreamString()
+    {
+        int length = 0;
+        await foreach (string s in _ops.Words(OwnedStreamItems)) length += s.Length;
+        return length;
+    }
+
+    /// <summary>Per-item cost of a 10k-item stream of ready 16-byte <c>Vec&lt;u8&gt;</c>s (each owner disposed).</summary>
+    [Benchmark(OperationsPerInvoke = OwnedStreamItems)]
+    public async Task<int> StreamVec()
+    {
+        int length = 0;
+        await foreach (var owner in _ops.Chunks(OwnedStreamItems, 16))
+        {
+            using (owner) length += owner.Memory.Length;
+        }
+        return length;
+    }
+
+    /// <summary>Per-item cost of a 10k-item stream of ready <c>Option&lt;String&gt;</c>s.</summary>
+    [Benchmark(OperationsPerInvoke = OwnedStreamItems)]
+    public async Task<int> StreamOptionString()
+    {
+        int length = 0;
+        await foreach (string? s in _ops.MaybeWords(OwnedStreamItems)) length += s?.Length ?? 0;
+        return length;
+    }
 }

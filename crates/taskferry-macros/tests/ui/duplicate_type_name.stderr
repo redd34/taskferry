@@ -1,0 +1,5 @@
+error: another #[dotnet_export] item in this crate is already named `Point`; exported names must be unique per crate (the .NET bindings name types and functions without their module path), so rename one of them
+  --> tests/ui/duplicate_type_name.rs:21:16
+   |
+21 |     pub struct Point {
+   |                ^^^^^

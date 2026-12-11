@@ -30,7 +30,7 @@ dotnet run --project samples/QuickStart
 ```text
 EncodeAsync:  [1, 2, 3, 4, 5]
 StreamTokens: 1 3
-Rust error:   expected ident at line 1 column 2
+Rust error (expected, invalid tokenizer JSON): expected ident at line 1 column 2
 ```
 
 ## Example
@@ -142,8 +142,8 @@ Key guarantees, each with the test that covers it (details in [docs/TESTING.md](
 - **Cancellation aborts the Rust future** rather than just abandoning the `Task`
   (`StreamingAndCancelTests.TaskCancellation_AbortsRustFutureImmediately`).
 - **Backpressure:** streams are pulled by `MoveNextAsync`, and leaving `await foreach` drops the Rust stream
-  (`StreamingAndCancelTests.EarlyBreak_DropsRustStreamWithin50ms`, measured about 0.1 ms). Streams of primitives
-  and records read ahead only items that are already ready, up to 64 per native call
+  (`StreamingAndCancelTests.EarlyBreak_DropsRustStreamWithin50ms`, measured about 0.1 ms). Streams read ahead
+  only items that are already ready, up to 64 per native call (16 for strings and vectors)
   ([BUGS.md](docs/BUGS.md), B10).
 
 Where the code runs: an async body is polled once on the calling thread before anything is spawned, so a future
@@ -187,9 +187,12 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `#[repr(C)] #[derive(Clone, Copy)]` record | `struct` with the same layout (by value; in `&[T]` / `Vec<T>`) | same |
 | fieldless enum with `#[repr(u8 / i32 / …)]` | `enum` with the same underlying type and values (out-of-range values are an error) | same |
 | `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `ValueTask` |
-| `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | — |
+| `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | `async fn` → `static ValueTask<T>` (`new` → `CreateAsync`, `open` → `OpenAsync`) |
+| `#[dotnet_export]` struct `T` / `Arc<T>` return (also in `Option` / `RustResult`) | the generated class (the caller disposes it) | `ValueTask<T>` |
+| `&T` / `Arc<T>` parameter (`T` a `#[dotnet_export]` struct) | the generated class (disposed → `ObjectDisposedException`) | same; async calls take their own reference, so the argument may be disposed mid-flight (`&T` not allowed on streams) |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
+| `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
@@ -197,9 +200,10 @@ receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functio
 `#[dotnet_export]` enum (enum values coming from .NET are validated); records may contain enum fields.
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
 Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
-methods cannot take borrowed parameters. Not supported yet: `Option` of borrowed types, `bool` record fields,
-`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks that return a value, and
-callbacks inside records, `Option` or return types.
+methods cannot take borrowed parameters. Exported objects cannot be stream items, record fields, `Vec` / slice
+elements or callback arguments. Not supported yet: `Option` of borrowed types, `bool` slice / `Vec` elements,
+`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks returning `Option` or `Vec`,
+and callbacks inside records, `Option` or return types.
 
 ## Callbacks
 
@@ -227,6 +231,34 @@ a `Callback` from any thread; the .NET delegate is released when the last clone 
 - An exception thrown by the delegate does not reach Rust. It is raised on the static event
   `RustCallbacks.UnhandledException` (written to stderr if nothing is subscribed), and Rust continues.
 - `RustCallbacks.LiveCallbacks` counts the delegates Rust currently holds.
+
+### Callbacks that return a value: `Func<A, R>`
+
+```rust
+use taskferry_core::{Func, RustResult};
+
+#[dotnet_export]
+impl Ops {
+    /// `f(0) + .. + f(n - 1)`; `?` turns a delegate exception into this method's error.
+    pub fn sum_mapped(&self, n: u32, f: Func<u32, i32>) -> RustResult<i64> {
+        (0..n).try_fold(0i64, |sum, i| Ok(sum + i64::from(f.call(i)?)))
+    }
+}
+```
+
+```csharp
+long sum = ops.SumMapped(10, i => (int)i * 2);
+```
+
+`R` is `()`, a primitive, `bool`, `String`, or a `#[dotnet_export]` record or `Copy` enum; arguments, threads,
+cloning and release are as for `Callback<A>`. `call` returns `Result<R, CallbackError>`:
+
+- If the delegate throws, Rust gets `Err` with `kind: Exception` and the message `"<exception type>: <message>"`.
+  The exception is *not* raised on `RustCallbacks.UnhandledException` (Rust handles it).
+- An enum value with no Rust variant (also inside a record) is `Err` with `kind: InvalidReturn`. A `null`
+  string is reported as an exception.
+- A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD); no buffer
+  crosses allocators.
 
 ## Errors and panics
 
@@ -294,12 +326,12 @@ every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 33, macros 8, example 8; 1 is a child-process helper, ignored) | 49 | 48 | 0 |
+| Rust unit tests (core 36, macros 8, example 10; 1 is a child-process helper, ignored) | 54 | 53 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (25 compile-fail + 3 run-pass cases) | 1 | 1 | 0 |
-| .NET `Taskferry.Tests` on net8.0 | 84 | 84 | 0 |
-| .NET `Taskferry.Tests` on net9.0 | 84 | 84 | 0 |
-| .NET `Taskferry.Generator.Tests` | 46 | 46 | 0 |
+| Macro `trybuild` harness (24 compile-fail + 3 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 90 | 90 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 90 | 90 | 0 |
+| .NET `Taskferry.Generator.Tests` | 48 | 48 | 0 |
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
 Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
@@ -343,7 +375,10 @@ it is always genuinely pending: these rows include the Tokio wake-up and the .NE
 which an async call whose future is already ready avoids (see the no-op row above).
 
 Streams: `Taskferry_StreamU32` yields 10,000 ready `u32` items at 30.6 ns per item with no managed allocation
-(batched pulls).
+(batched pulls). Streams of `String` / `Vec<T>` / `Option` items are batched too: on a later, loaded run
+(`HotPathBenchmarks`, A/B against the previous build) a ready `String` item went from about 255 to 146 ns and a
+16-byte `Vec<u8>` item from 200 to 107 ns; the same run measured sync calls about 9 ns faster and 1,000 pipelined
+async calls allocation-free with the new default context pool bound ([TESTING.md](docs/TESTING.md#benchmarks)).
 
 How to read this: the synchronous bridge costs about 19 ns over a raw P/Invoke for a no-op. An async call whose
 Rust future is already complete costs about 100 ns and no managed allocation, because it is polled inline and

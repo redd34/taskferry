@@ -28,6 +28,69 @@ pub unsafe fn borrow_handle<'a, T>(_scope: &'a (), handle: *const c_void) -> &'a
     unsafe { &*(handle as *const T) }
 }
 
+/// `#[dotnet_export]` opaque structs (C# `SafeHandle` classes). Their handles are
+/// `Arc::into_raw(Arc<Self>)`: returning one (`T`, `Arc<T>`) hands .NET a new strong
+/// reference, and `&T` / `Arc<T>` parameters borrow or clone the one .NET holds.
+///
+/// # Safety
+/// Only implemented by `#[dotnet_export]` for opaque structs, whose generated `free` export
+/// releases a handle with `Arc::<Self>::from_raw`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an exported object",
+    label = "not a #[dotnet_export] struct (without #[repr(C)])",
+    note = "`&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value"
+)]
+pub unsafe trait FfiObject: Send + Sync + 'static {}
+
+/// Returning `Arc<T>` shares the object with .NET (one new strong reference, released by
+/// the C# wrapper's `Dispose`).
+impl<T: FfiObject> IntoFfi for std::sync::Arc<T> {
+    type Ffi = *const c_void;
+    fn into_ffi(self) -> *const c_void {
+        std::sync::Arc::into_raw(self) as *const c_void
+    }
+}
+
+/// Borrows an object argument for no longer than `_scope` (synchronous calls).
+///
+/// # Safety
+/// `handle` must be null or `Arc::into_raw(Arc<T>)`, kept alive for `'a` (.NET holds a
+/// `DangerousAddRef` on the argument's SafeHandle for the whole synchronous call).
+#[allow(clippy::needless_lifetimes)] // explicit on purpose: the lifetime is the point
+pub unsafe fn borrow_object<'a, T: FfiObject>(
+    _scope: &'a (),
+    handle: *const c_void,
+) -> RustResult<&'a T> {
+    if handle.is_null() {
+        return Err(RustError::new(format!(
+            "null `{}` handle",
+            std::any::type_name::<T>()
+        )));
+    }
+    // SAFETY: non-null, so `Arc::into_raw(Arc<T>)` alive for `'a` (caller contract).
+    Ok(unsafe { &*(handle as *const T) })
+}
+
+/// Takes a new strong reference to an object argument, so it outlives the call (async
+/// calls clone it synchronously in the shim: .NET may dispose the argument right after).
+///
+/// # Safety
+/// `handle` must be null or `Arc::into_raw(Arc<T>)`, alive for the duration of this call.
+pub unsafe fn clone_object<T: FfiObject>(handle: *const c_void) -> RustResult<std::sync::Arc<T>> {
+    if handle.is_null() {
+        return Err(RustError::new(format!(
+            "null `{}` handle",
+            std::any::type_name::<T>()
+        )));
+    }
+    // SAFETY: a live `Arc<T>` allocation (caller contract): take one more strong count and
+    // adopt it, leaving .NET's own reference untouched.
+    unsafe {
+        std::sync::Arc::increment_strong_count(handle as *const T);
+        Ok(std::sync::Arc::from_raw(handle as *const T))
+    }
+}
+
 // ---------------------------------------------------------------- errors
 
 pub const CODE_ERROR: i32 = 1;
@@ -362,7 +425,7 @@ pub unsafe trait FfiPrimitive: Copy + Send + Sync + 'static {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be passed by value across the .NET boundary",
     label = "not a primitive, bool, or #[dotnet_export] record / enum",
-    note = "add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]"
+    note = "add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`"
 )]
 pub trait FfiValue: Sized {
     /// The C-ABI representation .NET passes.
@@ -675,6 +738,28 @@ mod slice_tests {
             .unwrap_err()
             .message
             .contains("null"));
+    }
+
+    #[test]
+    fn object_handles_borrow_clone_and_return() {
+        use std::sync::Arc;
+        struct Obj(u32);
+        // SAFETY: test-only; every handle below is `Arc::into_raw(Arc<Obj>)`.
+        unsafe impl FfiObject for Obj {}
+
+        let handle = Arc::new(Obj(7)).into_ffi();
+        let scope = ();
+        // SAFETY: `handle` is a live `Arc<Obj>` until the `from_raw` below; null is rejected.
+        unsafe {
+            assert_eq!(borrow_object::<Obj>(&scope, handle).unwrap().0, 7);
+            assert!(borrow_object::<Obj>(&scope, std::ptr::null()).is_err());
+            assert!(clone_object::<Obj>(std::ptr::null()).is_err());
+            let clone = clone_object::<Obj>(handle).unwrap();
+            assert_eq!(Arc::strong_count(&clone), 2);
+            let owned = Arc::from_raw(handle as *const Obj);
+            drop(clone);
+            assert_eq!(Arc::strong_count(&owned), 1);
+        }
     }
 
     #[test]

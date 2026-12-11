@@ -65,7 +65,9 @@ per async signature. Calls beyond the pool size that are in flight at the same t
 
 The pool bound is `RustTaskBridge.MaxPooledContexts`, per async signature (generic instantiation of
 `RustTaskContext`). Pools start empty and grow up to the bound as contexts are returned; they never give memory
-back unless the bound is lowered. Default: 2 × processor count, clamped to 8–64. To change it:
+back unless the bound is lowered. Default: 1024 (`RustTaskBridge.DefaultMaxPooledContexts`). A pool holds only as
+many contexts as were in flight at once, so the bound costs nothing until that concurrency is reached; at the bound
+one signature retains about 0.2 MB (0.7 MB once string arguments were passed). To change it:
 
 - in code, at any time (takes effect for later returns): `RustTaskBridge.MaxPooledContexts = 1024;`
 - in the project file (runtimeconfig, works with NativeAOT):
@@ -77,10 +79,12 @@ back unless the bound is lowered. Default: 2 × processor count, clamped to 8–
   ```
 - with the environment variable `TASKFERRY_MAX_POOLED_CONTEXTS=1024`.
 
-Raise it to the number of calls of one signature your application keeps in flight at once; each pooled context
+Raise it if your application keeps more calls of one signature in flight at once, lower it to cap retained
+memory; each pooled context
 retains about 190 B, a `GCHandle` and, once a string argument was passed, a 512 B native scratch buffer.
 `RustDiagnostics.PoolStats` reports `ContextsAllocated` (pool misses), `ContextsTrimmed` (returns to a full pool)
-and `HighWater` (most idle contexts one pool held).
+and `HighWater` (most idle contexts one pool held), summed over all signatures; `RustDiagnostics.ResetPoolStats()`
+zeroes them, e.g. to measure one phase of a workload.
 
 ## Diagnostics
 

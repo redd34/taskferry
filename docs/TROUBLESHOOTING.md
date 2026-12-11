@@ -44,7 +44,7 @@ The source generator could not read the manifest; the message says why. Usually 
 newer or older `taskferry-macros` than the `Taskferry.Generator` you reference: keep the crate and package
 versions equal. A half-written file (build interrupted) is fixed by rebuilding the crate.
 
-### TFY002–TFY007: generator diagnostics
+### TFY002–TFY009: generator diagnostics
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -52,8 +52,10 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | TFY003 | warning | A `#[dotnet_export] impl` block has no `#[dotnet_export]` struct, so its methods are not bound |
 | TFY004 | warning | The manifest has no exports for the `TaskferryLibrary` you set (the message lists the libraries it has) |
 | TFY005 | warning | A generated type is named like a segment of its namespace (`tokenizer::Tokenizer`); set `TaskferryNamespace` or `#[dotnet_export(namespace = "..")]` |
-| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record or enum of the same library; only that member is skipped |
+| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record or enum of the same library (an exported struct by value, in an `Option` parameter, a record field or a callback argument counts too: objects are returned or passed as `&T` / `Arc<T>`); only that member is skipped |
 | TFY007 | error | Two exports map to the same C# type; rename one or move it with `namespace = ".."` |
+| TFY008 | error | An exported object (`#[dotnet_export]` struct) is used where only records / enums / primitives work (a stream item); only that member is skipped |
+| TFY009 | error | Two records / enums / structs of one native library share a name, even in different crates or namespaces (the message names each). Signatures name types by their bare Rust name, so neither type and no member using it is generated; rename all but one in Rust. Within one crate the macro already rejects this: "another #[dotnet_export] item in this crate is already named .." ([BUGS.md](BUGS.md), B21) |
 
 ## Run-time errors
 
@@ -166,7 +168,8 @@ freed. Tracking allocates a stack trace per owner, so use it for debugging and t
 `RustCallbacks.LiveCallbacks` counts the .NET delegates Rust still holds; Rust releases one when the last clone of
 its `Callback` is dropped (for a stored callback: when the Rust object is freed or clears it). An exception thrown
 by a delegate is raised on `RustCallbacks.UnhandledException`, or written to stderr if nothing is subscribed; it
-never reaches Rust.
+never reaches Rust. A `Func<A, R>` delegate's exception is different: it comes back to Rust as `Err(CallbackError)` (and
+usually surfaces as the method's `RustFfiException`), not as an `UnhandledException` event.
 
 ### Async calls allocate under high concurrency
 

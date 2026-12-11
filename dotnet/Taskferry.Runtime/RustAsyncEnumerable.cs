@@ -44,29 +44,54 @@ public sealed unsafe class RustAsyncEnumerator<TNative, T, TConv> : RustStreamEn
 }
 
 /// <summary>
-/// <see cref="RustAsyncEnumerator{TNative, T, TConv}"/> for primitive items: each native round
-/// trip moves up to <see cref="BatchSize"/> items into a native buffer, and
-/// <see cref="RustStreamEnumerator{T}.MoveNextAsync"/> serves buffered items without calling Rust.
-/// A pull waits only for its first item; the rest are items the stream already had ready
-/// (bounded prefetch, so backpressure still holds).
+/// <see cref="RustAsyncEnumerator{TNative, T, TConv}"/> that moves several items per native round
+/// trip into a native buffer; <see cref="RustStreamEnumerator{T}.MoveNextAsync"/> serves buffered
+/// items without calling Rust. A pull waits only for its first item; the rest are items the stream
+/// already had ready (bounded prefetch, so backpressure still holds).
 /// </summary>
-public sealed unsafe class RustBatchAsyncEnumerator<T> : RustStreamEnumerator<T> where T : unmanaged
+/// <remarks>
+/// A buffered item stays a native value, owned by this enumerator, until <see cref="RustStreamEnumerator{T}.MoveNextAsync"/>
+/// converts it (a <c>String</c> is decoded and freed then, a <c>Vec</c> becomes its own
+/// <see cref="System.Buffers.IMemoryOwner{T}"/>). Items still buffered at <see cref="RustStreamEnumerator{T}.DisposeAsync"/>
+/// (an early break) are returned to Rust unconverted.
+/// </remarks>
+public sealed unsafe class RustBatchAsyncEnumerator<TNative, T, TConv> : RustStreamEnumerator<T>
+    where TNative : unmanaged
+    where TConv : IFfiConverter<TNative, T>
 {
-    public const int BatchSize = 64;
+    /// <summary>Most items per native pull: 64 for plain values, 16 for items that own Rust memory
+    /// (strings, vectors), which bounds how much a fast producer can have prefetched.</summary>
+    public static int BatchSize { get; } = OwnsMemory<TNative>() ? 16 : 64;
 
-    private T* _buffer;
+    private TNative* _buffer;
     private int _index, _count;
 
     /// <param name="cursor">Pointer returned by a generated stream-open shim; ownership is taken.</param>
     public RustBatchAsyncEnumerator(RustLibrary library, nint cursor, CancellationToken cancellationToken)
         : base(library, cursor, cancellationToken)
-        => _buffer = (T*)NativeMemory.Alloc(BatchSize, (nuint)sizeof(T));
+        => _buffer = (TNative*)NativeMemory.Alloc((nuint)BatchSize, (nuint)sizeof(TNative));
 
-    private protected override bool TryBuffered()
+    private protected override bool TryBuffered(out Exception? error)
     {
+        error = null;
         if (_index == _count) return false;
-        // SAFETY: items [0, _count) were written by the last completed pull.
-        Current = _buffer[_index++];
+        // The slot is consumed before converting: a converter owns its input even when it throws.
+        // SAFETY: items [_index, _count) were written by the last completed pull and not yet consumed.
+        ref TNative item = ref _buffer[_index++];
+        // Plain values cannot fail to convert: no exception handling on that path (JIT-time constant).
+        if (!OwnsMemory<TNative>())
+        {
+            Current = TConv.Convert(item);
+            return true;
+        }
+        try
+        {
+            Current = TConv.Convert(item);
+        }
+        catch (Exception e)
+        {
+            error = e;
+        }
         return true;
     }
 
@@ -74,31 +99,56 @@ public sealed unsafe class RustBatchAsyncEnumerator<T> : RustStreamEnumerator<T>
 
     private protected override Exception? Deliver(void* outcome, bool disposed, out bool hasItem)
     {
-        // SAFETY: a batch pull resolves an FfiOutcome<usize>, live for the callback.
-        FfiOutcome<nuint> result = *(FfiOutcome<nuint>*)outcome;
-        hasItem = result.IsOk != 0 && !disposed;
-        if (result.IsOk != 0)
+        // SAFETY: a batch pull resolves an FfiOutcome<usize>, live for the callback. Read through
+        // the pointer: the 104-byte error part is only touched when the pull failed.
+        var result = (FfiOutcome<nuint>*)outcome;
+        hasItem = false;
+        if (result->IsOk != 0)
         {
-            if (disposed) return null; // primitives: nothing to free
-            _count = checked((int)result.Value);
-            _index = 1;
+            int count = checked((int)result->Value);
+            if (disposed)
+            {
+                // Nobody will read these items: return them to Rust.
+                // SAFETY: Rust wrote `count` items before the callback; none was handed out.
+                FreeItems(0, count);
+                return null;
+            }
+            // Recorded before converting, so a throwing converter leaves the rest for later pulls / dispose.
+            (_index, _count) = (1, count);
+            hasItem = true;
             // SAFETY: Rust wrote `_count >= 1` items before the callback.
-            Current = _buffer[0];
+            Current = TConv.Convert(_buffer[0]);
             return null;
         }
-        if (disposed || result.Err.Code == (int)RustErrorCode.EndOfStream)
+        if (disposed || result->Err.Code == (int)RustErrorCode.EndOfStream)
         {
-            result.Err.Free();
+            result->Err.Free();
             return null;
         }
-        return result.Err.ToException(CancellationToken);
+        return result->Err.ToException(CancellationToken);
+    }
+
+    private void FreeItems(int from, int to)
+    {
+        for (int i = from; i < to; i++) FreeNative(ref _buffer[i]);
     }
 
     private protected override void ReleaseUnmanaged()
     {
         base.ReleaseUnmanaged();
-        NativeMemory.Free(_buffer);
-        _buffer = null;
+        if (_buffer == null) return;
+        // SAFETY: [_index, _count) are unconsumed items this enumerator owns; no pull is in flight.
+        (int from, int to) = (_index, _count);
+        _index = _count = 0;
+        try
+        {
+            FreeItems(from, to);
+        }
+        finally
+        {
+            NativeMemory.Free(_buffer);
+            _buffer = null;
+        }
     }
 }
 
@@ -126,8 +176,13 @@ public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEn
 
     public T Current { get; private protected set; } = default!;
 
-    /// <summary>Serves an already-fetched item without a native call.</summary>
-    private protected virtual bool TryBuffered() => false;
+    /// <summary>Serves an already-fetched item without a native call; a conversion failure is
+    /// returned in <paramref name="error"/> (the item is consumed either way).</summary>
+    private protected virtual bool TryBuffered(out Exception? error)
+    {
+        error = null;
+        return false;
+    }
 
     /// <summary>Starts one native pull (exactly one callback follows unless this throws).</summary>
     private protected abstract void Pull();
@@ -146,10 +201,10 @@ public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEn
             case Pulling: throw new InvalidOperationException("MoveNextAsync was called while a previous call is still in progress.");
             default: throw new ObjectDisposedException(GetType().Name);
         }
-        if (TryBuffered())
+        if (TryBuffered(out Exception? error))
         {
             Volatile.Write(ref _state, Idle);
-            return new ValueTask<bool>(true);
+            return error is null ? new ValueTask<bool>(true) : ValueTask.FromException<bool>(error);
         }
         try
         {

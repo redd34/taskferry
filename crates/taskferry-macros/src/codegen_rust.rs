@@ -19,7 +19,8 @@
 //! * `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
-//!   of them before anything else can fail (see `taskferry_core::callback`).
+//!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
+//!   likewise, with a `FuncCallFn` trampoline;
 //!
 //! Return values cross as `<T as IntoFfi>::Ffi` (`Option<T>` as `FfiOption`, `Vec<String>` as
 //! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s).
@@ -128,7 +129,7 @@ pub fn record_shims(r: &RecordExport) -> TokenStream {
     let alias = format_ident!("__tfy_layout__{}", name.unraw());
     let copy = quote_spanned!(name.span()=> __copy::<#name>(););
     quote! {
-        // Every field must itself be an element type (primitive, record or enum; not bool).
+        // Every field must itself be an element type (primitive, bool, record or enum).
         const _: fn() = || {
             fn __field<T: #core::FfiField>() {}
             #(#checks)*
@@ -247,6 +248,18 @@ pub fn struct_shims(name: &Ident) -> TokenStream {
             assert_shareable::<#name>();
         };
 
+        // SAFETY: an opaque `#[dotnet_export]` struct: every handle .NET holds is
+        // `Arc::into_raw(Arc<#name>)` and `#free` releases it with `Arc::from_raw`.
+        unsafe impl #core::FfiObject for #name {}
+
+        /// Returned by value: boxed into a new `Arc` exactly like a constructor's result.
+        impl #core::IntoFfi for #name {
+            type Ffi = *const ::core::ffi::c_void;
+            fn into_ffi(self) -> *const ::core::ffi::c_void {
+                ::std::sync::Arc::into_raw(::std::sync::Arc::new(self)) as *const ::core::ffi::c_void
+            }
+        }
+
         #[doc(hidden)]
         #[no_mangle]
         #[allow(non_snake_case, clippy::missing_safety_doc)]
@@ -294,6 +307,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
     // SAFETY (all `borrow_valid` / `borrow_str` / `borrow_strs` below): .NET keeps the
     // memory pinned for the whole synchronous call, and for async calls until the
     // completion callback has run - which `Bridged` only fires after dropping the future.
+    // (`borrow_object` / `clone_object`: an object argument is null or `Arc::into_raw` of a
+    // live object, which .NET keeps alive with `DangerousAddRef` for the synchronous call;
+    // async shims clone it before returning, so the future owns its own reference.)
     // (String arrays are only kept for the call: async shims copy them before returning.)
     // Borrows are tied to a local `()` scope (`__scope` in the body, `__copy_scope`
     // in the shim), never to a caller-chosen lifetime, so a method that tried to
@@ -312,11 +328,29 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         let n = &p.name;
         args.push(quote!(#n));
         let (elem, borrow) = match &p.ty {
-            Ty::Callback { arg, .. } => {
+            Ty::Callback { arg, ret, .. } => {
                 let call = format_ident!("__cbcall_{}", n.unraw());
                 let release = format_ident!("__cbrelease_{}", n.unraw());
+                let (call_ty, cb_ty) = match ret {
+                    None => (
+                        quote!(#core::callback::CallbackFn),
+                        quote!(#core::Callback::<#arg>),
+                    ),
+                    Some((_, r)) => {
+                        inner.push(quote_spanned!(r.span()=>
+                            const _: fn() = || {
+                                fn __callback_return<T: #core::CallbackReturn>() {}
+                                __callback_return::<#r>();
+                            };
+                        ));
+                        (
+                            quote!(#core::callback::FuncCallFn),
+                            quote!(#core::Func::<#arg, #r>),
+                        )
+                    }
+                };
                 ffi_params.push(quote!(#n: *mut #void));
-                ffi_params.push(quote!(#call: #core::callback::CallbackFn));
+                ffi_params.push(quote!(#call: #call_ty));
                 ffi_params.push(quote!(#release: #core::callback::ReleaseFn));
                 inner.push(quote_spanned!(arg.span()=>
                     const _: fn() = || {
@@ -326,9 +360,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 ));
                 early.push(quote! {
                     // SAFETY: .NET passes a GCHandle to the delegate together with the
-                    // trampoline generated for this argument shape and the release function;
-                    // ownership moves here, so the delegate is released exactly once.
-                    let #n = unsafe { #core::Callback::<#arg>::from_raw(#n, #call, #release) };
+                    // trampoline generated for this argument (and return) shape and the release
+                    // function; ownership moves here, so the delegate is released exactly once.
+                    let #n = unsafe { #cb_ty::from_raw(#n, #call, #release) };
                 });
                 continue;
             }
@@ -375,6 +409,25 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             Ty::Named(_, t) => {
                 ffi_params.push(quote_spanned!(t.span()=> #n: <#t as #core::FfiValue>::Ffi));
                 inner.push(quote!(let #n = <#t as #core::FfiValue>::from_ffi(#n)?;));
+                continue;
+            }
+            Ty::Object { ty: t, arc, .. } => {
+                ffi_params.push(quote!(#n: *const #void));
+                // A new strong reference (`Arc<T>` parameters, and every object argument of
+                // an async call, taken before the shim returns), else a scoped borrow.
+                let clone = quote_spanned!(t.span()=> #core::memory::clone_object::<#t>(#n));
+                if is_async {
+                    pre.push(quote!(let #n = unsafe { #clone };));
+                    inner.push(quote!(let #n = #n?;));
+                } else if *arc {
+                    inner.push(quote!(let #n = unsafe { #clone }?;));
+                } else {
+                    let borrow = quote_spanned!(t.span()=> #core::memory::borrow_object::<#t>);
+                    inner.push(quote!(let #n = unsafe { #borrow(&__scope, #n) }?;));
+                }
+                if is_async && !*arc {
+                    inner.push(quote!(let #n: &#t = &#n;));
+                }
                 continue;
             }
             Ty::Option(t) => {

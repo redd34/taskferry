@@ -34,5 +34,5 @@ try
 }
 catch (Taskferry.Runtime.RustFfiException e)
 {
-    Console.WriteLine($"Rust error:   {e.Message}");
+    Console.WriteLine($"Rust error (expected, invalid tokenizer JSON): {e.Message}");
 }

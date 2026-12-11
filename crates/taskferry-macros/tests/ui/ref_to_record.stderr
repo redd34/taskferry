@@ -1,0 +1,23 @@
+error[E0277]: `Point` is not an exported object
+  --> tests/ui/ref_to_record.rs:16:28
+   |
+16 |     pub fn take(&self, p: &Point) -> f64 {
+   |                            ^^^^^ not a #[dotnet_export] struct (without #[repr(C)])
+   |
+help: the trait `FfiObject` is not implemented for `Point`
+  --> tests/ui/ref_to_record.rs:6:1
+   |
+ 6 | pub struct Point {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value
+help: the trait `FfiObject` is implemented for `Calc`
+  --> tests/ui/ref_to_record.rs:10:1
+   |
+10 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^
+note: required by a bound in `borrow_object`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe fn borrow_object<'a, T: FfiObject>(
+   |                                    ^^^^^^^^^ required by this bound in `borrow_object`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
