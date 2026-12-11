@@ -76,14 +76,21 @@ Leads found while measuring wave 3 (`HotPathBenchmarks`; see [TESTING.md](TESTIN
 
 - **H5 — Batch size for owned stream items.** 16 for items that own Rust memory (64 for plain values) is
   reasoned, not measured.
-- **H6 — Stale benchmark tables.** The full `./scripts/bench.sh` suite (`CallOverheadBenchmarks`,
+- **H6 — Benchmarks on an idle machine.** Done for the tables (full suite re-run 2026-12-11 on `wave4`, README and
+  TESTING updated) but under load average 4–11. Earlier note: The full `./scripts/bench.sh` suite (`CallOverheadBenchmarks`,
   `BufferBenchmarks`, `StreamBenchmarks`) has not been re-run since ABI 3; README / TESTING tables predate it. Re-run on
   a quiet machine (wave-3 numbers were taken under load average 6–50).
 - **H8 — Second allocation on the pending path.** A pending inline-polled call still allocates twice (its task
   allocation, then Tokio's task cell holding the pointer). Removing it needs a hand-rolled task (own header +
   waker that reschedules onto Tokio) and is dwarfed by the 12–18 µs Tokio / thread-pool hop.
 - **H9 — `#[taskferry(blocking)]` is polled inline for nothing.** It is always pending at once; the generated
-  shim could call the "known to pend" path (one allocation, no inline poll). Needs a macro change.
+  shim could call the "known to pend" path (one allocation, no inline poll). Not worth it as is: the inline poll
+  is what calls `spawn_blocking` on the caller's thread; skipping it would add a Tokio-worker hop before the job
+  starts. Worth doing only together with starting the blocking job directly in the shim.
+- **H10 — Async inline and stream items slower than before ABI 3.** The 2026-12-11 full run measured
+  `Taskferry_Async` at 127 ns (104 ns on 2026-11-29) and `Taskferry_StreamU32` at 42.9 ns per item (30.6 ns),
+  while baselines were 15–30% slower from machine load. Re-measure both builds back to back on an idle machine;
+  if the gap holds, profile (ABI 3's larger outcome, panic-hook thread-locals, the per-thread Tokio context).
 
 Done in `wave4-dotnet`:
 

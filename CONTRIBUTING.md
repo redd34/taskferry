@@ -58,7 +58,8 @@ delete `samples/QuickStart/obj` before switching back to project references.)
 The version lives in two places that must agree: `[workspace.package] version` (and the internal
 `[workspace.dependencies]` versions) in `Cargo.toml`, and `<Version>` in `Directory.Build.props`.
 
-1. Bump both, move the CHANGELOG "Unreleased" entries under the new version, merge to `main`.
+1. Bump both, move the CHANGELOG "Unreleased" entries under a `## [x.y.z] - date` heading, merge to `main`. The
+   release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
 2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
 3. `.github/workflows/release.yml` checks the tag against both versions, runs `verify.sh`, packs, publishes
    `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`, `Taskferry.Runtime`

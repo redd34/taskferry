@@ -329,23 +329,24 @@ every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 36, macros 8, example 10; 1 is a child-process helper, ignored) | 54 | 53 | 0 |
+| Rust unit tests (core 50, macros 11, example 11; 1 is a child-process helper, ignored) | 72 | 71 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (24 compile-fail + 3 run-pass cases) | 1 | 1 | 0 |
-| .NET `Taskferry.Tests` on net8.0 | 90 | 90 | 0 |
-| .NET `Taskferry.Tests` on net9.0 | 90 | 90 | 0 |
-| .NET `Taskferry.Generator.Tests` | 48 | 48 | 0 |
+| Macro `trybuild` harness (39 compile-fail + 5 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 129 | 129 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 129 | 129 | 0 |
+| .NET `Taskferry.Generator.Tests` | 60 | 60 | 0 |
+| Quick-start sample (net8.0 and net9.0) | 2 | 2 | 0 |
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
 Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
-(`Taskferry.Tests` 84/84 under AddressSanitizer). All of these, plus the win-x86 job, run in CI (`.github/workflows/assurance.yml`).
+(`Taskferry.Tests` 129/129 under AddressSanitizer). All of these, plus the win-x86 job, run in CI (`.github/workflows/assurance.yml`).
 
 ### Benchmarks
 
-Run on 2026-11-29 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process), Apple M1 Pro
-(8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `audit-fixes`.
-These numbers predate ABI 3, which made every completion outcome 64 bytes larger and added a few thread-local
-accesses per call; the suite has not been re-run since.
+Run on 2026-12-11 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process; `HotPathBenchmarks`
+uses a short job), Apple M1 Pro (8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build,
+branch `wave4`, ABI 3. The machine was not idle (load average 4–11 from other applications), so treat small
+differences as noise; the 64 B `Taskferry_Async` row was re-run after a warm-up outlier.
 "Native Allocated" is what the Rust library allocated per operation (its counting allocator).
 Full tables, including `HotPathBenchmarks`, are in [docs/TESTING.md](docs/TESTING.md#benchmarks).
 
@@ -358,37 +359,43 @@ span: no copies, no allocation; the fastest shape a hand-written binding can hav
 
 | Method | Mean | Managed allocated | Native allocated |
 |---|---:|---:|---:|
-| `RawLibraryImport_Sync` (baseline) | 3.08 ns | 0 B | 0 B |
-| `Taskferry_Sync` (no-op) | 22.07 ns | 0 B | 0 B |
-| `TaskRun_RawLibraryImport` | 1,120 ns | 64 B | 0 B |
-| `Taskferry_Async` (no-op, completes inline) | 104.4 ns | 0 B | 200 B |
-| `Taskferry_Async_WithToken` (cancellable token) | 170.9 ns | 0 B | 248 B |
+| `RawLibraryImport_Sync` (baseline) | 3.98 ns | 0 B | 0 B |
+| `Taskferry_Sync` (no-op) | 22.6 ns | 0 B | 0 B |
+| `TaskRun_RawLibraryImport` | 1,462 ns | 64 B | 0 B |
+| `Taskferry_Async` (no-op, completes inline) | 127.4 ns | 0 B | 0 B |
+| `Taskferry_Async_WithToken` (cancellable token) | 218.2 ns | 0 B | 48 B |
 
 | Size | `PinnedSpanIn_CallerSpanOut` (baseline) | `MarshalledByteArray_Copying` | `Taskferry_Sync` | `Taskferry_Async` (pending, Tokio hop) |
 |---:|---:|---:|---:|---:|
-| 64 B | 5.50 ns | 37.5 ns (88 B) | 54.0 ns (56 B) | 12,485 ns (177 B) |
-| 4 KB | 82.7 ns | 334 ns (4,120 B) | 151 ns (56 B) | 12,409 ns (177 B) |
-| 64 KB | 967 ns | 4,287 ns (65,560 B) | 1,067 ns (56 B) | 13,909 ns (178 B) |
-| 1 MB | 19.1 µs | 114.6 µs (1,049,084 B) | 22.8 µs (56 B) | 48.5 µs (227 B) |
+| 64 B | 7.44 ns | 52.1 ns (88 B) | 79.3 ns (64 B) | 17.1 µs (185 B) |
+| 4 KB | 96.7 ns | 457 ns (4,120 B) | 183 ns (64 B) | 15.8 µs (185 B) |
+| 64 KB | 1,254 ns | 5,461 ns (65,560 B) | 1,261 ns (64 B) | 16.6 µs (187 B) |
+| 1 MB | 27.8 µs | 125.3 µs (1,049,023 B) | 29.8 µs (64 B) | 45.9 µs (242 B) |
 
 Values in parentheses are managed bytes allocated per call. Every taskferry row also allocates the output buffer
-in Rust (`Size` bytes, plus about 540 B of task state for the async rows); the copying baseline's output buffer is
-managed. The output is XOR of the input. `transform_async` does `tokio::task::yield_now().await` before the work, so
-it is always genuinely pending: these rows include the Tokio wake-up and the .NET thread-pool hop (about 12 µs here),
-which an async call whose future is already ready avoids (see the no-op row above).
+in Rust (`Size` bytes; the async rows about 1.1 KB more for the pending task, its pinned input and the Tokio task
+cell); the copying baseline's output buffer is managed. The output is XOR of the input. `transform_async` does
+`tokio::task::yield_now().await` before the work, so it is always genuinely pending: these rows include the Tokio
+wake-up and the .NET thread-pool hop, which an async call whose future is already ready avoids (see the no-op row
+above).
 
-Streams: `Taskferry_StreamU32` yields 10,000 ready `u32` items at 30.6 ns per item with no managed allocation
-(batched pulls). Streams of `String` / `Vec<T>` / `Option` items are batched too: on a later, loaded run
-(`HotPathBenchmarks`, A/B against the previous build) a ready `String` item went from about 255 to 146 ns and a
-16-byte `Vec<u8>` item from 200 to 107 ns; the same run measured sync calls about 9 ns faster and 1,000 pipelined
-async calls allocation-free with the new default context pool bound ([TESTING.md](docs/TESTING.md#benchmarks)).
+Hot paths (`HotPathBenchmarks`, no managed allocation unless noted):
+
+| Benchmark | Mean |
+|---|---:|
+| `SyncNoop` / `SyncStr` (32-byte `&str`) | 22.6 / 38.0 ns |
+| `AsyncNoop` / `AsyncStr` (complete inline) | 129.6 / 158.4 ns |
+| `AsyncNoopWithToken` | 237.2 ns |
+| `AsyncNoopPipelined` (1,000 calls in flight) | 157.4 ns |
+| Stream of ready `u32` items, per item | 42.5 ns |
+| Stream of ready `String` / 16-byte `Vec<u8>` / `Option<String>` items, per item | 144.8 / 103.6 / 119.3 ns (32 / 64 / 21 B: the item itself) |
 
 How to read this: the synchronous bridge costs about 19 ns over a raw P/Invoke for a no-op. An async call whose
-Rust future is already complete costs about 100 ns and no managed allocation, because it is polled inline and
-never reaches Tokio. An async call that is genuinely pending costs about 12–18 µs, almost all of it the Tokio
-wake-up and the .NET thread-pool hop; that is the case to plan for with real async work. For large buffers the
-synchronous zero-copy path is close to the hand-written pinned-span baseline (22.8 vs 19.1 µs at 1 MB), and both
-are well ahead of a marshalled `byte[]` that copies its result (114.6 µs and a 1 MB managed allocation).
+Rust future is already complete costs about 130 ns and allocates nothing, managed or native, because it is polled
+inline and never reaches Tokio. An async call that is genuinely pending costs about 15–18 µs, almost all of it the
+Tokio wake-up and the .NET thread-pool hop; that is the case to plan for with real async work. For large buffers the synchronous zero-copy path is close to the hand-written pinned-span
+baseline (29.8 vs 27.8 µs at 1 MB), and both are well ahead of a marshalled `byte[]` that copies its result
+(125.3 µs and a 1 MB managed allocation).
 
 Run it yourself with `./scripts/bench.sh`.
 

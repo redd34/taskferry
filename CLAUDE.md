@@ -134,14 +134,15 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave4-dotnet` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (64 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 35 compile-fail and 5 run-pass cases), `Taskferry.Tests` 119/119 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 59/59, quick-start sample on net8.0 and net9.0, NativeAOT publish + run on net8.0 and
-net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day on `wave3`: `./scripts/miri.sh` passes (Tree Borrows on aarch64-apple-darwin, i686-unknown-linux-gnu
-and i686-pc-windows-msvc: core 40 passed, 3 ignored; Stacked Borrows on the host with three `futures::stream::unfold`
-false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). The Linux ASan and win-x86 CI jobs in
-`.github/workflows/assurance.yml` were green on GitHub for PR #2.
+Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave4` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+.NET 8 runtime): Rust workspace tests (72 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 39 compile-fail and 5 run-pass cases), `Taskferry.Tests` 129/129 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 60/60, quick-start sample on net8.0 and net9.0, NativeAOT publish +
+run on net8.0 and net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run`
+passes for the three crates. Same day on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
+aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
+the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
+ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
 - [x] Phase 2 — `#[dotnet_export]` + `Taskferry.Generator` + cancellation; NativeAOT gate: `dotnet/Taskferry.AotSmoke` (published and run by `verify.sh`)
@@ -166,14 +167,17 @@ false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). Th
 - [x] Wave 4 objects (branch `wave4-objects`, on `wave3`): objects as stream items (also `Arc<T>`,
   `Option<Arc<T>>`, `Vec<Arc<T>>`; prefetched items disposed on break / dispose / cancel), `Option<&T>` /
   `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns, TFY008 for objects by value; AotSmoke covers objects.
-  `verify.sh` on that branch: Rust 66 unit (1 ignored), trybuild 38 + 4, `Taskferry.Tests` 126/126 (net8.0 and
-  net9.0), `Taskferry.Generator.Tests` 58/58, AOT net8.0 + net9.0; clippy / fmt clean. Miri / ASan not re-run.
 - [x] B21 (`wave3-b21`): same-named exported types are a compile error (macro) / TFY009 (generator) instead of
   binding the wrong C# type
 - [x] Wave 4 .NET side (branch `wave4-dotnet`): sync shims skip zeroing (H3), one-item `RustAsyncEnumerator`
   removed (H7), shared callback / func argument lowering (F7), `bool` element error (F9), no delegate calls after
   `ProcessExit` (B23), pool trim on lowering `MaxPooledContexts` (B25), types named `Func` / `Callback` (B27),
   `samples/QuickStart` on net8.0 and net9.0 (W2)
+- [x] Wave 4 hot path (branch `wave4-hotpath`): no allocation for async calls that complete inline (H1), one panic
+  catch per stream batch (H2), error part of success outcomes left uninitialised (H4), B24
+- [x] Release prep for 0.1.0 (branch `wave4`): CHANGELOG rewritten as the 0.1.0 release notes (the release
+  workflow publishes that section), license files in each published crate, yanked lockfile entries updated,
+  full benchmark suite re-run, a cancelled stream stops serving buffered items
 
 ### Deviations from this spec (deliberate)
 

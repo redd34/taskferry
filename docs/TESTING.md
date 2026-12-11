@@ -5,12 +5,12 @@ Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 49, `taskferry-macros` 10, `taskferry-example` 11) | 70 | 69 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 11, `taskferry-example` 11) | 72 | 71 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 35 compile-fail + 5 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 119 | 119 |
-| `Taskferry.Tests` on net9.0 | 119 | 119 |
-| `Taskferry.Generator.Tests` | 59 | 59 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 39 compile-fail + 5 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 129 | 129 |
+| `Taskferry.Tests` on net9.0 | 129 | 129 |
+| `Taskferry.Generator.Tests` | 60 | 60 |
 | Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -60,7 +60,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (63)
+## Rust unit tests (72)
 
 | Test | Verifies |
 |---|---|
@@ -154,7 +154,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
 
-## .NET tests — `Taskferry.Tests` (128, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (129, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -343,7 +343,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `ContextPool_DefaultBound_Holds1000InFlightCalls_AndStatsReset` | The default bound (1024) is in effect; 1,000 calls in flight reuse pooled contexts with no allocation; `ResetPoolStats` zeroes the counters (B18) |
 | `Switches_ReadAppContextFirst_ThenTheEnvironment` | An AppContext switch overrides the environment variable; `1` / `true` enable, anything else does not |
 
-### BatchedStreamTests (7)
+### BatchedStreamTests (8)
 
 | Test | Verifies |
 |---|---|
@@ -352,6 +352,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `OptionalStrings_AndStringLists_InOrder` | Batched `Option<String>` (nulls in place) and `Vec<String>` streams |
 | `ErrorAfterReadyItems_SurfacesAfterThoseItems` | An error behind ready items surfaces after them; the stream then yields the item after the error |
 | `EarlyBreak_FreesPrefetchedItems` | Prefetch is observed (live buffers above one) and breaking out frees the prefetched items |
+| `CancellationWithItemsBuffered_StopsAtOnce_AndFreesThem` | Cancelling with items buffered throws at the next pull instead of serving them; they are freed on dispose |
 | `DisposeDuringAPull_FreesWhateverTheLatePullDelivers` | 300 disposals racing a pull over a mixed ready/pending stream: no leaked buffers or handles |
 | `CancellationDuringAPendingPull_ThrowsAndLeaksNothing` | Cancelling the token while a pull waits throws `OperationCanceledException`; nothing leaks |
 
@@ -437,11 +438,10 @@ Miri runs with `-Zmiri-ignore-leaks` and so reports no leaks ([BUGS.md](BUGS.md)
 
 ## Benchmarks
 
-Run on 2026-11-29 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process), Apple M1 Pro
-(8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `audit-fixes`. Not re-run
-since ABI 3 (64 more bytes per outcome, a few thread-local accesses per call). The context pool change was measured
-separately with `HotPathBenchmarks` (ShortRun, net9.0): with `TASKFERRY_MAX_POOLED_CONTEXTS=1024`,
-`AsyncNoopPipelined` went from 260 ns / 189 B to 162 ns / 0 B per call; with the default bound it is unchanged.
+Run on 2026-12-11 with `./scripts/bench.sh` (BenchmarkDotNet 0.14.0 default job, in-process), Apple M1 Pro
+(8 cores), macOS 15.7.4, .NET 9.0.7 (SDK 9.0.303), Rust 1.100.0 release build, branch `wave4` (ABI 3). The machine
+was not idle (load average 4–11 from other applications). The 64 B `Taskferry_Async` row is from a re-run of that
+benchmark alone: the first run had a warm-up outlier (268 µs mean, 242 µs standard deviation).
 The tokenizer comparison is in [SHOWCASE.md](SHOWCASE.md).
 "Native Allocated" is what the Rust library allocated per operation (its counting allocator).
 
@@ -456,34 +456,47 @@ span: no copies, no allocation; the fastest shape a hand-written binding can hav
 
 | Method | Mean | Managed allocated | Native allocated |
 |---|---:|---:|---:|
-| `RawLibraryImport_Sync` (baseline) | 3.08 ns | 0 B | 0 B |
-| `Taskferry_Sync` (no-op) | 22.07 ns | 0 B | 0 B |
-| `TaskRun_RawLibraryImport` | 1,120 ns | 64 B | 0 B |
-| `Taskferry_Async` (no-op, completes inline) | 104.4 ns | 0 B | 200 B |
-| `Taskferry_Async_WithToken` (cancellable token) | 170.9 ns | 0 B | 248 B |
+| `RawLibraryImport_Sync` (baseline) | 3.98 ns | 0 B | 0 B |
+| `Taskferry_Sync` (no-op) | 22.55 ns | 0 B | 0 B |
+| `TaskRun_RawLibraryImport` | 1,462 ns | 64 B | 0 B |
+| `Taskferry_Async` (no-op, completes inline) | 127.4 ns | 0 B | 0 B |
+| `Taskferry_Async_WithToken` (cancellable token) | 218.2 ns | 0 B | 48 B |
 
 ### Buffer round trips (`BufferBenchmarks`)
 
 | Size | `PinnedSpanIn_CallerSpanOut` (baseline) | `MarshalledByteArray_Copying` | `Taskferry_Sync` | `Taskferry_Async` (pending, Tokio hop) |
 |---:|---:|---:|---:|---:|
-| 64 B | 5.50 ns | 37.5 ns (88 B) | 54.0 ns (56 B) | 12,485 ns (177 B) |
-| 4 KB | 82.7 ns | 334 ns (4,120 B) | 151 ns (56 B) | 12,409 ns (177 B) |
-| 64 KB | 967 ns | 4,287 ns (65,560 B) | 1,067 ns (56 B) | 13,909 ns (178 B) |
-| 1 MB | 19.1 µs | 114.6 µs (1,049,084 B) | 22.8 µs (56 B) | 48.5 µs (227 B) |
+| 64 B | 7.44 ns | 52.1 ns (88 B) | 79.3 ns (64 B) | 17.1 µs (185 B) |
+| 4 KB | 96.7 ns | 457 ns (4,120 B) | 183 ns (64 B) | 15.8 µs (185 B) |
+| 64 KB | 1,254 ns | 5,461 ns (65,560 B) | 1,261 ns (64 B) | 16.6 µs (187 B) |
+| 1 MB | 27.8 µs | 125.3 µs (1,049,023 B) | 29.8 µs (64 B) | 45.9 µs (242 B) |
 
 Values in parentheses are managed bytes allocated per call. Every taskferry row also allocates the output buffer
-in Rust (`Size` bytes, plus about 540 B of task state for the async rows); the copying baseline's output buffer is
-managed. The output is XOR of the input. `transform_async` does `tokio::task::yield_now().await` before the work, so
-it is always genuinely pending: these rows include the Tokio wake-up and the .NET thread-pool hop (about 12 µs here),
-which an async call whose future is already ready avoids (see the no-op row above).
+in Rust (`Size` bytes; the async rows about 1.1 KB more for the pending task, its pinned input and the Tokio task
+cell); the copying baseline's output buffer is managed. The output is XOR of the input. `transform_async` does
+`tokio::task::yield_now().await` before the work, so it is always genuinely pending: these rows include the Tokio
+wake-up and the .NET thread-pool hop, which an async call whose future is already ready avoids.
 
 ### Streams (`StreamBenchmarks`)
 
-| Method | Mean per item | Managed allocated |
-|---|---:|---:|
-| `Taskferry_StreamU32` (10,000 ready `u32` items, batched pulls) | 30.57 ns | 0 B |
+| Method | Mean per item | Managed allocated | Native allocated |
+|---|---:|---:|---:|
+| `Taskferry_StreamU32` (10,000 ready `u32` items, batched pulls) | 42.90 ns | 0 B | 0 B |
 
-### Hot paths
+### Compared with the previous full run (2026-11-29, branch `audit-fixes`, before ABI 3)
+
+| Benchmark | 2026-11-29 | 2026-12-11 |
+|---|---:|---:|
+| `Taskferry_Sync` (no-op) | 22.07 ns | 22.55 ns |
+| `Taskferry_Async` (inline) | 104.4 ns, 200 B native | 127.4 ns, 0 B native |
+| `Taskferry_Async_WithToken` | 170.9 ns, 248 B native | 218.2 ns, 48 B native |
+| `Taskferry_StreamU32` per item | 30.57 ns | 42.90 ns |
+| `RawLibraryImport_Sync` (baseline, machine noise check) | 3.08 ns | 3.98 ns |
+
+The baselines are also 15–30% slower in this run, so part of the difference is machine load. The async and stream
+rows are slower by more than that; this is tracked as H10 in [OPEN_ITEMS.md](OPEN_ITEMS.md).
+
+### Hot paths (2026-11-29 run)
 
 `HotPathBenchmarks` (BenchmarkDotNet short run, 8 iterations, 1,000 operations per invocation; indicative):
 
