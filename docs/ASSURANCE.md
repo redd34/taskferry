@@ -18,11 +18,12 @@ rustup toolchain install nightly --component miri   # once
 
 The script runs four passes, all with `-Zmiri-strict-provenance`:
 
-1. **Tree Borrows**, host target: every test (in the unit tests, 30 run; 3 are ignored under Miri: `hook_child`
+1. **Tree Borrows**, host target: every test (in the unit tests, 40 run; 3 are ignored under Miri: `hook_child`
    and the two `hook_*` tests that spawn it as a child process, which Miri's isolation forbids).
-2. **Stacked Borrows**, host target: the same, minus two tests. It skips the two tests whose test streams are
+2. **Stacked Borrows**, host target: the same, minus three tests. It skips the three tests whose test streams are
    `futures::stream::unfold` with a `tokio::task::yield_now().await` inside
-   (`batches_take_ready_items_and_defer_a_trailing_error`, `ready_items_resolve_inline_and_pending_ones_on_tokio`).
+   (`batches_take_ready_items_and_defer_a_trailing_error`, `ready_items_resolve_inline_and_pending_ones_on_tokio`,
+   `string_batches_keep_order_and_report_a_mid_batch_error_after_its_items`).
    Under Stacked Borrows these fail inside `yield_now` with a "tag does not exist in the borrow stack" report.
    The same report comes from a 20-line program with no taskferry code and no `unsafe`:
    `Pin<Box<dyn Stream>>` over that `unfold`, polled with `s.next().await`. That program passes under Tree

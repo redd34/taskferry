@@ -138,11 +138,10 @@ Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3` (macOS arm64, r
 .NET 8 runtime): Rust workspace tests (63 unit tests, 1 of them an ignored child-process helper; 3 runtime
 integration tests; 1 trybuild harness with 33 compile-fail and 4 run-pass cases), `Taskferry.Tests` 117/117 on
 net8.0 and on net9.0, `Taskferry.Generator.Tests` 55/55, quick-start sample, NativeAOT publish + run on net8.0 and
-net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri / ASan were last run on `next-wave`
-(`./scripts/miri.sh callback` again on `wave3-func-callbacks`): `./scripts/miri.sh` passes
-(Tree + Stacked Borrows on aarch64-apple-darwin, Tree Borrows on i686-unknown-linux-gnu and i686-pc-windows-msvc;
-core: 30 passed, 3 ignored) and `./scripts/asan.sh` passes (84/84 under ASan). The Linux ASan and win-x86 CI jobs
-in `.github/workflows/assurance.yml` are green on GitHub (PR #2).
+net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day on `wave3`: `./scripts/miri.sh` passes (Tree Borrows on aarch64-apple-darwin, i686-unknown-linux-gnu
+and i686-pc-windows-msvc: core 40 passed, 3 ignored; Stacked Borrows on the host with three `futures::stream::unfold`
+false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). The Linux ASan and win-x86 CI jobs in
+`.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
 - [x] Phase 2 — `#[dotnet_export]` + `Taskferry.Generator` + cancellation; NativeAOT gate: `dotnet/Taskferry.AotSmoke` (published and run by `verify.sh`)
