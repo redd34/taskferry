@@ -64,9 +64,11 @@ pub enum Ty {
     StrSlice,
     /// `Callback<A>`: a .NET delegate. `args` is empty for `Callback<()>`, else the
     /// argument(s) (`A`, or the elements of a 2- or 3-tuple `A`); `arg` is `A` as written.
+    /// `Func<A, R>` is the same with `ret`: `R` parsed (`Ty::Unit` for `()`) and as written.
     Callback {
         args: Vec<Ty>,
         arg: Box<Type>,
+        ret: Option<(Box<Ty>, Box<Type>)>,
     },
     Handle,
     /// `&T` / `Arc<T>` of a `#[dotnet_export]` opaque struct (a parameter). `ty` is `T`
@@ -96,11 +98,16 @@ impl Ty {
             Ty::Vec(e) => format!("vec<{}>", e.schema()),
             Ty::VecString => "vec<string>".into(),
             Ty::StrSlice => "slice<str>".into(),
-            Ty::Callback { args, .. } if args.is_empty() => "callback<unit>".into(),
-            Ty::Callback { args, .. } => format!(
-                "callback<{}>",
-                args.iter().map(Ty::schema).collect::<Vec<_>>().join(",")
-            ),
+            Ty::Callback { args, ret, .. } => {
+                let args = match args.is_empty() {
+                    true => "unit".to_owned(),
+                    false => args.iter().map(Ty::schema).collect::<Vec<_>>().join(","),
+                };
+                match ret {
+                    None => format!("callback<{args}>"),
+                    Some((r, _)) => format!("func<{args}->{}>", r.schema()),
+                }
+            }
             Ty::Handle => "self".into(),
             Ty::Object { name, .. } => format!("ref<{name}>"),
             Ty::Named(n, _) => n.clone(),
@@ -623,6 +630,7 @@ const NOT_NAMED: &[&str] = &[
     "Result",
     "RustResult",
     "Callback",
+    "Func",
 ];
 
 /// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
@@ -711,14 +719,14 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         return Ok(obj);
     }
     if let Type::Reference(r) = ty {
-        if last_segment(&r.elem).is_some_and(|s| s.ident == "Callback") {
+        if last_segment(&r.elem).is_some_and(|s| s.ident == "Callback" || s.ident == "Func") {
             return Err(Error::new_spanned(
                 ty,
-                "take callbacks by value (`Callback<A>`): it is a cheap, cloneable handle that Rust may keep",
+                "take callbacks by value (`Callback<A>` / `Func<A, R>`): it is a cheap, cloneable handle that Rust may keep",
             ));
         }
     }
-    if let Some(seg) = last_segment(ty).filter(|s| s.ident == "Callback") {
+    if let Some(seg) = last_segment(ty).filter(|s| s.ident == "Callback" || s.ident == "Func") {
         return callback_ty(ty, seg);
     }
     let parsed = match ty {
@@ -818,10 +826,33 @@ fn subst_self(ty: &Type, name: &Ident) -> Type {
 
 const CALLBACK_ARGS: &str = "callback arguments must be (), a primitive, bool, String, a #[dotnet_export] record / enum, or a tuple of 2 or 3 of those";
 
-/// `Callback<A>`: `A` is `()`, one argument, or a 2- / 3-tuple of arguments.
+/// `Callback<A>` / `Func<A, R>`: `A` is `()`, one argument, or a 2- / 3-tuple of arguments.
 fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
-    let Some(arg) = first_type_arg(seg) else {
-        return Err(Error::new_spanned(ty, "expected `Callback<A>`"));
+    let is_func = seg.ident == "Func";
+    let type_args: Vec<&Type> = match &seg.arguments {
+        PathArguments::AngleBracketed(a) => a
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                GenericArgument::Type(t) => Some(t),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let (arg, ret) = match (is_func, type_args.as_slice()) {
+        (false, [arg]) => (*arg, None),
+        (true, [arg, ret]) => (
+            *arg,
+            Some((Box::new(func_ret(ret)?), Box::new((*ret).clone()))),
+        ),
+        (false, _) => return Err(Error::new_spanned(ty, "expected `Callback<A>`")),
+        (true, _) => {
+            return Err(Error::new_spanned(
+                ty,
+                "expected `Func<A, R>` (`Func<(), R>` for no arguments)",
+            ))
+        }
     };
     let args = match arg {
         Type::Tuple(t) if t.elems.is_empty() => Vec::new(),
@@ -839,7 +870,21 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
     Ok(Ty::Callback {
         args,
         arg: Box::new(arg.clone()),
+        ret,
     })
+}
+
+const FUNC_RET: &str = "callback return values must be (), a primitive, bool, String, or a #[dotnet_export] record / enum";
+
+/// `R` of `Func<A, R>`.
+fn func_ret(ty: &Type) -> Result<Ty> {
+    if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
+        return Ok(Ty::Unit);
+    }
+    match owned_ty(ty) {
+        Ok(Some(t @ (Ty::Prim(_) | Ty::Bool | Ty::String | Ty::Named(..)))) => Ok(t),
+        _ => Err(Error::new_spanned(ty, FUNC_RET)),
+    }
 }
 
 fn callback_arg(ty: &Type) -> Result<Ty> {

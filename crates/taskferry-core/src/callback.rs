@@ -29,6 +29,9 @@ use std::sync::Arc;
 use crate::elements::FfiField;
 use crate::memory::FfiReadOnlySlice;
 
+mod func;
+pub use func::{CallbackError, CallbackErrorKind, CallbackReturn, FfiStringSink, Func, FuncCallFn};
+
 /// `call(state, args)`: invokes the delegate behind `state` with a pointer to the arguments.
 pub type CallbackFn = unsafe extern "C" fn(state: *mut c_void, args: *const c_void);
 
@@ -111,20 +114,20 @@ where
     }
 }
 
-/// The .NET side of a callback; releases it when dropped.
-struct Handle {
+/// The .NET side of a callback; releases it when dropped. `F` is the trampoline's type.
+struct Handle<F = CallbackFn> {
     state: *mut c_void,
-    call: CallbackFn,
+    call: F,
     release: ReleaseFn,
 }
 
 // SAFETY: `state` is a GCHandle (an opaque integer) usable from any thread, and the .NET
 // trampolines and release function may be called from any thread (they attach it).
-unsafe impl Send for Handle {}
+unsafe impl<F> Send for Handle<F> {}
 // SAFETY: as above; `call` takes `state` by value and never mutates Rust memory.
-unsafe impl Sync for Handle {}
+unsafe impl<F> Sync for Handle<F> {}
 
-impl Drop for Handle {
+impl<F> Drop for Handle<F> {
     fn drop(&mut self) {
         // SAFETY: `release` is the function .NET passed with `state`; this is the single
         // owner (the last `Arc` clone), so it runs exactly once.

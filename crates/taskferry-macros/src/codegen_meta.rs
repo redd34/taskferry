@@ -44,7 +44,7 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 ///    slice / vec elements.
 /// 5: exported objects: `ref<Struct>` parameters (`&T` / `Arc<T>`), struct names as return
 ///    types (also inside `option<..>`), and `async` methods without `self` returning their own
-///    struct (async constructors).
+///    struct (async constructors); `func<..->..>` parameters (`Func<A, R>`).
 const VERSION: u32 = 5;
 
 /// What we learned from rustc's command line.
@@ -617,6 +617,38 @@ mod tests {
                 "slice<str>",
                 "vec<string>",
                 "slice<Shape>"
+            ]
+        );
+    }
+
+    #[test]
+    fn func_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub fn f(
+                    &self,
+                    a: Func<(), u32>,
+                    b: Func<String, String>,
+                    c: Func<(Point, bool), Shape>,
+                    d: Func<u8, ()>,
+                    e: Func<(), bool>,
+                ) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "func<unit->u32>",
+                "func<string->string>",
+                "func<Point,bool->Shape>",
+                "func<u8->unit>",
+                "func<unit->bool>"
             ]
         );
     }

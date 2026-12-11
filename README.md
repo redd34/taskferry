@@ -192,6 +192,7 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `&T` / `Arc<T>` parameter (`T` a `#[dotnet_export]` struct) | the generated class (disposed → `ObjectDisposedException`) | same; async calls take their own reference, so the argument may be disposed mid-flight (`&T` not allowed on streams) |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
+| `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
@@ -200,9 +201,9 @@ receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functio
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
 Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
 methods cannot take borrowed parameters. Exported objects cannot be stream items, record fields, `Vec` / slice
-elements or callback arguments. Not supported yet: `Option` of borrowed types, `bool` record fields,
-`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks that return a value, and
-callbacks inside records, `Option` or return types.
+elements or callback arguments. Not supported yet: `Option` of borrowed types, `bool` slice / `Vec` elements,
+`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks returning `Option` or `Vec`,
+and callbacks inside records, `Option` or return types.
 
 ## Callbacks
 
@@ -230,6 +231,34 @@ a `Callback` from any thread; the .NET delegate is released when the last clone 
 - An exception thrown by the delegate does not reach Rust. It is raised on the static event
   `RustCallbacks.UnhandledException` (written to stderr if nothing is subscribed), and Rust continues.
 - `RustCallbacks.LiveCallbacks` counts the delegates Rust currently holds.
+
+### Callbacks that return a value: `Func<A, R>`
+
+```rust
+use taskferry_core::{Func, RustResult};
+
+#[dotnet_export]
+impl Ops {
+    /// `f(0) + .. + f(n - 1)`; `?` turns a delegate exception into this method's error.
+    pub fn sum_mapped(&self, n: u32, f: Func<u32, i32>) -> RustResult<i64> {
+        (0..n).try_fold(0i64, |sum, i| Ok(sum + i64::from(f.call(i)?)))
+    }
+}
+```
+
+```csharp
+long sum = ops.SumMapped(10, i => (int)i * 2);
+```
+
+`R` is `()`, a primitive, `bool`, `String`, or a `#[dotnet_export]` record or `Copy` enum; arguments, threads,
+cloning and release are as for `Callback<A>`. `call` returns `Result<R, CallbackError>`:
+
+- If the delegate throws, Rust gets `Err` with `kind: Exception` and the message `"<exception type>: <message>"`.
+  The exception is *not* raised on `RustCallbacks.UnhandledException` (Rust handles it).
+- An enum value with no Rust variant (also inside a record) is `Err` with `kind: InvalidReturn`. A `null`
+  string is reported as an exception.
+- A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD); no buffer
+  crosses allocators.
 
 ## Errors and panics
 

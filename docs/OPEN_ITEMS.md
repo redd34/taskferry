@@ -48,12 +48,14 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **F6 — Stream item ownership.** Streams of `Vec<T>` hand the consumer one `IMemoryOwner<T>` per
   item that it must dispose; nothing enforces this. Opt-in leak tracking (`RustDiagnostics.TrackLeaks`) now reports
   undisposed owners, stream items included, with their creation stack.
-- **F7 — Callbacks.** Done for synchronous delegates: `Callback<A>` parameters as `Action<..>`. Open:
+- **F7 — Callbacks.** Done for synchronous delegates: `Callback<A>` parameters as `Action<..>`, and
+  `Func<A, R>` parameters as `Func<.., R>` (R: `()`, primitive, `bool`, `String`, record, `Copy` enum; delegate
+  exceptions and invalid enum values come back to Rust as `Err(CallbackError)`). Open:
   - **Async callbacks**: `Func<A, ValueTask>` awaited from a Rust future. Skipped as risky so far.
-  - **`Func` callbacks**: delegates that return a value to Rust (`Func<A, R>`).
+  - `Func` returning `Option<R>` or `Vec<T>`.
   - Callbacks inside records or `Option`, and as return types.
-  - Resolved: callback shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`), so they no longer
-    collide.
+  - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;
+    `__tfy_fn_3u323i32`, return type last), so they no longer collide.
 
 ## Packaging
 

@@ -9,7 +9,7 @@ pub mod runtime;
 pub mod stream_bridge;
 pub mod task_bridge;
 
-pub use callback::{Callback, CallbackArg};
+pub use callback::{Callback, CallbackArg, CallbackError, CallbackErrorKind, CallbackReturn, Func};
 pub use elements::FfiField;
 pub use memory::{
     ErrorCode, FfiBytes, FfiError, FfiObject, FfiOption, FfiOutcome, FfiOwnedSlice, FfiPrimitive,

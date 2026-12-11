@@ -204,7 +204,12 @@ in `.github/workflows/assurance.yml` have not run yet.
   delegate, a generated `[UnmanagedCallersOnly]` trampoline per argument shape, and a release function Rust calls
   exactly once when the last clone drops. Arguments cross as a pointer to their C form (tuples as `FfiTuple2/3`,
   strings as borrowed UTF-8). Delegate exceptions go to the static `RustCallbacks.UnhandledException`, not to an
-  event on `RustLibrary`.
+  event on `RustLibrary`. `Func<A, R>` (a separate type, so `Callback<A>` is unchanged) lowers the same way with a
+  `FuncCallFn` trampoline per argument + return shape: `call(state, args, ret, error) -> u8` writes `R` through
+  `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
+  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
+  exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
+  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns.
 - **Records implement `FfiField`** (validated field by field, so they can hold enums) instead of `FfiPrimitive`;
   by-value records cross as `MaybeUninit<Record>` with the same ABI.
 - **Runtime configuration** (not in the spec): `taskferry_core::runtime::configure`, `TASKFERRY_WORKER_THREADS` /
@@ -224,7 +229,8 @@ Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T 
 (T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `#[dotnet_export]` records and enums by value,
 `Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those),
 `&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
-one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams).
+one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
+`Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), each optionally in
@@ -236,8 +242,8 @@ a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fi
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, callbacks that return a value or are
-async, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
+types, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
+types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
 

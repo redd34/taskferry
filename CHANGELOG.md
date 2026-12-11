@@ -29,6 +29,11 @@ First public release.
 - `Callback<A>` parameters: .NET `Action<..>` delegates that Rust can store, clone and call from any thread,
   released when the last clone drops. Delegate exceptions are raised on `RustCallbacks.UnhandledException`;
   `RustCallbacks.LiveCallbacks` counts held delegates.
+- `Func<A, R>` parameters: .NET `Func<.., R>` delegates that return a value to Rust (`R`: `()`, a primitive,
+  `bool`, `String`, a record or `Copy` enum). `call` returns `Result<R, CallbackError>`: a delegate exception
+  (`"<type>: <message>"`) or an undefined enum value is an `Err` (converts into `RustError` with `?`), not an
+  `UnhandledException` event. Strings come back through `FfiStringSink` (Rust copies the UTF-16 characters;
+  nothing crosses allocators). Manifest version 5.
 - Error reporting: `RustFfiException.RustLocation` (panic `file:line:col`) and `RustBacktrace` (when enabled by
   `RUST_BACKTRACE`, `TASKFERRY_BACKTRACE` or `RustLibrary.SetBacktraceCapture`); a chained panic hook keeps
   caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` prints them); typed error codes (`RustError::with_code`,
