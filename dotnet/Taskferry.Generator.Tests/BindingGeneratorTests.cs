@@ -462,8 +462,12 @@ public class BindingGeneratorTests
         Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);", r.Source);
         Assert.Contains("internal struct __tfy_cbargs_5Pixel6string4bool\n    {\n        public global::Demo.Pixel Item0;\n        public global::Taskferry.Runtime.FfiReadOnlySlice Item1;\n        public byte Item2;\n    }", r.Source);
+        // Argument structs are keyed by name, like func ones: one definition per library (F7).
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_cbargs_5Pixel6string4bool\b"));
         Assert.Contains("(state)(((__tfy_cbargs_5Pixel6string4bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs_5Pixel6string4bool*)args)->Item1), ((__tfy_cbargs_5Pixel6string4bool*)args)->Item2 != 0);", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.OnUnhandledException(e);", r.Source);
+        // B23: no delegate runs once .NET is shutting down.
+        Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)\n    {\n        // .NET is shutting down: the delegate may touch torn-down state (B23).\n        if (global::Taskferry.Runtime.RustCallbacks.ShutdownStarted) return;\n", r.Source);
         // Three native arguments per callback; the handle is freed only if the native call never started.
         Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb_3u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
         Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, delegate* unmanaged[Cdecl]<nint, void>, global::Taskferry.Runtime.FfiOutcome<byte>*, void>", r.Source);
@@ -493,6 +497,21 @@ public class BindingGeneratorTests
         Assert.Contains("internal static void __tfy_cb_1A1B(nint state, void* args)", r.Source);
         Assert.Contains("global::System.Action<global::Demo.A__B>>(state)(*(global::Demo.A__B*)args);", r.Source);
         Assert.Contains("internal struct __tfy_cbargs_1A1B", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    // B27: records / enums named like the callback types bind as ordinary value types.
+    [Fact]
+    public void TypesNamedFuncOrCallback_AreOrdinaryParameters()
+    {
+        var r = Run(Manifest(
+            Record("Func", fields: [("x", "u32")]),
+            Enum("Callback", "u8", variants: [("A", "1")]),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("take", ps: [("f", "Func"), ("c", "Callback"), ("cb", "callback<Func>"), ("g", "func<Callback->Func>")]))));
+        AssertClean(r);
+        Assert.Contains("public unsafe int Take(global::Demo.Func @f, global::Demo.Callback @c, global::System.Action<global::Demo.Func> @cb, global::System.Func<global::Demo.Callback, global::Demo.Func> @g)", r.Source);
         Assert.True(r.Output.Emit(Stream.Null).Success);
     }
 
@@ -566,6 +585,7 @@ public class BindingGeneratorTests
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs_5Point3f64\b"));
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);\n            return 0;", r.Source);
         Assert.Contains("return global::Taskferry.Runtime.FfiStringSink.SetException(error, e);", r.Source);
+        Assert.Contains("if (global::Taskferry.Runtime.RustCallbacks.ShutdownStarted) return global::Taskferry.Runtime.RustCallbacks.RefuseAfterExit(error);\n        try", r.Source);
         Assert.DoesNotContain("__tfy_fn_3u324unit(nint state, void* args)\n", r.Source);
         // Same three native arguments as a callback, with the value-returning trampoline type.
         Assert.Contains("__TaskferryNative.tfy_demo__X__sum_0123abcd(this.handle, @n, __p_f, &__TaskferryNative.__tfy_fn_3u323i32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
@@ -617,6 +637,20 @@ public class BindingGeneratorTests
         Assert.Contains("Echo(string[] @words,", r.Source);
         Assert.Contains("using var __p_parts = new global::Taskferry.Runtime.Utf8ArrayArg(@parts);", r.Source);
         Assert.Contains("(this.handle, __p_parts.Slice, __p_more.Slice, &__tfy_out)", r.Source);
+    }
+
+    // H3: sync shims do not zero the outcome (Rust writes all of it) or their stackalloc UTF-8 buffers.
+    [Fact]
+    public void SyncShims_SkipZeroingTheOutcomeAndStackBuffers()
+    {
+        var r = Run(Manifest(SurfaceShapes()));
+        AssertClean(r);
+        Assert.DoesNotContain("__tfy_out = default", r.Source);
+        Assert.Contains("global::System.Runtime.CompilerServices.Unsafe.SkipInit(out global::Taskferry.Runtime.FfiOutcome<", r.Source);
+        Assert.Contains("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    public unsafe string Join(", r.Source);
+        Assert.Contains("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    private unsafe nint EchoOpen(", r.Source);
+        // Async shims keep the default: their locals outlive nothing Rust writes.
+        Assert.DoesNotContain("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    public unsafe global::System.Threading.Tasks.ValueTask", r.Source);
     }
 
     [Fact]

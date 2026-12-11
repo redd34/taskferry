@@ -24,7 +24,7 @@ Requires Rust 1.85 or newer and the .NET 9 SDK (the libraries also support .NET 
 ```sh
 git clone https://github.com/redd34/taskferry && cd taskferry
 cargo build --release
-dotnet run --project samples/QuickStart
+dotnet run --project samples/QuickStart -f net9.0   # or -f net8.0 with the .NET 8 runtime
 ```
 
 ```text

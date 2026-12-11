@@ -1,0 +1,17 @@
+error: `bool` slice / `Vec` elements are not supported; use `u8` elements (0 / 1) or a `#[dotnet_export]` record
+ --> tests/ui/bool_elements.rs:4:29
+  |
+4 | pub fn count_flags(flags: &[bool]) -> usize {
+  |                             ^^^^
+
+error: `bool` slice / `Vec` elements are not supported; use `u8` elements (0 / 1) or a `#[dotnet_export]` record
+ --> tests/ui/bool_elements.rs:9:30
+  |
+9 | pub fn keep_flags(flags: Vec<bool>) -> usize {
+  |                              ^^^^
+
+error: `bool` slice / `Vec` elements are not supported; use `u8` elements (0 / 1) or a `#[dotnet_export]` record
+  --> tests/ui/bool_elements.rs:14:28
+   |
+14 | pub fn make_flags() -> Vec<bool> {
+   |                            ^^^^

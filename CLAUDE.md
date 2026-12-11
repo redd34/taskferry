@@ -134,10 +134,10 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave4-dotnet` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
 .NET 8 runtime): Rust workspace tests (64 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 34 compile-fail and 4 run-pass cases), `Taskferry.Tests` 117/117 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 57/57, quick-start sample, NativeAOT publish + run on net8.0 and
+integration tests; 1 trybuild harness with 35 compile-fail and 5 run-pass cases), `Taskferry.Tests` 119/119 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 59/59, quick-start sample on net8.0 and net9.0, NativeAOT publish + run on net8.0 and
 net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day on `wave3`: `./scripts/miri.sh` passes (Tree Borrows on aarch64-apple-darwin, i686-unknown-linux-gnu
 and i686-pc-windows-msvc: core 40 passed, 3 ignored; Stacked Borrows on the host with three `futures::stream::unfold`
 false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). The Linux ASan and win-x86 CI jobs in
@@ -170,6 +170,10 @@ false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). Th
   net9.0), `Taskferry.Generator.Tests` 58/58, AOT net8.0 + net9.0; clippy / fmt clean. Miri / ASan not re-run.
 - [x] B21 (`wave3-b21`): same-named exported types are a compile error (macro) / TFY009 (generator) instead of
   binding the wrong C# type
+- [x] Wave 4 .NET side (branch `wave4-dotnet`): sync shims skip zeroing (H3), one-item `RustAsyncEnumerator`
+  removed (H7), shared callback / func argument lowering (F7), `bool` element error (F9), no delegate calls after
+  `ProcessExit` (B23), pool trim on lowering `MaxPooledContexts` (B25), types named `Func` / `Callback` (B27),
+  `samples/QuickStart` on net8.0 and net9.0 (W2)
 
 ### Deviations from this spec (deliberate)
 
@@ -224,7 +228,8 @@ false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). Th
   `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
   `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
   exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
-  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns.
+  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. After
+  `AppDomain.ProcessExit` releases are skipped and trampolines no longer call delegates (`Func` returns an error).
 - **Records implement `FfiField`** (validated field by field, so they can hold enums) instead of `FfiPrimitive`;
   by-value records cross as `MaybeUninit<Record>` with the same ABI.
 - **Runtime configuration** (not in the spec): `taskferry_core::runtime::configure`, `TASKFERRY_WORKER_THREADS` /
@@ -260,7 +265,7 @@ a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fi
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types other than objects, objects by value / in records / callbacks / slice or `Vec` params (TFY008),
+types other than objects, `bool` slice / `Vec` elements, objects by value / in records / callbacks / slice or `Vec` params (TFY008),
 `Option<Vec<Arc<T>>>`, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
 types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable

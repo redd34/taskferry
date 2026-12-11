@@ -5,48 +5,10 @@ using System.Threading.Tasks.Sources;
 namespace Taskferry.Runtime;
 
 /// <summary>
-/// Pull-based cursor over a Rust <c>Stream</c>. Each <see cref="MoveNextAsync"/> asks Rust
-/// for exactly one item (backpressure); <see cref="DisposeAsync"/> drops the Rust stream
-/// immediately. No <see cref="Task"/> is allocated per item (reusable <see cref="IValueTaskSource{T}"/>),
-/// and one GCHandle serves every pull. An item the stream already has ready is delivered
-/// synchronously (Rust polls it on the calling thread), so <see cref="MoveNextAsync"/> often
-/// returns a completed <see cref="ValueTask{T}"/>. Like any enumerator, it must not be used concurrently.
-/// </summary>
-public sealed unsafe class RustAsyncEnumerator<TNative, T, TConv> : RustStreamEnumerator<T>
-    where TNative : unmanaged
-    where TConv : IFfiConverter<TNative, T>
-{
-    /// <param name="cursor">Pointer returned by a generated stream-open shim; ownership is taken.</param>
-    public RustAsyncEnumerator(RustLibrary library, nint cursor, CancellationToken cancellationToken)
-        : base(library, cursor, cancellationToken) { }
-
-    private protected override void Pull() => Cursor.Next(this);
-
-    private protected override Exception? Deliver(void* outcome, bool disposed, out bool hasItem)
-    {
-        // SAFETY: Rust passes a pointer to a live FfiOutcome<TNative> for the
-        // duration of the callback; we copy it out before returning.
-        FfiOutcome<TNative> result = *(FfiOutcome<TNative>*)outcome;
-        hasItem = result.IsOk != 0;
-        if (disposed)
-        {
-            // Nobody will read Current any more: return the item (or error message) to Rust.
-            if (hasItem) FreeNative(ref result.Value);
-            else result.Err.Free();
-            hasItem = false;
-            return null;
-        }
-        if (hasItem) Current = TConv.Convert(result.Value);
-        else if (result.Err.Code != (int)RustErrorCode.EndOfStream) return result.Err.ToException(CancellationToken);
-        else result.Err.Free();
-        return null;
-    }
-}
-
-/// <summary>
-/// <see cref="RustAsyncEnumerator{TNative, T, TConv}"/> that moves several items per native round
-/// trip into a native buffer; <see cref="RustStreamEnumerator{T}.MoveNextAsync"/> serves buffered
-/// items without calling Rust. A pull waits only for its first item; the rest are items the stream
+/// Pull-based cursor over a Rust <c>Stream</c> (the enumerator behind generated stream methods). Each
+/// native pull moves up to <see cref="BatchSize"/> items into a native buffer, and
+/// <see cref="RustStreamEnumerator{T}.MoveNextAsync"/> serves buffered items without calling Rust;
+/// <see cref="RustStreamEnumerator{T}.DisposeAsync"/> drops the Rust stream immediately. A pull waits only for its first item; the rest are items the stream
 /// already had ready (bounded prefetch, so backpressure still holds).
 /// </summary>
 /// <remarks>
@@ -284,30 +246,15 @@ public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEn
 /// <summary>Owns the Rust <c>FfiStreamCursor</c>.</summary>
 internal sealed unsafe class RustStreamCursor(RustLibrary library, nint cursor) : RustSafeHandle(cursor)
 {
-    public void Next(RustCallContext context)
-    {
-        bool addedRef = false;
-        try
-        {
-            DangerousAddRef(ref addedRef); // throws ObjectDisposedException after DisposeAsync
-            // SAFETY: the ref taken above keeps the cursor alive for this call;
-            // Rust fires the callback exactly once for the BeginCall made here.
-            library.StreamNext(handle, context.BeginCall(), RustTaskBridge.Callback);
-        }
-        finally
-        {
-            if (addedRef) DangerousRelease();
-        }
-    }
-
     public void NextBatch<T>(RustCallContext context, T* buffer, int max) where T : unmanaged
     {
         bool addedRef = false;
         try
         {
             DangerousAddRef(ref addedRef);
-            // SAFETY: as in Next; `buffer` holds `max` items and the enumerator neither reads nor
-            // frees it until the callback has fired.
+            // SAFETY: the ref taken above keeps the cursor alive for this call; Rust fires the
+            // callback exactly once for the BeginCall made here. `buffer` holds `max` items and the
+            // enumerator neither reads nor frees it until the callback has fired.
             library.StreamNextBatch(handle, buffer, (nuint)max, context.BeginCall(), RustTaskBridge.Callback);
         }
         finally

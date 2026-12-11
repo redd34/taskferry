@@ -102,27 +102,14 @@ Miri covers `taskferry-core`'s tests only, not the macro-generated shims or the 
 The macro sees one item at a time, so returning a struct exported by a different library compiles in Rust and is
 reported only when the C# generator runs (TFY006). (Streams of exported objects are now supported.)
 
-### B23 — Delegates can still run after `ProcessExit`
-B17's fix skips callback *releases* after `AppDomain.ProcessExit`; Rust can still *invoke* a `Callback` / `Func`
-delegate from a Tokio thread while .NET shuts down. B15 (a callback blocks the calling Rust thread) applies to
-`Func` exactly as to `Callback`.
-
 ### B24 — A stream batch aborted after it was filled leaks its items (shutdown only)
 `crates/taskferry-core/src/stream_bridge.rs`, slow-path batch work: if the Tokio task is aborted (runtime shutdown)
 after `fill` wrote items into the batch, the guard reports aborted and those items are never freed.
-
-### B25 — Lowering `MaxPooledContexts` does not free idle contexts
-Contexts already idle in a pool are trimmed only as they are rented and returned, so an idle process never gives
-the memory back after the bound is lowered. Pool statistics are still summed over all signatures.
 
 ### B26 — .NET threads stay inside the Tokio context after their first call
 A .NET thread outside any Tokio context enters the runtime once and stays entered (a wave-3 hot-path win, about
 10 ns per sync call). `Handle::try_current()` therefore succeeds on such threads afterwards, and each one holds one
 runtime-handle reference until it exits.
-
-### B27 — A user type named `Func` or `Callback` cannot be a parameter
-`crates/taskferry-macros/src/parser.rs` (`NOT_NAMED`) treats those names as the callback types, so a
-`#[dotnet_export]` record or enum with either name is not accepted as a parameter.
 
 ### B28 — An identical exported item generated twice passes the duplicate-name check
 The B21 check treats an identical fragment as a re-expansion of the same item, so one `macro_rules!` that defines
@@ -135,6 +122,9 @@ crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macro
 
 | Bug | Fix | Covered by |
 |---|---|---|
+| B23: Rust could still call a `Callback` / `Func` delegate (from a Tokio thread) while .NET shut down after `AppDomain.ProcessExit` | Once `RustCallbacks.ShutdownStarted` is set, generated `Callback` trampolines return without calling the delegate and `Func` trampolines return an error (`RustCallbacks.RefuseAfterExit`, text `ProcessExitingMessage`) that Rust sees as `Err(CallbackError)`. Same limit as B17: a call that reaches a trampoline after the runtime stopped running managed code cannot be intercepted. (B15, a delegate blocks the Rust thread that calls it, applies to `Func` as to `Callback` and stays open.) | `CallbackTests.DelegatesAreNotCalledAfterProcessExit`; generator `Callbacks_MapToActions_WithOneTrampolinePerShape`, `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` |
+| B25: lowering `RustTaskBridge.MaxPooledContexts` freed idle pooled contexts only as calls rented and returned them, so an idle process kept the memory | Each pool registers a trim function on first use; the setter releases the idle contexts above the new bound at once (counted in `PoolStats.ContextsTrimmed`). Pool statistics are still summed over all signatures | `RuntimeConfigTests.LoweringMaxPooledContexts_TrimsIdleContextsAtOnce` |
+| B27: a `#[dotnet_export]` record or enum named `Func` or `Callback` was not accepted as a parameter | The parser treats `Callback` / `Func` as the callback types only with generic arguments (`Callback<..>`); a bare name is an ordinary record / enum | trybuild run-pass `named_like_callbacks`; generator `TypesNamedFuncOrCallback_AreOrdinaryParameters` |
 | B21: two exported types with the same bare name in one library could bind to the wrong C# type (the generator's type table kept the last one), and same-named exports in different modules of one crate overwrote each other's manifest fragment | The manifest names types by their bare Rust name (a proc macro cannot see module paths), so a clash is now a hard error instead of a guess. Generator: any two records / enums / structs of one library sharing a name (any crate, namespace or kind) report **TFY009** naming each, and neither the types nor any member using them is generated (no TFY006 noise for those members). Macro: records, enums and structs share one fragment stem per name (`{name}.type`), and a stem claimed again in the same rustc process with different content (another type, or a free function of the same name) is a `compile_error!` on the second item, also under `cargo check`; re-expanding the same item is not an error. The check is skipped outside rustc (rust-analyzer's long-lived proc-macro server expands edited items and other crates in one process) | `SameNameInTwoNamespaces_ReportsTfy009_AndBindsNothingThatUsesIt`, `SameNameAcrossKindsAndCrates_ReportsTfy009`; `codegen_meta::tests::same_stem_with_other_content_is_a_clash`; trybuild `duplicate_type_name` |
 | B17: callbacks could be released (their `GCHandle` freed) while .NET shut down | `RustCallbacks` sets a flag on `AppDomain.ProcessExit`; the release entry point is a no-op from then on (the handle is left to process exit). Limit: a release that reaches the trampoline after the runtime has stopped running managed code at all cannot be intercepted from .NET; the test sets the flag directly, as a real exit cannot be observed in-process | `CallbackTests.ReleaseAfterProcessExit_IsANoOp` |
 | B16 (part): `SetBacktraceCapture` could not be undone; `RustFfiException.ToString()` appended the whole Rust backtrace | `ResetBacktraceCapture()` / `reset_backtrace_capture` return capture to the environment default; `ToString()` keeps the first 20 lines (`BacktraceLinesInToString`) plus a count of the rest, `RustBacktrace` keeps all of it | `panic::tests::backtrace_capture_can_be_reset_to_the_environment_default`; `ErrorReportingTests.ToString_CapsTheRustBacktrace_ButRustBacktraceKeepsAllOfIt`, `Backtrace_IsCapturedOnlyWhenEnabled_AndFreed` |
