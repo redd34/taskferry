@@ -439,7 +439,7 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
             {
                 // E.g. a user MemoryManager.Unpin that throws: report it, and still return
                 // whatever Rust handed over so nothing leaks.
-                if (result.IsOk != 0) FreeNative(ref result.Value);
+                if (result.IsOk != 0) DiscardValue(ref result.Value);
                 else result.Err.Free();
             }
             else if (result.IsOk != 0)
@@ -464,6 +464,15 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
         }
         if (error is null) _core.SetResult(value);
         else _core.SetException(error);
+    }
+
+    /// <summary>Releases a successful result that cannot be delivered.</summary>
+    private static void DiscardValue(ref TNative value)
+    {
+        // An exported object (a JIT-time constant check): its handle is a strong reference
+        // that only the generated wrapper knows how to release, so wrap it and dispose it.
+        if (typeof(RustSafeHandle).IsAssignableFrom(typeof(T))) (TConv.Convert(value) as IDisposable)?.Dispose();
+        else FreeNative(ref value);
     }
 
     public T GetResult(short token)

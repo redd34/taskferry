@@ -1,4 +1,4 @@
-error: stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` instead of borrowed parameters
+error: stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` instead of borrowed parameters
   --> tests/ui/stream_str_slice_param.rs:10:18
    |
 10 |     pub fn words(&self, words: &[&str]) -> impl Stream<Item = RustResult<u32>> {

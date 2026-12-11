@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `next-wave`. Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave3-objects`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 33, `taskferry-macros` 8, `taskferry-example` 8) | 49 | 48 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 34, `taskferry-macros` 8, `taskferry-example` 8) | 50 | 49 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 25 compile-fail + 3 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 84 | 84 |
-| `Taskferry.Tests` on net9.0 | 84 | 84 |
-| `Taskferry.Generator.Tests` | 46 | 46 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 29 compile-fail + 4 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 93 | 93 |
+| `Taskferry.Tests` on net9.0 | 93 | 93 |
+| `Taskferry.Generator.Tests` | 49 | 49 |
 | Quick-start sample (`samples/QuickStart`) | 1 | 1 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -60,7 +60,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (49)
+## Rust unit tests (50)
 
 | Test | Verifies |
 |---|---|
@@ -70,6 +70,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `memory::tests::option_values_and_bool_validation` | `FfiOption` encoding; bytes other than 0 / 1 are rejected as `bool` |
 | `memory::slice_tests::borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null` | `FfiReadOnlySlice::borrow` (S3) |
 | `memory::slice_tests::borrow_str_validates_utf8` | `borrow_str` rejects invalid UTF-8 |
+| `memory::slice_tests::object_handles_borrow_clone_and_return` | `borrow_object` / `clone_object` reject null and take strong references correctly; `Arc<T>` returns |
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
@@ -128,14 +129,16 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
 `blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
-`callback_unsupported_arg`, `enum_with_fields`, `enum_without_repr`, `lifetime_generic`, `misplaced_namespace`,
-`mut_self`, `non_copy_record`, `not_exported_type`, `old_blocking_marker`, `option_borrowed`, `packed_record`,
-`record_bool_field`, `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`,
-`static_slice_param`, `static_str_param`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
+`callback_unsupported_arg`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
+`misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `old_blocking_marker`,
+`option_borrowed`, `packed_record`, `record_bool_field`, `ref_to_record`, `reserved_param_name`,
+`self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
+`stream_borrowed_object`, `stream_str_slice_param`, `unknown_helper`, `unsupported_type`.
 
-`crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`.
+`crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
+(object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors).
 
-## .NET tests — `Taskferry.Tests` (84, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (93, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -225,6 +228,19 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `SkippedMethods_AreNotBound` | `#[taskferry(skip)]` |
 | `ArcSelfStream_OutlivesDispose` | A `self: Arc<Self>` stream keeps the object alive after `Dispose` |
 
+### ObjectSurfaceTests (8)
+
+| Test | Verifies |
+|---|---|
+| `ObjectReturns_SyncAsyncOptionalAndFreeFunction` | Exported objects returned from sync / async methods, `-> Self` methods and free functions; Rust objects freed on `Dispose` |
+| `ObjectReturns_ErrorsBecomeExceptionsWithoutLeaking` | `RustResult<Object>` errors (sync and async) throw `RustFfiException`, nothing leaks |
+| `SharedArcObjects_RegisterAndFind` | `Arc<T>` parameters keep a Rust-side reference; `Option<Arc<T>>` returns share one Rust object between wrappers |
+| `ObjectParameters_SyncAndAsync` | `&T` / `&Self` parameters on sync and async methods and free functions |
+| `DisposingArgumentsMidFlight_KeepsRustStateAlive` | Disposing object arguments while 21 async calls are in flight: the calls finish with live state, then the objects drop |
+| `DisposedArguments_ThrowObjectDisposedException` | Disposed arguments (and `this`) throw `ObjectDisposedException` before any native work, `null` throws `ArgumentNullException`; no handle leaks |
+| `AsyncConstructors_SuccessErrorAndCancellation` | `CreateAsync` / `OpenAsync`: success, Rust error, cancellation (pending and pre-cancelled) |
+| `UnobservedObjectResults_AreReleasedByTheFinalizer` | Undisposed returned objects are freed by the SafeHandle finalizer |
+
 ### ErrorReportingTests (8: 7 methods, one theory with 2 cases)
 
 | Test | Verifies |
@@ -280,7 +296,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (46)
+## Generator tests — `Taskferry.Generator.Tests` (49)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -303,11 +319,13 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `TypeNamedLikeItsNamespace_ReportsTfy005` | TFY005 |
 | `UnknownType_ReportsTfy006_AndSkipsOnlyThatMember` | TFY006 |
 | `DuplicateType_ReportsTfy007` | TFY007 |
-| `MalformedManifest_ReportsTfy001WithLocation` (8 cases) | Truncated / invalid JSON, wrong manifest version (versions before 4 are rejected), missing fields |
+| `MalformedManifest_ReportsTfy001WithLocation` (9 cases) | Truncated / invalid JSON, wrong manifest version (versions other than 5 are rejected), missing fields |
 | `Callbacks_MapToActions_WithOneTrampolinePerShape` | `Callback<A>` to `Action<..>`; one trampoline per shape; `ThrowIfNull` before the first handle is allocated |
 | `CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline` | TFY006 for a callback argument that is not exported |
 | `StringArrays_AreSpansOrArrays_EncodedForTheCallOnly` | `ReadOnlySpan<string>` / `string[]` lowering |
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
+| `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
+| `Objects_ByValueOrAsStreamItems_AreReported` | Objects by value, in `Option` parameters, callbacks and records (TFY006) and as stream items (TFY008) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
 ## NativeAOT smoke test (2)

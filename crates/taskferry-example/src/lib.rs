@@ -5,6 +5,7 @@ mod diag_ops;
 mod error_ops;
 mod hardening_ops;
 mod hf_tokenizer;
+mod object_ops;
 mod perf_ops;
 mod stress_ops;
 mod types_ops;

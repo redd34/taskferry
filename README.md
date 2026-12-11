@@ -187,7 +187,9 @@ from async calls, or bindings produced entirely inside the normal `cargo build` 
 | `#[repr(C)] #[derive(Clone, Copy)]` record | `struct` with the same layout (by value; in `&[T]` / `Vec<T>`) | same |
 | fieldless enum with `#[repr(u8 / i32 / …)]` | `enum` with the same underlying type and values (out-of-range values are an error) | same |
 | `RustResult<T>` | throws `RustFfiException` on `Err` | faulted `ValueTask` |
-| `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | — |
+| `Self` / `RustResult<Self>` (no receiver) | static factory (`new` → `Create`) | `async fn` → `static ValueTask<T>` (`new` → `CreateAsync`, `open` → `OpenAsync`) |
+| `#[dotnet_export]` struct `T` / `Arc<T>` return (also in `Option` / `RustResult`) | the generated class (the caller disposes it) | `ValueTask<T>` |
+| `&T` / `Arc<T>` parameter (`T` a `#[dotnet_export]` struct) | the generated class (disposed → `ObjectDisposedException`) | same; async calls take their own reference, so the argument may be disposed mid-flight (`&T` not allowed on streams) |
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>` |
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
 
@@ -197,7 +199,8 @@ receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functio
 `#[dotnet_export]` enum (enum values coming from .NET are validated); records may contain enum fields.
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
 Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
-methods cannot take borrowed parameters. Not supported yet: `Option` of borrowed types, `bool` record fields,
+methods cannot take borrowed parameters. Exported objects cannot be stream items, record fields, `Vec` / slice
+elements or callback arguments. Not supported yet: `Option` of borrowed types, `bool` record fields,
 `&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks that return a value, and
 callbacks inside records, `Option` or return types.
 

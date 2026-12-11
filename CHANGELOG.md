@@ -17,6 +17,13 @@ First public release.
 - Types: primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>`, `Option<T>`, `#[repr(C)]` `Copy` records (C#
   sequential structs, layout checked when the library loads), fieldless enums with an explicit `#[repr(..)]`
   (incoming values validated), `Vec<String>` returns as `string[]`, `self: Arc<Self>` receivers.
+- Exported objects across the boundary: a `#[dotnet_export]` struct `T` / `Arc<T>` can be returned (also as
+  `Option<..>`, `RustResult<..>`, from `async fn` and free functions) and becomes the generated SafeHandle class;
+  `&T` / `Arc<T>` parameters take the generated class (AddRef'd for the call, `ObjectDisposedException` when
+  disposed; async calls clone the `Arc` before returning, so disposing the argument mid-flight is safe). Async
+  constructors: an `async fn` without receiver returning `Self` / `RustResult<Self>` becomes
+  `static ValueTask<T> NameAsync(.., CancellationToken)` (`new` → `CreateAsync`). Manifest version 5;
+  `taskferry_core::FfiObject`; diagnostic TFY008 (object used as a stream item).
 - `&[&str]` / `Vec<String>` parameters (`ReadOnlySpan<string>`; `string[]` on stream methods); enums as record
   fields and as `&[T]` / `Vec<T>` elements, validated when they come from .NET.
 - `Callback<A>` parameters: .NET `Action<..>` delegates that Rust can store, clone and call from any thread,
@@ -40,7 +47,7 @@ First public release.
   `<Library>Functions`); `#[taskferry(skip)]`; `#[taskferry(blocking)]` runs an async body on Tokio's blocking pool.
 - Roslyn source generator (`Taskferry.Generator`) and MSBuild targets: one `TaskferryCargoTargetDir` property adds
   the bindings manifest and copies the native library to build and publish output, NativeAOT included.
-  `TaskferryLibrary`, `TaskferryNamespace` and `TaskferryManifest` properties; diagnostics TFY001–TFY007.
+  `TaskferryLibrary`, `TaskferryNamespace` and `TaskferryManifest` properties; diagnostics TFY001–TFY008.
 - `Taskferry.Runtime` depends on `Taskferry.Generator`, so one `PackageReference` is enough.
 - Opt-in packing of native libraries into `runtimes/<rid>/native/` of a library's own NuGet package
   (`TaskferryPackRids` or `TaskferryNativeAsset` items), with a TASKFERRY003 error for missing files.

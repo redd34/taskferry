@@ -35,7 +35,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private const string Callback = "delegate* unmanaged[Cdecl]<nint, void*, void>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
-    private const int ManifestVersion = 4;
+    private const int ManifestVersion = 5;
 
     internal static readonly DiagnosticDescriptor InvalidManifest = new(
         "TFY001", "Invalid taskferry manifest", "Could not generate bindings from '{0}': {1}",
@@ -63,7 +63,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     internal static readonly DiagnosticDescriptor UnknownType = new(
         "TFY006", "Type without bindings",
-        "'{0}' uses the type '{1}', which is not a #[dotnet_export] record or enum of the same native library, so it is not bound",
+        "'{0}' uses the type '{1}', which is not a #[dotnet_export] record or enum of the same native library, so it is not bound (exported objects can only be returned, or passed as &T / Arc<T>)",
         "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     internal static readonly DiagnosticDescriptor DuplicateType = new(
@@ -71,11 +71,19 @@ public sealed class BindingGenerator : IIncrementalGenerator
         "'{0}' maps to the C# type '{1}', which is already generated; rename it in Rust or move it with #[dotnet_export(namespace = \"..\")]",
         "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
+    internal static readonly DiagnosticDescriptor UnsupportedObjectUse = new(
+        "TFY008", "Exported object used where it is not supported",
+        "'{0}' is not bound: {1}",
+        "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
     /// <summary>A manifest type name that is neither a primitive nor a record / enum of the library.</summary>
     private sealed class UnknownTypeException(string type) : Exception(type)
     {
         public string Type { get; } = type;
     }
+
+    /// <summary>An exported object (opaque struct) where only records / enums / primitives work.</summary>
+    private sealed class UnsupportedObjectException(string reason) : Exception(reason);
 
     /// <summary>Members of <c>object</c>: a generated member with one of these names would hide it.</summary>
     private static readonly HashSet<string> ObjectMembers = new(StringComparer.Ordinal)
@@ -148,7 +156,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     private static bool Flag(Dictionary<string, object?> o, string key) => o.TryGetValue(key, out var v) && v is true;
 
-    /// <summary>A record or enum the bindings can name in signatures.</summary>
+    /// <summary>A record, enum or exported object (<c>struct</c>) the bindings can name in signatures.</summary>
     private sealed class NamedType(string kind, string fullName)
     {
         public string Kind { get; } = kind;
@@ -215,7 +223,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             string header = $"{Header}\nusing {Native} = global::{nativeClass};";
 
             var types = new Dictionary<string, NamedType>(StringComparer.Ordinal);
-            foreach (var e in library.Where(e => Str(e, "kind") is "record" or "enum"))
+            foreach (var e in library.Where(e => Str(e, "kind") is "record" or "enum" or "struct"))
             {
                 types[Str(e, "name")] = new NamedType(Str(e, "kind"), $"global::{NamespaceOf(e)}.{Str(e, "name")}");
             }
@@ -254,6 +262,18 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     {{Doc(Str(s, "doc"), "")}}public sealed partial class {{name}} : {{Rt}}RustSafeHandle
                     {
                         private {{name}}(nint handle) : base(handle) { }
+
+                        /// <summary>Wraps a handle Rust returned (a new strong reference, owned by the wrapper).</summary>
+                        internal readonly struct __TaskferryConverter : {{Rt}}IFfiConverter<nint, global::{{ns}}.{{name}}>
+                        {
+                            public static global::{{ns}}.{{name}} Convert(nint handle) => new(handle);
+                        }
+
+                        /// <summary>Wraps an optional handle Rust returned.</summary>
+                        internal readonly struct __TaskferryOptionConverter : {{Rt}}IFfiConverter<{{Rt}}FfiOption<nint>, global::{{ns}}.{{name}}?>
+                        {
+                            public static global::{{ns}}.{{name}}? Convert({{Rt}}FfiOption<nint> value) => value.HasValue != 0 ? new(value.Value) : null;
+                        }
 
                         protected override unsafe bool ReleaseHandle()
                         {
@@ -379,7 +399,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         foreach (var method in methods)
         {
             string kind = Str(method, "kind"), rust = $"{cls}::{Str(method, "name")}";
-            string member = MemberName(Str(method, "name"), kind);
+            string member = MemberName(Str(method, "name"), kind, Str(method, "ret") == cls && !Flag(method, "has_self"));
             string? clash =
                 reserved.Contains(member) ? "is a SafeHandle/object member it would hide" :
                 member == cls ? "is the class name" :
@@ -401,6 +421,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
             catch (UnknownTypeException e)
             {
                 spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, rust, e.Type));
+                continue;
+            }
+            catch (UnsupportedObjectException e)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedObjectUse, location, rust, e.Message));
                 continue;
             }
             body.Append(sb);
@@ -561,6 +586,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
         // Delegate handles: allocated last before the native call, freed if it never starts.
         var cbAllocs = new List<string>();
         var cbFrees = new List<string>();
+        // Object arguments: (parameter, AddRef flag local).
+        var objectRefs = new List<(string Param, string Flag)>();
         if (hasSelf)
         {
             args.Add("this.handle"); // `this.`: a parameter named `handle` must not shadow it
@@ -591,6 +618,18 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 nativeParams.Add("nint");
                 nativeParams.Add(Callback);
                 nativeParams.Add("delegate* unmanaged[Cdecl]<nint, void>");
+            }
+            else if (Generic(type, "ref") is { } objectName)
+            {
+                // `&T` / `Arc<T>` of an exported object: the wrapper's handle, AddRef'd for the native
+                // call (a disposed argument throws ObjectDisposedException before Rust sees it).
+                // Async shims take their own Arc reference before returning.
+                string objectType = ObjectType(objectName, types) ?? throw new UnknownTypeException(objectName);
+                decls.Add($"{objectType} {n}");
+                pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
+                objectRefs.Add((n, $"{local}_ref"));
+                args.Add($"{n}.DangerousGetHandle()");
+                nativeParams.Add("nint");
             }
             else if (type is "slice<str>" or "vec<string>")
             {
@@ -648,8 +687,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
         }
 
         (string Native, string Managed, string Conv) r = ReturnType(ret, cls, types);
+        if (kind == "stream" && (ObjectType(ret, types) ?? (OptionInner(ret) is { } o ? ObjectType(o, types) : null)) is not null)
+            throw new UnsupportedObjectException($"stream items cannot be exported objects ('{ret}'); return them from a method instead");
 
-        string member = MemberName(name, kind);
+        string member = MemberName(name, kind, ret == cls && !hasSelf);
         // A Rust parameter may itself be called `cancellation_token`.
         string ct = decls.Any(d => d.EndsWith(" @cancellationToken", StringComparison.Ordinal))
             ? "__tfy_cancellationToken"
@@ -659,10 +700,14 @@ public sealed class BindingGenerator : IIncrementalGenerator
         string doc = Doc(Str(m, "doc"), "    ");
         string pre = string.Concat(pres.Select(s => $"        {s}\n"));
         string fix = string.Concat(fixeds.Select(s => $"            {s}\n"));
-        // SafeHandle ref-count: the Rust object cannot be freed during the native call.
-        string addRef = hasSelf ? "bool __tfy_ref = false;\n        " : "";
-        string enter = hasSelf ? "\n            DangerousAddRef(ref __tfy_ref);" : "";
-        string release = hasSelf ? "if (__tfy_ref) DangerousRelease();" : "";
+        // SafeHandle ref-count: the Rust objects (this and object arguments) cannot be freed
+        // during the native call; a closed one throws ObjectDisposedException here.
+        string addRef = (hasSelf ? "bool __tfy_ref = false;\n        " : "")
+            + string.Concat(objectRefs.Select(o => $"bool {o.Flag} = false;\n        "));
+        string enter = (hasSelf ? "\n            DangerousAddRef(ref __tfy_ref);" : "")
+            + string.Concat(objectRefs.Select(o => $"\n            {o.Param}.DangerousAddRef(ref {o.Flag});"));
+        string release = string.Join("\n            ", (hasSelf ? new[] { "if (__tfy_ref) DangerousRelease();" } : new string[0])
+            .Concat(objectRefs.Select(o => $"if ({o.Flag}) {o.Param}.DangerousRelease();")));
         // Rust owns a delegate handle once the native call starts; nothing in the `try` can throw after that.
         string cbAlloc = string.Concat(cbAllocs.Select(s => $"{s}\n        "));
         string cbFree = string.Concat(cbFrees.Select(s => $"\n            {s}"));
@@ -772,10 +817,14 @@ public sealed class BindingGenerator : IIncrementalGenerator
             """);
     }
 
-    /// <summary>C# member name: <c>new</c> -> <c>Create</c>, async methods get an <c>Async</c> suffix.</summary>
-    private static string MemberName(string snake, string kind)
+    /// <summary>
+    /// C# member name: <c>new</c> -> <c>Create</c> (<c>CreateAsync</c> for an async constructor, i.e. an
+    /// async <c>new</c> without <c>self</c> returning its own struct), async methods get an <c>Async</c> suffix.
+    /// </summary>
+    private static string MemberName(string snake, string kind, bool constructs)
     {
         if (kind == "ctor" && snake == "new") return "Create";
+        if (kind == "async" && snake == "new" && constructs) return "CreateAsync";
         string name = Pascal(snake);
         return kind != "async" || name.EndsWith("Async", StringComparison.Ordinal) ? name : name + "Async";
     }
@@ -797,7 +846,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     /// <summary>A by-value type: a primitive, record or enum (also record fields and slice / vec elements).</summary>
     private static string ValueType(string type, Dictionary<string, NamedType> types) =>
-        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) ? t.FullName : throw new UnknownTypeException(type));
+        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) && t.Kind != "struct" ? t.FullName : throw new UnknownTypeException(type));
+
+    /// <summary>The C# class of an exported object (<c>#[dotnet_export]</c> opaque struct), else null.</summary>
+    private static string? ObjectType(string type, Dictionary<string, NamedType> types) =>
+        types.TryGetValue(type, out var t) && t.Kind == "struct" ? t.FullName : null;
 
     private const string MemoryOwner = "global::System.Buffers.IMemoryOwner";
 
@@ -812,6 +865,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
             case "self": return ("nint", cls, "");
             case "vec<string>": return ($"{Rt}FfiOwnedSlice", "string[]", $"{Rt}StringArrayConverter");
         }
+        // Exported objects: Rust hands over a new strong reference, owned by the wrapper.
+        if (ObjectType(ret, types) is { } obj) return ("nint", obj, $"{obj}.__TaskferryConverter");
+        if (OptionInner(ret) is { } optional && ObjectType(optional, types) is { } optObj)
+            return ($"{Rt}FfiOption<nint>", $"{optObj}?", $"{optObj}.__TaskferryOptionConverter");
         if (OptionInner(ret) is { } inner)
         {
             string slice = $"{Rt}FfiOption<{Rt}FfiOwnedSlice>";

@@ -44,7 +44,7 @@ The source generator could not read the manifest; the message says why. Usually 
 newer or older `taskferry-macros` than the `Taskferry.Generator` you reference: keep the crate and package
 versions equal. A half-written file (build interrupted) is fixed by rebuilding the crate.
 
-### TFY002–TFY007: generator diagnostics
+### TFY002–TFY008: generator diagnostics
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -52,8 +52,9 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | TFY003 | warning | A `#[dotnet_export] impl` block has no `#[dotnet_export]` struct, so its methods are not bound |
 | TFY004 | warning | The manifest has no exports for the `TaskferryLibrary` you set (the message lists the libraries it has) |
 | TFY005 | warning | A generated type is named like a segment of its namespace (`tokenizer::Tokenizer`); set `TaskferryNamespace` or `#[dotnet_export(namespace = "..")]` |
-| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record or enum of the same library; only that member is skipped |
+| TFY006 | error | A member uses a type that is not a `#[dotnet_export]` record or enum of the same library (an exported struct by value, in an `Option` parameter, a record field or a callback argument counts too: objects are returned or passed as `&T` / `Arc<T>`); only that member is skipped |
 | TFY007 | error | Two exports map to the same C# type; rename one or move it with `namespace = ".."` |
+| TFY008 | error | An exported object (`#[dotnet_export]` struct) is used where only records / enums / primitives work (a stream item); only that member is skipped |
 
 ## Run-time errors
 

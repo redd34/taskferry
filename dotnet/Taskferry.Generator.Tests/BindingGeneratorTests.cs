@@ -72,7 +72,7 @@ public class BindingGeneratorTests
     ];
 
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":4,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":5,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -572,6 +572,75 @@ public class BindingGeneratorTests
         AssertClean(Run(manifest, userCode: user, taskferryNamespace: "Acme.Text"));
     }
 
+    /// <summary>Exported objects as returns and parameters, and async constructors (manifest version 5).</summary>
+    [Fact]
+    public void Objects_ReturnAndPassWrappers_AndAsyncConstructors()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using Engine e = await Engine.CreateAsync("x", ct);
+                    using Engine opened = await Engine.OpenAsync(ct);
+                    using Session s = e.Session();
+                    using Session s2 = await e.SessionAsync(1, ct);
+                    using Session? maybe = e.Find(2);
+                    using Engine fork = e.Fork();
+                    int n = e.Use(s, s2);
+                    n = await e.UseAsync(s, ct);
+                    bool same = e.Same(fork);
+                    using Session made = DemoFunctions.MakeSession();
+                    n = await DemoFunctions.TotalAsync(s, ct);
+                    await foreach (int i in e.Items(s, ct)) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                M("new", "async", self: false, ret: "Engine", ps: [("name", "string")]),
+                M("open", "async", self: false, ret: "Engine"),
+                M("session", ret: "Session"),
+                M("session_async", "async", ret: "Session", ps: [("id", "u32")]),
+                M("find", ret: "option<Session>", ps: [("id", "u32")]),
+                M("fork", ret: "Engine"),
+                M("use", ret: "i32", ps: [("a", "ref<Session>"), ("b", "ref<Session>")]),
+                M("use_async", "async", ret: "i32", ps: [("a", "ref<Session>")]),
+                M("same", ret: "bool", ps: [("other", "ref<Engine>")]),
+                M("items", "stream", ret: "i32", ps: [("s", "ref<Session>")])),
+            Struct("Session"),
+            Function(M("make_session", self: false, ret: "Session")),
+            Function(M("total_async", "async", self: false, ret: "i32", ps: [("s", "ref<Session>")]))), userCode: user);
+        AssertClean(r);
+        // The wrapper owns the returned handle; arguments are AddRef'd for the native call.
+        Assert.Contains("RustTaskContext<nint, global::Demo.Session, global::Demo.Session.__TaskferryConverter>", r.Source);
+        Assert.Contains("@a.DangerousAddRef(ref __p_a_ref);", r.Source);
+        Assert.Contains("if (__p_a_ref) @a.DangerousRelease();", r.Source);
+        Assert.Contains("@a.DangerousGetHandle()", r.Source);
+        Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(@a);", r.Source);
+    }
+
+    [Fact]
+    public void Objects_ByValueOrAsStreamItems_AreReported()
+    {
+        var r = Run(Manifest(
+            Struct("Engine"), Struct("Session"),
+            Impl("Engine", "demo", Ctor,
+                M("take", ps: [("s", "Session")]),
+                M("opt", ps: [("s", "option<Session>")]),
+                M("sessions", "stream", ret: "Session"),
+                M("each", ps: [("cb", "callback<Session>")]),
+                M("add")),
+            Record("Holder", fields: [("s", "Session")])));
+        Assert.Equal(["TFY006", "TFY006", "TFY006", "TFY006", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id).Order());
+        Assert.Contains("stream items cannot be exported objects", r.GeneratorDiagnostics.Single(d => d.Id == "TFY008").GetMessage());
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.Contains(" Add()", r.Source);
+        Assert.DoesNotContain("Sessions(", r.Source);
+    }
+
     [Fact]
     public void UnknownType_ReportsTfy006_AndSkipsOnlyThatMember()
     {
@@ -594,13 +663,14 @@ public class BindingGeneratorTests
     }
 
     [Theory]
-    [InlineData("""{"version":4,"entries":[""", "truncated")]
-    [InlineData("""{"version":4,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":5,"entries":[""", "truncated")]
+    [InlineData("""{"version":5,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
-    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 4)")]
-    [InlineData("""{"version":4,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":4,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 5)")]
+    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 5)")]
+    [InlineData("""{"version":5,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":5,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

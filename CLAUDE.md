@@ -134,11 +134,11 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `next-wave` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (49 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 25 compile-fail and 3 run-pass cases), `Taskferry.Tests` 84/84 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 46/46, quick-start sample, NativeAOT publish + run on net8.0 and
-net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day, locally: `./scripts/miri.sh` passes
+Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3-objects` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+.NET 8 runtime): Rust workspace tests (50 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 29 compile-fail and 4 run-pass cases), `Taskferry.Tests` 93/93 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 49/49, quick-start sample, NativeAOT publish + run on net8.0 and
+net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day, locally on `next-wave` (not rerun on `wave3-objects`): `./scripts/miri.sh` passes
 (Tree + Stacked Borrows on aarch64-apple-darwin, Tree Borrows on i686-unknown-linux-gnu and i686-pc-windows-msvc;
 core: 30 passed, 3 ignored) and `./scripts/asan.sh` passes (84/84 under ASan). The Linux ASan and win-x86 CI jobs
 in `.github/workflows/assurance.yml` have not run yet.
@@ -154,6 +154,8 @@ in `.github/workflows/assurance.yml` have not run yet.
   `Callback<A>` parameters, `&[&str]` / `Vec<String>` parameters, enums in records and slices (manifest 4);
   configurable Tokio runtime, `RustDiagnostics` with opt-in leak tracking, growable context pool; Miri / ASan /
   32-bit assurance (`docs/ASSURANCE.md`); tokenizer showcase vs Microsoft.ML.Tokenizers (`docs/SHOWCASE.md`)
+- [x] Wave 3 objects (branch `wave3-objects`): exported objects as returns and `&T` / `Arc<T>` parameters, async
+  constructors (manifest 5); gate: `ObjectSurfaceTests`
 
 ### Deviations from this spec (deliberate)
 
@@ -192,7 +194,7 @@ in `.github/workflows/assurance.yml` have not run yet.
   opt-in `RustDiagnostics.TrackLeaks` reports them with their creation stack but does not free them.
   Pins are ref-counted, so disposing an owner that an async call still has pinned defers the free.
 - **The manifest is not `target/taskferry-bindings.json`.** It is written only by real builds, next to the
-  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 4), merged from
+  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 5), merged from
   per-crate fragments. Symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>`.
 - **ABI handshake:** `taskferry_abi_version` (ABI 3) is checked when `RustLibrary` loads a library.
 - **Callbacks** (not in the spec): a `Callback<A>` parameter lowers to `(state, call, release)`: a `GCHandle` to the
@@ -217,10 +219,14 @@ in `.github/workflows/assurance.yml` have not run yet.
 Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive, record or enum),
 `&[&str]` / `Vec<String>` (`ReadOnlySpan<string>`; `string[]` on streams, where `&[&str]` is rejected), `Option<T>`
 (T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `#[dotnet_export]` records and enums by value,
-`Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those).
+`Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those),
+`&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
+one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams).
 Returns:
-the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), each optionally in
-`RustResult<_>`; `impl Stream<Item = RustResult<T>>`. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
+the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
+`T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), each optionally in
+`RustResult<_>`; `impl Stream<Item = RustResult<T>>` (not of objects: TFY008). Async constructors: an `async fn`
+without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/records/enums (no `bool` fields; C# sequential struct, layout checked at load). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs

@@ -24,9 +24,11 @@ Status of the four phases and the deliberate deviations from the original spec a
 ## Features
 
 - **F1 — More types.** Done: `Option<T>`, `#[repr(C)]` records, fieldless enums, `Vec<String>`
-  returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices. Open: opaque exported structs as
-  parameters / returns of other methods, `Option` of borrowed types, `bool` record fields, `&mut self` (via a lock),
-  async constructors.
+  returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, exported objects as returns
+  (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
+  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool`
+  record fields, `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
+  objects in callbacks.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by

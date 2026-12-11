@@ -42,7 +42,10 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 /// 3: records, enums, free functions, `namespace`, `option<..>` / `vec<string>` / named types.
 /// 4: `callback<..>`, `slice<str>` and `vec<string>` parameters, enums as record fields and
 ///    slice / vec elements.
-const VERSION: u32 = 4;
+/// 5: exported objects: `ref<Struct>` parameters (`&T` / `Arc<T>`), struct names as return
+///    types (also inside `option<..>`), and `async` methods without `self` returning their own
+///    struct (async constructors).
+const VERSION: u32 = 5;
 
 /// What we learned from rustc's command line.
 #[derive(Debug, PartialEq)]

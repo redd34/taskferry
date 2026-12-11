@@ -5,6 +5,7 @@
 //! then requires `FfiValue` / `FfiField` of it, which only those exports implement.
 
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
@@ -68,7 +69,15 @@ pub enum Ty {
         arg: Box<Type>,
     },
     Handle,
-    /// A `#[dotnet_export]` record or enum, passed by value.
+    /// `&T` / `Arc<T>` of a `#[dotnet_export]` opaque struct (a parameter). `ty` is `T`
+    /// (`Self` resolved to the struct); `arc`: the callee takes its own strong reference.
+    Object {
+        name: String,
+        ty: Box<Type>,
+        arc: bool,
+    },
+    /// A `#[dotnet_export]` record or enum, passed by value; as a return type also an opaque
+    /// struct (`T` or `Arc<T>`), which the macro cannot tell apart (the C# generator can).
     Named(String, Box<Type>),
     /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type.
     Option(Box<Ty>),
@@ -93,6 +102,7 @@ impl Ty {
                 args.iter().map(Ty::schema).collect::<Vec<_>>().join(",")
             ),
             Ty::Handle => "self".into(),
+            Ty::Object { name, .. } => format!("ref<{name}>"),
             Ty::Named(n, _) => n.clone(),
             Ty::Option(t) => format!("option<{}>", t.schema()),
         }
@@ -492,6 +502,11 @@ fn parse_sig(
         Some((Some(inner), _)) => (true, Some(inner)),
         Some((None, t)) => (false, Some(t)),
     };
+    let inner = inner.map(|t| match self_name {
+        Some(n) => subst_self(t, n),
+        None => t.clone(),
+    });
+    let inner = inner.as_ref();
     let ret = match inner {
         None => Ty::Unit,
         Some(t) => ret_ty(t, self_name)?,
@@ -515,14 +530,18 @@ fn parse_sig(
             ));
         }
     }
-    if matches!(ret, Ty::Handle) {
-        if has_self || kind != Kind::Sync {
-            return Err(Error::new_spanned(
-                &sig.output,
-                "only synchronous constructors may return Self",
-            ));
+    let mut ret = ret;
+    if let (Ty::Handle, Some(name)) = (&ret, self_name) {
+        if !has_self && kind == Kind::Sync {
+            kind = Kind::Ctor;
+        } else {
+            // Async constructors and methods returning a new object of their own type:
+            // an ordinary object return.
+            ret = Ty::Named(
+                name.unraw().to_string(),
+                Box::new(syn::parse_quote_spanned!(name.span()=> #name)),
+            );
         }
-        kind = Kind::Ctor;
     }
     if kind == Kind::Stream {
         if !fallible {
@@ -531,13 +550,15 @@ fn parse_sig(
                 "stream items must be `RustResult<T>`",
             ));
         }
-        if params
-            .iter()
-            .any(|p| matches!(p.ty, Ty::Slice(_) | Ty::Str | Ty::StrSlice))
-        {
+        if params.iter().any(|p| {
+            matches!(
+                p.ty,
+                Ty::Slice(_) | Ty::Str | Ty::StrSlice | Ty::Object { arc: false, .. }
+            )
+        }) {
             return Err(Error::new_spanned(
                 &sig.inputs,
-                "stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` instead of borrowed parameters",
+                "stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` instead of borrowed parameters",
             ));
         }
     }
@@ -638,6 +659,8 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
     Ok(match (seg.ident.to_string().as_str(), arg) {
         ("bool", None) => Some(Ty::Bool),
         ("String", None) => Some(Ty::String),
+        // `Arc<T>` of an exported object (a return value; parameters are handled by `param_ty`).
+        ("Arc", Some(t)) => named(t).map(|n| Ty::Named(n, Box::new(ty.clone()))),
         ("Vec", Some(e)) if last_segment(e).is_some_and(|s| s.ident == "String") => {
             Some(Ty::VecString)
         }
@@ -685,8 +708,11 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     if is_self(ty, self_name) {
         return Err(Error::new_spanned(
             ty,
-            "exported structs cannot be passed as parameters (only `&self`)",
+            "exported objects are passed by reference: take `&Self` or `Arc<Self>`",
         ));
+    }
+    if let Some(obj) = object_param(ty, self_name)? {
+        return Ok(obj);
     }
     if let Type::Reference(r) = ty {
         if last_segment(&r.elem).is_some_and(|s| s.ident == "Callback") {
@@ -725,9 +751,73 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     parsed.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A> or a #[dotnet_export] record / enum)",
+            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> of a #[dotnet_export] struct)",
         )
     })
+}
+
+/// `&T` / `Arc<T>` where `T` is `Self` or a plain path type: an exported object argument
+/// (`FfiObject`, checked by the generated shim).
+fn object_param(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
+    let (inner, arc) = match ty {
+        Type::Reference(r) if r.mutability.is_none() => (&*r.elem, false),
+        _ => match last_segment(ty).filter(|s| s.ident == "Arc") {
+            Some(seg) => match first_type_arg(seg) {
+                Some(t) => (t, true),
+                None => return Ok(None),
+            },
+            None => return Ok(None),
+        },
+    };
+    let Some(seg) = last_segment(inner).filter(|s| s.arguments.is_none()) else {
+        return Ok(None);
+    };
+    if seg.ident == "Self" {
+        let Some(name) = self_name else {
+            return Err(Error::new_spanned(ty, "free functions cannot take `Self`"));
+        };
+        return Ok(Some(Ty::Object {
+            name: name.unraw().to_string(),
+            ty: Box::new(syn::parse_quote_spanned!(seg.ident.span()=> #name)),
+            arc,
+        }));
+    }
+    Ok(named(inner).map(|name| Ty::Object {
+        name,
+        ty: Box::new(inner.clone()),
+        arc,
+    }))
+}
+
+/// `ty` with every `Self` (also inside generic arguments) replaced by the struct's name, so
+/// the type can be named outside the impl block (in the generated shim).
+fn subst_self(ty: &Type, name: &Ident) -> Type {
+    let mut ty = ty.clone();
+    fn walk(ty: &mut Type, name: &Ident) {
+        match ty {
+            Type::Path(p) if p.qself.is_none() => {
+                if p.path.is_ident("Self") {
+                    let span = p.path.segments[0].ident.span();
+                    *ty = syn::parse_quote_spanned!(span=> #name);
+                    return;
+                }
+                for seg in &mut p.path.segments {
+                    if let PathArguments::AngleBracketed(args) = &mut seg.arguments {
+                        for arg in &mut args.args {
+                            if let GenericArgument::Type(t) = arg {
+                                walk(t, name);
+                            }
+                        }
+                    }
+                }
+            }
+            Type::Group(g) => walk(&mut g.elem, name),
+            Type::Paren(p) => walk(&mut p.elem, name),
+            _ => {}
+        }
+    }
+    walk(&mut ty, name);
+    ty
 }
 
 const CALLBACK_ARGS: &str = "callback arguments must be (), a primitive, bool, String, a #[dotnet_export] record / enum, or a tuple of 2 or 3 of those";
@@ -787,7 +877,7 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     owned_ty(ty)?.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self or a #[dotnet_export] record / enum)",
+            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>`)",
         )
     })
 }

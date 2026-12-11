@@ -1,0 +1,5 @@
+error: free functions cannot take `Self`
+ --> tests/ui/free_fn_self_param.rs:4:13
+  |
+4 | pub fn f(s: &Self) -> u32 {
+  |             ^^^^^
