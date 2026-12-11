@@ -629,9 +629,28 @@ const NOT_NAMED: &[&str] = &[
     "Rc",
     "Result",
     "RustResult",
-    "Callback",
-    "Func",
 ];
+
+/// `Callback<..>` / `Func<..>`: the callback types only with generic arguments, so a user
+/// `#[dotnet_export]` record or enum may be named `Callback` or `Func`.
+fn callback_segment(ty: &Type) -> Option<&PathSegment> {
+    last_segment(ty).filter(|s| {
+        (s.ident == "Callback" || s.ident == "Func")
+            && matches!(s.arguments, PathArguments::AngleBracketed(_))
+    })
+}
+
+/// `bool` elements have no C# mapping (a C# `bool[]` is not a Rust `[bool]`), so `&[bool]` /
+/// `Vec<bool>` get a clear error instead of the generic one.
+fn reject_bool_elem(elem: &Type) -> Result<()> {
+    if last_segment(elem).is_some_and(|s| s.ident == "bool" && s.arguments.is_none()) {
+        return Err(Error::new_spanned(
+            elem,
+            "`bool` slice / `Vec` elements are not supported; use `u8` elements (0 / 1) or a `#[dotnet_export]` record",
+        ));
+    }
+    Ok(())
+}
 
 /// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
 fn named(ty: &Type) -> Option<String> {
@@ -669,6 +688,7 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
             Some(Ty::VecString)
         }
         ("Vec", Some(e)) => {
+            reject_bool_elem(e)?;
             match elem_ty(e) {
                 Some(e) => Some(Ty::Vec(e)),
                 None => return Err(Error::new_spanned(
@@ -719,14 +739,14 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         return Ok(obj);
     }
     if let Type::Reference(r) = ty {
-        if last_segment(&r.elem).is_some_and(|s| s.ident == "Callback" || s.ident == "Func") {
+        if callback_segment(&r.elem).is_some() {
             return Err(Error::new_spanned(
                 ty,
                 "take callbacks by value (`Callback<A>` / `Func<A, R>`): it is a cheap, cloneable handle that Rust may keep",
             ));
         }
     }
-    if let Some(seg) = last_segment(ty).filter(|s| s.ident == "Callback" || s.ident == "Func") {
+    if let Some(seg) = callback_segment(ty) {
         return callback_ty(ty, seg);
     }
     let parsed = match ty {
@@ -744,7 +764,10 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
                     }
                     Some(Ty::StrSlice)
                 }
-                elem => elem_ty(elem).map(Ty::Slice),
+                elem => {
+                    reject_bool_elem(elem)?;
+                    elem_ty(elem).map(Ty::Slice)
+                }
             },
             elem => last_segment(elem)
                 .filter(|s| s.ident == "str")

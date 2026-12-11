@@ -500,6 +500,21 @@ public class BindingGeneratorTests
         Assert.True(r.Output.Emit(Stream.Null).Success);
     }
 
+    // B27: records / enums named like the callback types bind as ordinary value types.
+    [Fact]
+    public void TypesNamedFuncOrCallback_AreOrdinaryParameters()
+    {
+        var r = Run(Manifest(
+            Record("Func", fields: [("x", "u32")]),
+            Enum("Callback", "u8", variants: [("A", "1")]),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("take", ps: [("f", "Func"), ("c", "Callback"), ("cb", "callback<Func>"), ("g", "func<Callback->Func>")]))));
+        AssertClean(r);
+        Assert.Contains("public unsafe int Take(global::Demo.Func @f, global::Demo.Callback @c, global::System.Action<global::Demo.Func> @cb, global::System.Func<global::Demo.Callback, global::Demo.Func> @g)", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
     [Fact]
     public void CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline()
     {
