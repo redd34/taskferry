@@ -57,6 +57,8 @@ pub enum Ty {
     String,
     /// `&[T]` (borrowed from .NET-pinned memory)
     Slice(Elem),
+    /// `Vec<T>`; as a return type also `Vec<Arc<T>>` of an exported object (`Elem::Named` of
+    /// the object's name and `Arc<T>`).
     Vec(Elem),
     /// `Vec<String>`
     VecString,
@@ -81,7 +83,8 @@ pub enum Ty {
     /// A `#[dotnet_export]` record or enum, passed by value; as a return type also an opaque
     /// struct (`T` or `Arc<T>`), which the macro cannot tell apart (the C# generator can).
     Named(String, Box<Type>),
-    /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type.
+    /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type; as a parameter
+    /// also of an object (`Option<&T>` / `Option<Arc<T>>`, `Ty::Object`).
     Option(Box<Ty>),
 }
 
@@ -554,8 +557,12 @@ fn parse_sig(
             ));
         }
         if params.iter().any(|p| {
+            let ty = match &p.ty {
+                Ty::Option(t) => t,
+                t => t,
+            };
             matches!(
-                p.ty,
+                ty,
                 Ty::Slice(_) | Ty::Str | Ty::StrSlice | Ty::Object { arc: false, .. }
             )
         }) {
@@ -656,6 +663,9 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
     if let Some(p) = prim(ty) {
         return Ok(Some(Ty::Prim(p)));
     }
+    if let Some(e) = object_vec(ty) {
+        return Ok(Some(Ty::Vec(e)));
+    }
     let Some(seg) = last_segment(ty) else {
         return Ok(None);
     };
@@ -682,6 +692,12 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
                 return Err(Error::new_spanned(
                     inner,
                     "`Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`",
+                ));
+            }
+            if object_vec(inner).is_some() {
+                return Err(Error::new_spanned(
+                    inner,
+                    "`Option<Vec<Arc<T>>>` is not supported; return a `Vec<Arc<T>>` (empty for none)",
                 ));
             }
             match owned_ty(inner)? {
@@ -717,6 +733,32 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     }
     if let Some(obj) = object_param(ty, self_name)? {
         return Ok(obj);
+    }
+    let option_arg = last_segment(ty)
+        .filter(|s| s.ident == "Option")
+        .and_then(first_type_arg);
+    if let Some(inner) = option_arg {
+        if let Type::Reference(r) = inner {
+            if let Some(lt) = &r.lifetime {
+                return Err(Error::new_spanned(
+                    lt,
+                    "borrowed parameters must use an elided lifetime (`Option<&T>`): .NET only keeps the object alive for the call; take `Option<Arc<T>>` to keep it",
+                ));
+            }
+        }
+        // `Option<&T>` / `Option<Arc<T>>`: a nullable object argument.
+        if let Some(obj) = object_param(inner, self_name)? {
+            return Ok(Ty::Option(Box::new(obj)));
+        }
+    }
+    if object_vec(ty)
+        .or_else(|| option_arg.and_then(object_vec))
+        .is_some()
+    {
+        return Err(Error::new_spanned(
+            ty,
+            "`Vec<Arc<T>>` of exported objects is only supported as a return type (or stream item); take `&T` / `Arc<T>` parameters",
+        ));
     }
     if let Type::Reference(r) = ty {
         if last_segment(&r.elem).is_some_and(|s| s.ident == "Callback" || s.ident == "Func") {
@@ -755,7 +797,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     parsed.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> of a #[dotnet_export] struct)",
+            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> / Option<&T> / Option<Arc<T>> of a #[dotnet_export] struct)",
         )
     })
 }
@@ -791,6 +833,18 @@ fn object_param(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
         ty: Box::new(inner.clone()),
         arc,
     }))
+}
+
+/// `Vec<Arc<T>>` where `T` is a plain path type: exported objects (a return type; `FfiObject`
+/// is checked by `IntoFfi`).
+fn object_vec(ty: &Type) -> Option<Elem> {
+    let arc = last_segment(ty)
+        .filter(|s| s.ident == "Vec")
+        .and_then(first_type_arg)?;
+    let inner = last_segment(arc)
+        .filter(|s| s.ident == "Arc")
+        .and_then(first_type_arg)?;
+    named(inner).map(|n| Elem::Named(n, Box::new(arc.clone())))
 }
 
 /// `ty` with every `Self` (also inside generic arguments) replaced by the struct's name, so
@@ -918,7 +972,7 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     owned_ty(ty)?.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>`)",
+            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`)",
         )
     })
 }

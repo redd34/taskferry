@@ -53,15 +53,16 @@ public sealed unsafe class RustAsyncEnumerator<TNative, T, TConv> : RustStreamEn
 /// A buffered item stays a native value, owned by this enumerator, until <see cref="RustStreamEnumerator{T}.MoveNextAsync"/>
 /// converts it (a <c>String</c> is decoded and freed then, a <c>Vec</c> becomes its own
 /// <see cref="System.Buffers.IMemoryOwner{T}"/>). Items still buffered at <see cref="RustStreamEnumerator{T}.DisposeAsync"/>
-/// (an early break) are returned to Rust unconverted.
+/// (an early break, cancellation or an error) are returned to Rust unconverted; an exported object is
+/// wrapped and disposed, releasing its strong reference.
 /// </remarks>
 public sealed unsafe class RustBatchAsyncEnumerator<TNative, T, TConv> : RustStreamEnumerator<T>
     where TNative : unmanaged
     where TConv : IFfiConverter<TNative, T>
 {
     /// <summary>Most items per native pull: 64 for plain values, 16 for items that own Rust memory
-    /// (strings, vectors), which bounds how much a fast producer can have prefetched.</summary>
-    public static int BatchSize { get; } = OwnsMemory<TNative>() ? 16 : 64;
+    /// (strings, vectors, exported objects), which bounds how much a fast producer can have prefetched.</summary>
+    public static int BatchSize { get; } = OwnsMemory<TNative>() || IsObject<T>() ? 16 : 64;
 
     private TNative* _buffer;
     private int _index, _count;
@@ -130,7 +131,7 @@ public sealed unsafe class RustBatchAsyncEnumerator<TNative, T, TConv> : RustStr
 
     private void FreeItems(int from, int to)
     {
-        for (int i = from; i < to; i++) FreeNative(ref _buffer[i]);
+        for (int i = from; i < to; i++) Discard<TNative, T, TConv>(ref _buffer[i]);
     }
 
     private protected override void ReleaseUnmanaged()

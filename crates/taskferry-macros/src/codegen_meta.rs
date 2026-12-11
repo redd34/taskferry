@@ -671,6 +671,33 @@ mod tests {
     }
 
     #[test]
+    fn object_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub fn f(&self, a: &Bar, b: Arc<Self>, c: Option<&Bar>, d: Option<Arc<Self>>) -> Vec<Arc<Self>> {}
+                pub fn g(&self) -> impl Stream<Item = RustResult<Option<Arc<Bar>>>> {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "ref<Bar>",
+                "ref<Foo>",
+                "option<ref<Bar>>",
+                "option<ref<Foo>>"
+            ]
+        );
+        assert_eq!(export.methods[0].ret.schema(), "vec<Foo>");
+        assert_eq!(export.methods[1].ret.schema(), "option<Bar>");
+    }
+
+    #[test]
     fn func_schemas() {
         let item: syn::ItemImpl = syn::parse_quote! {
             impl Foo {

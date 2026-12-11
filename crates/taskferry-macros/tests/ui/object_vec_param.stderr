@@ -1,0 +1,5 @@
+error: `Vec<Arc<T>>` of exported objects is only supported as a return type (or stream item); take `&T` / `Arc<T>` parameters
+  --> tests/ui/object_vec_param.rs:14:30
+   |
+14 |     pub fn count(&self, all: Vec<Arc<Session>>) -> usize {
+   |                              ^^^^^^^^^^^^^^^^^

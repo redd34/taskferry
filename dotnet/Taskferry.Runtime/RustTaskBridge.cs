@@ -110,6 +110,21 @@ public abstract unsafe class RustCallContext
     private protected static bool OwnsMemory<TNative>() where TNative : unmanaged =>
         typeof(TNative) == typeof(FfiOwnedSlice) || typeof(TNative) == typeof(FfiOption<FfiOwnedSlice>);
 
+    /// <summary>Whether <typeparamref name="T"/> is an exported object wrapper (also an optional one).</summary>
+    private protected static bool IsObject<T>() => typeof(RustSafeHandle).IsAssignableFrom(typeof(T));
+
+    /// <summary>Releases a native value that will not be delivered (a result nobody receives, a prefetched stream item).</summary>
+    private protected static void Discard<TNative, T, TConv>(ref TNative value)
+        where TNative : unmanaged
+        where TConv : IFfiConverter<TNative, T>
+    {
+        // An exported object (or `Option` of one): its handle is a strong reference that only the
+        // generated wrapper knows how to release, so wrap it and dispose it. (A `Vec<Arc<T>>` slice
+        // releases its handles itself when freed.)
+        if (IsObject<T>()) (TConv.Convert(value) as IDisposable)?.Dispose();
+        else FreeNative(ref value);
+    }
+
     /// <summary>Returns a Rust-owned native value to Rust without converting it.</summary>
     private protected static void FreeNative<TNative>(ref TNative value) where TNative : unmanaged
     {
@@ -450,7 +465,7 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
             {
                 // E.g. a user MemoryManager.Unpin that throws: report it, and still return
                 // whatever Rust handed over so nothing leaks.
-                if (result->IsOk != 0) DiscardValue(ref result->Value);
+                if (result->IsOk != 0) Discard<TNative, T, TConv>(ref result->Value);
                 else result->Err.Free();
             }
             else if (result->IsOk != 0)
@@ -475,15 +490,6 @@ public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext,
         }
         if (error is null) _core.SetResult(value);
         else _core.SetException(error);
-    }
-
-    /// <summary>Releases a successful result that cannot be delivered.</summary>
-    private static void DiscardValue(ref TNative value)
-    {
-        // An exported object (a JIT-time constant check): its handle is a strong reference
-        // that only the generated wrapper knows how to release, so wrap it and dispose it.
-        if (typeof(RustSafeHandle).IsAssignableFrom(typeof(T))) (TConv.Convert(value) as IDisposable)?.Dispose();
-        else FreeNative(ref value);
     }
 
     public T GetResult(short token)

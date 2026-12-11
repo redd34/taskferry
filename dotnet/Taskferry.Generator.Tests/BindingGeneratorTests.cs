@@ -742,22 +742,69 @@ public class BindingGeneratorTests
     }
 
     [Fact]
-    public void Objects_ByValueOrAsStreamItems_AreReported()
+    public void Objects_ByValue_AreReportedAsTfy008()
     {
         var r = Run(Manifest(
             Struct("Engine"), Struct("Session"),
             Impl("Engine", "demo", Ctor,
                 M("take", ps: [("s", "Session")]),
                 M("opt", ps: [("s", "option<Session>")]),
-                M("sessions", "stream", ret: "Session"),
+                M("many", ps: [("s", "slice<Session>")]),
                 M("each", ps: [("cb", "callback<Session>")]),
+                M("maybe_many", ret: "option<vec<Session>>"),
                 M("add")),
             Record("Holder", fields: [("s", "Session")])));
-        Assert.Equal(["TFY006", "TFY006", "TFY006", "TFY006", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id).Order());
-        Assert.Contains("stream items cannot be exported objects", r.GeneratorDiagnostics.Single(d => d.Id == "TFY008").GetMessage());
+        Assert.Equal(["TFY008", "TFY008", "TFY008", "TFY008", "TFY008", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id));
+        Assert.All(r.GeneratorDiagnostics, d => Assert.Contains("'Session' is an exported object", d.GetMessage()));
+        Assert.Contains(r.GeneratorDiagnostics, d => d.GetMessage().StartsWith("'Holder.s'", StringComparison.Ordinal));
         Assert.Empty(r.CompileDiagnostics);
         Assert.Contains(" Add()", r.Source);
-        Assert.DoesNotContain("Sessions(", r.Source);
+        Assert.DoesNotContain("Take(", r.Source);
+        Assert.DoesNotContain("struct Holder", r.Source);
+    }
+
+    /// <summary>Objects as stream items (also optional and in vectors), optional object parameters, and object vectors.</summary>
+    [Fact]
+    public void Objects_StreamItemsOptionalParametersAndVecs()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(Engine e, Session s, System.Threading.CancellationToken ct)
+                {
+                    await foreach (Session item in e.Sessions(3, ct)) item.Dispose();
+                    await foreach (Session? item in e.Maybe(ct)) item?.Dispose();
+                    await foreach (Session[] items in e.Batches(ct)) { }
+                    int n = e.Use(null) + e.Use(s) + e.Keep(null);
+                    n += await e.UseAsync(s, ct) + await e.UseAsync(null, ct);
+                    Session[] all = e.All();
+                    all = await e.AllAsync(ct);
+                    n += DemoFunctions.Count(null);
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"), Struct("Session"),
+            Impl("Engine", "demo", Ctor,
+                M("sessions", "stream", ret: "Session", ps: [("n", "u32")]),
+                M("maybe", "stream", ret: "option<Session>"),
+                M("batches", "stream", ret: "vec<Session>"),
+                M("use", ret: "i32", ps: [("s", "option<ref<Session>>")]),
+                M("keep", ret: "i32", ps: [("s", "option<ref<Engine>>")]),
+                M("use_async", "async", ret: "i32", ps: [("s", "option<ref<Session>>")]),
+                M("all", ret: "vec<Session>"),
+                M("all_async", "async", ret: "vec<Session>")),
+            Function(M("count", self: false, ret: "i32", ps: [("s", "option<ref<Session>>")]))), userCode: user);
+        AssertClean(r);
+        Assert.Contains("RustBatchAsyncEnumerator<nint, global::Demo.Session, global::Demo.Session.__TaskferryConverter>", r.Source);
+        Assert.Contains("RustBatchAsyncEnumerator<global::Taskferry.Runtime.FfiOption<nint>, global::Demo.Session?, global::Demo.Session.__TaskferryOptionConverter>", r.Source);
+        Assert.Contains("ObjectArrayConverter<global::Demo.Session, global::Demo.Session.__TaskferryConverter>", r.Source);
+        // Null passes handle 0 and takes no SafeHandle reference.
+        Assert.Contains("(@s is null ? 0 : @s.DangerousGetHandle())", r.Source);
+        Assert.Contains("@s?.DangerousAddRef(ref __p_s_ref);", r.Source);
+        Assert.Contains("if (__p_s_ref) @s!.DangerousRelease();", r.Source);
+        Assert.DoesNotContain("ThrowIfNull(@s)", r.Source);
     }
 
     [Fact]

@@ -64,7 +64,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     internal static readonly DiagnosticDescriptor UnknownType = new(
         "TFY006", "Type without bindings",
-        "'{0}' uses the type '{1}', which is not a #[dotnet_export] record or enum of the same native library, so it is not bound (exported objects can only be returned, or passed as &T / Arc<T>)",
+        "'{0}' uses the type '{1}', which is not a #[dotnet_export] record, enum or struct of the same native library, so it is not bound",
         "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     internal static readonly DiagnosticDescriptor DuplicateType = new(
@@ -495,6 +495,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 if (!IsAmbiguous(e.Type, types)) spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
                 return null;
             }
+            catch (UnsupportedObjectException e)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedObjectUse, location, $"{name}.{rust}", e.Message));
+                return null;
+            }
             string storage = isBool ? "byte" : type;
             string store(string v) => isBool ? $"{v} ? (byte)1 : (byte)0" : v;
             sb.Append($"    private {storage} {field};\n");
@@ -614,8 +619,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
         // Delegate handles: allocated last before the native call, freed if it never starts.
         var cbAllocs = new List<string>();
         var cbFrees = new List<string>();
-        // Object arguments: (parameter, AddRef flag local).
-        var objectRefs = new List<(string Param, string Flag)>();
+        // Object arguments: (parameter, AddRef flag local, null allowed).
+        var objectRefs = new List<(string Param, string Flag, bool Optional)>();
         if (hasSelf)
         {
             args.Add("this.handle"); // `this.`: a parameter named `handle` must not shadow it
@@ -656,8 +661,17 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 string objectType = ObjectType(objectName, types) ?? throw new UnknownTypeException(objectName);
                 decls.Add($"{objectType} {n}");
                 pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
-                objectRefs.Add((n, $"{local}_ref"));
+                objectRefs.Add((n, $"{local}_ref", false));
                 args.Add($"{n}.DangerousGetHandle()");
+                nativeParams.Add("nint");
+            }
+            else if (OptionInner(type) is { } optional && Generic(optional, "ref") is { } optionalObject)
+            {
+                // `Option<&T>` / `Option<Arc<T>>`: as above, null (handle 0) for None.
+                string objectType = ObjectType(optionalObject, types) ?? throw new UnknownTypeException(optionalObject);
+                decls.Add($"{objectType}? {n}");
+                objectRefs.Add((n, $"{local}_ref", true));
+                args.Add($"({n} is null ? 0 : {n}.DangerousGetHandle())");
                 nativeParams.Add("nint");
             }
             else if (type is "slice<str>" or "vec<string>")
@@ -716,8 +730,6 @@ public sealed class BindingGenerator : IIncrementalGenerator
         }
 
         (string Native, string Managed, string Conv) r = ReturnType(ret, cls, types);
-        if (kind == "stream" && (ObjectType(ret, types) ?? (OptionInner(ret) is { } o ? ObjectType(o, types) : null)) is not null)
-            throw new UnsupportedObjectException($"stream items cannot be exported objects ('{ret}'); return them from a method instead");
 
         string member = MemberName(name, kind, ret == cls && !hasSelf);
         // A Rust parameter may itself be called `cancellation_token`.
@@ -734,9 +746,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
         string addRef = (hasSelf ? "bool __tfy_ref = false;\n        " : "")
             + string.Concat(objectRefs.Select(o => $"bool {o.Flag} = false;\n        "));
         string enter = (hasSelf ? "\n            DangerousAddRef(ref __tfy_ref);" : "")
-            + string.Concat(objectRefs.Select(o => $"\n            {o.Param}.DangerousAddRef(ref {o.Flag});"));
+            + string.Concat(objectRefs.Select(o => $"\n            {o.Param}{(o.Optional ? "?" : "")}.DangerousAddRef(ref {o.Flag});"));
         string release = string.Join("\n            ", (hasSelf ? new[] { "if (__tfy_ref) DangerousRelease();" } : new string[0])
-            .Concat(objectRefs.Select(o => $"if ({o.Flag}) {o.Param}.DangerousRelease();")));
+            .Concat(objectRefs.Select(o => $"if ({o.Flag}) {o.Param}{(o.Optional ? "!" : "")}.DangerousRelease();")));
         // Rust owns a delegate handle once the native call starts; nothing in the `try` can throw after that.
         string cbAlloc = string.Concat(cbAllocs.Select(s => $"{s}\n        "));
         string cbFree = string.Concat(cbFrees.Select(s => $"\n            {s}"));
@@ -873,7 +885,13 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     /// <summary>A by-value type: a primitive, record or enum (also record fields and slice / vec elements).</summary>
     private static string ValueType(string type, Dictionary<string, NamedType> types) =>
-        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) && t.Kind is "record" or "enum" ? t.FullName : throw new UnknownTypeException(type));
+        PrimOrNull(type) ?? (types.TryGetValue(type, out var t) ? t.Kind switch
+        {
+            "record" or "enum" => t.FullName,
+            "struct" => throw new UnsupportedObjectException(
+                $"'{type}' is an exported object, which is passed as &T / Arc<T> / Option<&T> / Option<Arc<T>> and returned as T / Arc<T> / Option<Arc<T>> / Vec<Arc<T>> (also as stream items), never by value as a parameter, slice element, record field or callback argument"),
+            _ => throw new UnknownTypeException(type),
+        } : throw new UnknownTypeException(type));
 
     /// <summary>Already reported as TFY009, so a member using it is skipped without a TFY006.</summary>
     private static bool IsAmbiguous(string type, Dictionary<string, NamedType> types) =>
@@ -900,6 +918,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
         if (ObjectType(ret, types) is { } obj) return ("nint", obj, $"{obj}.__TaskferryConverter");
         if (OptionInner(ret) is { } optional && ObjectType(optional, types) is { } optObj)
             return ($"{Rt}FfiOption<nint>", $"{optObj}?", $"{optObj}.__TaskferryOptionConverter");
+        // `Vec<Arc<T>>`: one wrapper per handle; handles not taken over are released with the slice.
+        if (Generic(ret, "vec") is { } items && ObjectType(items, types) is { } itemObj)
+            return ($"{Rt}FfiOwnedSlice", $"{itemObj}[]", $"{Rt}ObjectArrayConverter<{itemObj}, {itemObj}.__TaskferryConverter>");
         if (OptionInner(ret) is { } inner)
         {
             string slice = $"{Rt}FfiOption<{Rt}FfiOwnedSlice>";

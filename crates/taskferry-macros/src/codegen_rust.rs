@@ -16,14 +16,16 @@
 //! * `&[T]`, `&str`, `Vec<T>`, `String` as `FfiReadOnlySlice<T>` (elements validated by
 //!   `FfiField::validate`, so enums and records holding enums are checked in place);
 //! * `&[&str]`, `Vec<String>` as `FfiReadOnlySlice<FfiReadOnlySlice<u8>>`;
-//! * `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
+//! * `&T` / `Arc<T>` of an exported object as its handle (`*const c_void`); `Option<&T>` /
+//!   `Option<Arc<T>>` likewise, null for `None`;
+//! * other `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
 //!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
 //!   likewise, with a `FuncCallFn` trampoline;
 //!
 //! Return values cross as `<T as IntoFfi>::Ffi` (`Option<T>` as `FfiOption`, `Vec<String>` as
-//! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s).
+//! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s, `Vec<Arc<T>>` as an `FfiOwnedSlice` of handles).
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -427,6 +429,32 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 }
                 if is_async && !*arc {
                     inner.push(quote!(let #n: &#t = &#n;));
+                }
+                continue;
+            }
+            Ty::Option(o) if matches!(**o, Ty::Object { .. }) => {
+                let Ty::Object { ty: t, arc, .. } = &**o else {
+                    unreachable!()
+                };
+                // One pointer, null for `None`; otherwise exactly like an object argument.
+                ffi_params.push(quote!(#n: *const #void));
+                let clone = quote_spanned!(t.span()=> #core::memory::clone_object::<#t>(#n));
+                let clone = quote! {
+                    (!#n.is_null()).then(|| unsafe { #clone }).transpose()
+                };
+                if is_async {
+                    pre.push(quote!(let #n = #clone;));
+                    inner.push(quote!(let #n = #n?;));
+                    if !*arc {
+                        inner.push(quote!(let #n: ::core::option::Option<&#t> = #n.as_deref();));
+                    }
+                } else if *arc {
+                    inner.push(quote!(let #n = #clone?;));
+                } else {
+                    let borrow = quote_spanned!(t.span()=> #core::memory::borrow_object::<#t>);
+                    inner.push(quote! {
+                        let #n = (!#n.is_null()).then(|| unsafe { #borrow(&__scope, #n) }).transpose()?;
+                    });
                 }
                 continue;
             }

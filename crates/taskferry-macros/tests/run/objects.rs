@@ -1,5 +1,5 @@
-//! Exported objects returned from and passed to shims, and async constructors, called the
-//! way .NET calls them.
+//! Exported objects returned from and passed to shims (also optional, in vectors and as
+//! stream items), and async constructors, called the way .NET calls them.
 
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use taskferry_core::memory::CODE_ERROR;
-use taskferry_core::{FfiOption, FfiOutcome, RustError, RustResult};
+use futures::{Stream, StreamExt};
+use taskferry_core::memory::{CODE_END_OF_STREAM, CODE_ERROR};
+use taskferry_core::stream_bridge::{taskferry_stream_free, taskferry_stream_next, FfiStreamCursor};
+use taskferry_core::{FfiOption, FfiOutcome, FfiOwnedSlice, RustError, RustResult};
 use taskferry_macros::dotnet_export;
 
 static LIVE: AtomicI64 = AtomicI64::new(0);
@@ -58,6 +60,27 @@ impl Item {
 
     pub fn keep(&self, other: Arc<Item>) -> i64 {
         Arc::strong_count(&other) as i64
+    }
+
+    pub fn add_maybe(&self, other: Option<&Self>) -> i64 {
+        self.value + other.map_or(0, |o| o.value)
+    }
+
+    pub fn count_maybe(&self, other: Option<Arc<Item>>) -> i64 {
+        other.map_or(0, |o| Arc::strong_count(&o) as i64)
+    }
+
+    pub async fn add_maybe_later(&self, other: Option<&Item>, millis: u64) -> i64 {
+        tokio::time::sleep(Duration::from_millis(millis)).await;
+        self.value + other.map_or(0, |o| o.value)
+    }
+
+    pub fn copies(self: Arc<Self>, n: usize) -> Vec<Arc<Self>> {
+        vec![self; n]
+    }
+
+    pub fn children(&self, n: i64) -> impl Stream<Item = RustResult<Item>> {
+        futures::stream::iter(0..n).map(|i| Ok(item(i)))
     }
 }
 
@@ -135,6 +158,58 @@ fn main() {
         assert_eq!((ok, total), (1, 17));
         // The future dropped its clones before completing.
         assert_eq!(LIVE.load(Ordering::SeqCst), 1);
+
+        // `Option<&Self>` / `Option<Arc<T>>`: null is `None`.
+        __tfy_Item__add_maybe(five, five, sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 10);
+        __tfy_Item__add_maybe(five, std::ptr::null(), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 5);
+        __tfy_Item__count_maybe(five, five, sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 2);
+        __tfy_Item__count_maybe(five, std::ptr::null(), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 0);
+
+        // Async `Option<&T>`: cloned before the shim returns.
+        let six = item(6);
+        let six = Arc::into_raw(Arc::new(six)) as *const c_void;
+        __tfy_Item__add_maybe_later(five, six, 20, std::ptr::null_mut(), state(&tx_i64), record::<i64>);
+        __tfy_free__Item(six);
+        assert_eq!(LIVE.load(Ordering::SeqCst), 2);
+        let (ok, _, total) = rx_i64.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((ok, total), (1, 11));
+        assert_eq!(LIVE.load(Ordering::SeqCst), 1);
+        __tfy_Item__add_maybe_later(five, std::ptr::null(), 0, std::ptr::null_mut(), state(&tx_i64), record::<i64>);
+        assert_eq!(rx_i64.recv_timeout(Duration::from_secs(5)).unwrap(), (1, 0, 5));
+
+        // `Vec<Arc<Self>>`: one strong reference per slot; freeing the slice releases the slots
+        // .NET did not take over (here: all but the zeroed first one).
+        let mut copies = MaybeUninit::<FfiOutcome<FfiOwnedSlice<*const c_void>>>::uninit();
+        __tfy_Item__copies(five, 3, copies.as_mut_ptr());
+        let copies = copies.assume_init().value.assume_init();
+        assert_eq!(copies.len, 3);
+        let taken = copies.ptr.read();
+        assert_eq!(taken, five);
+        copies.ptr.write(std::ptr::null());
+        (copies.drop_fn)(copies.ptr, copies.len, copies.cap);
+        __tfy_Item__count_maybe(five, five, sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 3);
+        __tfy_free__Item(taken);
+
+        // A stream of new objects: each pull hands over one strong reference.
+        let mut out = MaybeUninit::<FfiOutcome<*const c_void>>::uninit();
+        __tfy_Item__children(five, 2, out.as_mut_ptr());
+        let cursor = out.assume_init().value.assume_init() as *const FfiStreamCursor;
+        for expected in 0..2 {
+            taskferry_stream_next(cursor, state(&tx), record::<usize>);
+            let (ok, _, child) = wait();
+            assert_eq!(ok, 1);
+            __tfy_Item__add(five, child as *const c_void, sum.as_mut_ptr());
+            assert_eq!(sum.assume_init_read().value.assume_init(), 5 + expected);
+            __tfy_free__Item(child as *const c_void);
+        }
+        taskferry_stream_next(cursor, state(&tx), record::<usize>);
+        assert_eq!(wait().1, CODE_END_OF_STREAM);
+        taskferry_stream_free(cursor);
 
         __tfy_free__Item(five);
         assert_eq!(LIVE.load(Ordering::SeqCst), 0);
