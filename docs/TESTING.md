@@ -5,7 +5,7 @@ Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 43, `taskferry-macros` 10, `taskferry-example` 11) | 64 | 63 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 49, `taskferry-macros` 10, `taskferry-example` 11) | 70 | 69 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
 | `trybuild` harness (`taskferry-macros/tests/ui.rs`: 34 compile-fail + 4 run-pass cases) | 1 | 1 |
 | `Taskferry.Tests` on net8.0 | 117 | 117 |
@@ -92,6 +92,8 @@ The key tests were checked to fail when the property they protect is removed (do
 | `stream_bridge::tests::batches_take_ready_items_and_defer_a_trailing_error` | Batched pulls stop at the first pending item; an error after items is delivered on the next pull |
 | `stream_bridge::tests::string_batches_keep_order_and_report_a_mid_batch_error_after_its_items` | Batched `String` items (fast and slow path): order, an error after items reported by the next pull, the item behind it still delivered (F5) |
 | `stream_bridge::tests::a_panicking_stream_drop_keeps_the_items_already_batched` | A stream whose `Drop` panics at its end: the items already batched are still delivered (not leaked), the panic comes with the next pull |
+| `stream_bridge::tests::a_stream_panicking_mid_batch_keeps_the_items_before_it` | One `catch` per batch (H2): a `poll_next` panic mid-batch keeps the items before it, is reported by the next pull, and the stream is not polled again |
+| `stream_bridge::tests::a_batch_whose_cursor_is_freed_meanwhile_still_delivers_its_items` | B24: a slow-path batch whose cursor .NET freed meanwhile (the stream's `Drop` panics when the pull drops the last reference) still succeeds, so its items are freed by the receiver |
 | `stream_bridge::tests::cancel_resolves_a_pending_pull_and_later_pulls` | Stream cancellation |
 | `task_bridge::tests::dropped_guard_fires_aborted_once` | A dropped `CompletionGuard` fires the callback exactly once, with an aborted outcome (B3) |
 | `task_bridge::tests::aborted_task_resolves_as_aborted_not_cancelled` | An aborted Tokio task reports aborted, not cancelled (B3) |
@@ -101,6 +103,10 @@ The key tests were checked to fail when the property they protect is removed (do
 | `task_bridge::tests::future_is_dropped_before_the_callback_fires` | Drop order of `Bridged` (borrows end before .NET unpins) |
 | `task_bridge::tests::run_blocking_returns_results_and_catches_panics` | `#[taskferry(blocking)]` runner |
 | `task_bridge::tests::cancelling_a_blocking_call_resolves_promptly` | Cancel resolves while the blocking body finishes in the background |
+| `task_bridge::tests::ready_inline_calls_reuse_one_allocation` | H1: ready-inline calls (ok, panic, pre-cancelled) allocate nothing once the thread has a spare task allocation |
+| `task_bridge::tests::pending_calls_take_the_spare_and_resolve_on_a_worker` | A pending call takes the spare to Tokio; resolves (or panics) on a worker |
+| `task_bridge::tests::a_panicking_future_drop_inline_resolves_aborted_and_recycles_the_allocation` | A future whose `Drop` panics during the inline poll: aborted outcome, allocation still recycled |
+| `task_bridge::tests::size_classes_cover_their_layouts` | Size classes of the spare cache; a future larger than every class is allocated exactly |
 | `codegen_meta::tests::cargo_build_writes_next_to_artifact` | Manifest path `<target>/[<triple>/]<profile>/taskferry-bindings.json` |
 | `codegen_meta::tests::non_shipping_invocations_write_nothing` | `check`, `clippy`, `test`, rustdoc and rust-analyzer invocations write no manifest (B1) |
 | `codegen_meta::tests::core_path_follows_direct_dependencies` | `::taskferry_core` vs `::taskferry::__core` (facade-only crates) |

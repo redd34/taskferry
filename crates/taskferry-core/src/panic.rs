@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn catch_sync_converts_panics() {
         let outcome = catch_sync::<u32, _>(|| panic!("boom"));
-        assert_eq!(outcome.err.code, crate::memory::CODE_PANIC);
+        assert_eq!(outcome.error().unwrap().code, crate::memory::CODE_PANIC);
     }
 
     #[test]

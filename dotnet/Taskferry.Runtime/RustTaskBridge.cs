@@ -12,6 +12,7 @@ public struct FfiOutcome<T> where T : unmanaged
 {
     public byte IsOk;
     public T Value;
+    /// <summary>Written by Rust only when <see cref="IsOk"/> is 0; left uninitialised on success, so interpret it only on failure.</summary>
     public FfiError Err;
 
     /// <summary>Returns the value or throws the marshaled error. Call at most once.</summary>

@@ -76,7 +76,7 @@ unsafe extern "C" fn record<T: Copy + Default + 'static>(state: *mut c_void, out
     let o = unsafe { &*(outcome as *const FfiOutcome<T>) };
     // SAFETY: `value` is initialized when `is_ok == 1`.
     let value = if o.is_ok == 1 { unsafe { o.value.assume_init() } } else { T::default() };
-    tx.send((o.is_ok, o.err.code, value)).unwrap();
+    tx.send((o.is_ok, o.error().map_or(0, |e| e.code), value)).unwrap();
 }
 
 fn state<T>(tx: &Tx<T>) -> *mut c_void {

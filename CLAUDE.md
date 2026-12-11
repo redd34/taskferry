@@ -186,6 +186,9 @@ false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). Th
   `tokio_util` `CancellationToken` per cursor.
 - **`CompletionGuard` has no `AtomicBool`.** `complete` consumes the guard and suppresses `Drop`, so single-fire is
   enforced by ownership.
+- **`FfiOutcome::err` is `MaybeUninit<FfiError>`**, written only on failure (read it with `FfiOutcome::error()`);
+  .NET interprets `Err` only when `IsOk == 0`. The inline first poll of an async call runs in a per-thread recycled
+  task allocation (`task_bridge::TaskBox`), not a fresh `Box`.
 - **`FfiError` carries more than a message.** It is `{ code: i32, error_code: i32, message, location, backtrace }`
   (three `FfiString`s; size 8 + 12P, 104 B on 64-bit); the receiver frees all three (`FfiError.Free()`). Codes:
   1 error, 2 panic, 3 cancelled, 4 end of stream, 5 aborted. A `CompletionGuard` dropped without completing reports

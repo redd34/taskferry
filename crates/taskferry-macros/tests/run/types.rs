@@ -121,7 +121,7 @@ unsafe extern "C" fn record_u32(state: *mut c_void, outcome: *const c_void) {
     let tx = unsafe { Box::from_raw(state as *mut mpsc::Sender<Seen<u32>>) };
     let o = unsafe { &*(outcome as *const FfiOutcome<u32>) };
     let v = if o.is_ok == 1 { unsafe { o.value.assume_init() } } else { 0 };
-    let _ = tx.send((o.is_ok, o.err.code, v));
+    let _ = tx.send((o.is_ok, o.error().map_or(0, |e| e.code), v));
 }
 
 unsafe extern "C" fn record_level(state: *mut c_void, outcome: *const c_void) {
@@ -131,7 +131,7 @@ unsafe extern "C" fn record_level(state: *mut c_void, outcome: *const c_void) {
     let v = (o.is_ok == 1).then(|| unsafe { o.value.assume_init_ref() }).and_then(|opt| {
         (opt.has_value == 1).then(|| unsafe { opt.value.assume_init() })
     });
-    let _ = tx.send((o.is_ok, o.err.code, v));
+    let _ = tx.send((o.is_ok, o.error().map_or(0, |e| e.code), v));
 }
 
 fn state<T>(tx: &mpsc::Sender<T>) -> *mut c_void {
@@ -183,7 +183,7 @@ fn main() {
             let mut out = MaybeUninit::<FfiOutcome<i16>>::uninit();
             __tfy_Probe__raise(this, v, out.as_mut_ptr());
             let o = out.assume_init();
-            (o.is_ok, o.err.code, if o.is_ok == 1 { o.value.assume_init() } else { 0 })
+            (o.is_ok, o.error().map_or(0, |e| e.code), if o.is_ok == 1 { o.value.assume_init() } else { 0 })
         };
         assert_eq!(raise(-2), (1, 0, -1));
         assert_eq!(raise(-1), (1, 0, 10));
