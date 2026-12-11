@@ -72,7 +72,7 @@ public class BindingGeneratorTests
     ];
 
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":4,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":5,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -475,6 +475,94 @@ public class BindingGeneratorTests
         Assert.Contains(" Add()", r.Source);
     }
 
+    /// <summary><c>Func&lt;A, R&gt;</c> parameters (manifest version 5).</summary>
+    private static string[] FuncShapes() =>
+    [
+        Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+        Enum("Shape", "u8", variants: [("Circle", "1"), ("Square", "4")]),
+        Struct("Engine"),
+        Impl("Engine", "demo",
+            Ctor,
+            M("sum", ret: "i64", ps: [("n", "u32"), ("f", "func<u32->i32>")]),
+            M("sum_again", ret: "i64", ps: [("f", "func<u32->i32>"), ("g", "func<u32->i32>")]),
+            M("pick", ret: "bool", ps: [("f", "func<unit->bool>")]),
+            M("name", ret: "string", ps: [("f", "func<string->string>")]),
+            M("move_by", ret: "Point", ps: [("f", "func<Point,f64->Point>")]),
+            M("both", ret: "unit", ps: [("cb", "callback<Point,f64>"), ("f", "func<Point,f64->Shape>")]),
+            M("each", ret: "u32", ps: [("f", "func<u32->unit>")]),
+            M("sum_async", "async", ret: "i64", ps: [("f", "func<u32->i32>")]),
+            M("mapped", "stream", ret: "u32", ps: [("f", "func<u32->u32>")])),
+        Function(M("apply", self: false, ret: "u32", ps: [("f", "func<u32->u32>")])),
+    ];
+
+    [Fact]
+    public void Funcs_MapToFuncDelegates_WithOneTrampolinePerShape()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    long s = e.Sum(3, v => (int)v);
+                    s = e.SumAgain(v => 1, v => 2);
+                    bool b = e.Pick(() => true);
+                    string n = e.Name(x => x + "!");
+                    Point p = e.MoveBy((pt, by) => new Point(pt.X + by, pt.Y));
+                    e.Both((pt, by) => { }, (pt, by) => Shape.Square);
+                    uint failed = e.Each(v => { });
+                    s = await e.SumAsync(v => (int)v, ct);
+                    await foreach (uint i in e.Mapped(v => v, ct)) { }
+                    failed = DemoFunctions.Apply(v => v + 1);
+                }
+            }
+            """;
+        var r = Run(Manifest(FuncShapes()), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe long Sum(uint @n, global::System.Func<uint, int> @f)", r.Source);
+        Assert.Contains("public unsafe bool Pick(global::System.Func<bool> @f)", r.Source);
+        Assert.Contains("public unsafe uint Each(global::System.Action<uint> @f)", r.Source);
+        // One trampoline per shape and library; func and callback shapes do not share argument structs.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static byte __tfy_fn__u32__to__i32\("));
+        Assert.Contains("internal static byte __tfy_fn__unit__to__bool(nint state, void* args, void* ret, global::Taskferry.Runtime.FfiStringSink* error)", r.Source);
+        Assert.Contains("*(int*)ret = global::Taskferry.Runtime.RustCallbacks.Target<global::System.Func<uint, int>>(state)(*(uint*)args);\n            return 0;", r.Source);
+        Assert.Contains("*(byte*)ret = global::Taskferry.Runtime.RustCallbacks.Target<global::System.Func<bool>>(state)() ? (byte)1 : (byte)0;", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.FfiStringSink.Set((global::Taskferry.Runtime.FfiStringSink*)ret, global::Taskferry.Runtime.RustCallbacks.Target<global::System.Func<string, string>>(state)(global::Taskferry.Runtime.RustCallbacks.Utf8(*(global::Taskferry.Runtime.FfiReadOnlySlice*)args)));", r.Source);
+        Assert.Contains("*(global::Demo.Point*)ret = global::Taskferry.Runtime.RustCallbacks.Target<global::System.Func<global::Demo.Point, double, global::Demo.Point>>(state)(((__tfy_fnargs__Point__f64*)args)->Item0, ((__tfy_fnargs__Point__f64*)args)->Item1);", r.Source);
+        Assert.Contains("*(global::Demo.Shape*)ret = ", r.Source);
+        Assert.Contains("internal struct __tfy_cbargs__Point__f64", r.Source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs__Point__f64\b"));
+        Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);\n            return 0;", r.Source);
+        Assert.Contains("return global::Taskferry.Runtime.FfiStringSink.SetException(error, e);", r.Source);
+        Assert.DoesNotContain("__tfy_fn__u32__to__unit(nint state, void* args)\n", r.Source);
+        // Same three native arguments as a callback, with the value-returning trampoline type.
+        Assert.Contains("__TaskferryNative.tfy_demo__X__sum_0123abcd(this.handle, @n, __p_f, &__TaskferryNative.__tfy_fn__u32__to__i32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
+        Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>, delegate* unmanaged[Cdecl]<nint, void>,", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("func<u32->Ghost>")]
+    [InlineData("func<Ghost->u32>")]
+    public void FuncOfUnknownType_ReportsTfy006(string type)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", type)]), M("add"))));
+        Assert.Equal("TFY006", Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain("Ghost", r.Source);
+        Assert.Contains(" Add()", r.Source);
+    }
+
+    [Fact]
+    public void FuncWithoutReturnType_IsAnInvalidManifest()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", "func<u32>")]))));
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY001", d.Id);
+        Assert.Contains("has no return type", d.GetMessage());
+    }
+
     [Fact]
     public void StringArrays_AreSpansOrArrays_EncodedForTheCallOnly()
     {
@@ -594,13 +682,13 @@ public class BindingGeneratorTests
     }
 
     [Theory]
-    [InlineData("""{"version":4,"entries":[""", "truncated")]
-    [InlineData("""{"version":4,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":5,"entries":[""", "truncated")]
+    [InlineData("""{"version":5,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
-    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 4)")]
-    [InlineData("""{"version":4,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":4,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 5)")]
+    [InlineData("""{"version":5,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":5,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

@@ -166,7 +166,8 @@ freed. Tracking allocates a stack trace per owner, so use it for debugging and t
 `RustCallbacks.LiveCallbacks` counts the .NET delegates Rust still holds; Rust releases one when the last clone of
 its `Callback` is dropped (for a stored callback: when the Rust object is freed or clears it). An exception thrown
 by a delegate is raised on `RustCallbacks.UnhandledException`, or written to stderr if nothing is subscribed; it
-never reaches Rust.
+never reaches Rust. A `Func<A, R>` delegate's exception is different: it comes back to Rust as `Err(CallbackError)` (and
+usually surfaces as the method's `RustFfiException`), not as an `UnhandledException` event.
 
 ### Async calls allocate under high concurrency
 

@@ -113,6 +113,7 @@ the rules in `dotnet/Taskferry.Tests/Abi.cs`.
 | `FfiOption<FfiOwnedSlice>` | 5P | `value` at P |
 | `FfiOutcome<FfiOption<FfiOwnedSlice>>` | 8 + 18P | `err` at 6P |
 | Callback argument tuples (example) | e.g. `(i64, String)`: 8 + 2P | see `callback_ops::tests::callback_arg_layouts` |
+| `FfiStringSink` (`Func<.., String>` returns, exception text) | 2P | `write` at P |
 | `Segment` (example record) | round_up(A + 36, A) | `from` A, `to` A + 16, `id` A + 32 |
 
 The CI `x86` job (windows-latest) does the following:

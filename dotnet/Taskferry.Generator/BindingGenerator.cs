@@ -33,9 +33,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
 {
     private const string Rt = "global::Taskferry.Runtime.";
     private const string Callback = "delegate* unmanaged[Cdecl]<nint, void*, void>";
+    private const string FuncCall = "delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
-    private const int ManifestVersion = 4;
+    private const int ManifestVersion = 5;
 
     internal static readonly DiagnosticDescriptor InvalidManifest = new(
         "TFY001", "Invalid taskferry manifest", "Could not generate bindings from '{0}': {1}",
@@ -576,9 +577,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"(byte)({n} ? 1 : 0)");
                 nativeParams.Add("byte");
             }
-            else if (Generic(type, "callback") is { } callback)
+            else if ((Generic(type, "callback") ?? Generic(type, "func")) is { } callback)
             {
-                var (action, trampoline, source) = CallbackShape(callback, types);
+                bool isFunc = type.StartsWith("func<", StringComparison.Ordinal);
+                var (action, trampoline, source) = isFunc ? FuncShape(callback, types, shapes) : CallbackShape(callback, types);
                 shapes[trampoline] = source;
                 decls.Add($"{action} {n}");
                 // Checked up front: a null second delegate must not strand the first one's handle.
@@ -589,7 +591,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"&{Native}.{trampoline}");
                 args.Add($"{Rt}RustCallbacks.Release");
                 nativeParams.Add("nint");
-                nativeParams.Add(Callback);
+                nativeParams.Add(isFunc ? FuncCall : Callback);
                 nativeParams.Add("delegate* unmanaged[Cdecl]<nint, void>");
             }
             else if (type is "slice<str>" or "vec<string>")
@@ -933,6 +935,95 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
             """;
         return (action, name, source);
+    }
+
+    /// <summary>
+    /// A <c>func&lt;args-&gt;ret&gt;</c> shape (<c>args</c> as for <see cref="CallbackShape"/>; <c>ret</c> is
+    /// <c>unit</c>, a primitive, <c>bool</c>, <c>string</c>, a record or an enum): the C# delegate type
+    /// (<c>Func&lt;.., R&gt;</c>, or <c>Action&lt;..&gt;</c> for <c>unit</c>), the trampoline's name and source; the argument struct (2-3 arguments) goes into <paramref name="shapes"/>.
+    /// The trampoline writes the result through <c>ret</c> (a string through Rust's <c>FfiStringSink</c>)
+    /// and returns 0, or writes the exception's text into <c>error</c> and returns 1: the exception goes
+    /// to Rust as an error and is not raised on <c>RustCallbacks.UnhandledException</c>.
+    /// </summary>
+    private static (string Delegate, string Name, string Source) FuncShape(string spec, Dictionary<string, NamedType> types, Dictionary<string, string> shapes)
+    {
+        int arrow = spec.LastIndexOf("->", StringComparison.Ordinal);
+        if (arrow < 0) throw new ManifestException($"'func<{spec}>' has no return type");
+        string argSpec = spec.Substring(0, arrow), ret = spec.Substring(arrow + 2);
+        string[] parts = argSpec == "unit" ? new string[0] : argSpec.Split(',');
+        var natives = new List<string>();
+        var managed = new List<string>();
+        var convert = new List<Func<string, string>>();
+        foreach (string part in parts)
+        {
+            switch (part)
+            {
+                case "bool":
+                    natives.Add("byte"); managed.Add("bool"); convert.Add(e => $"{e} != 0");
+                    break;
+                case "string":
+                    natives.Add($"{Rt}FfiReadOnlySlice"); managed.Add("string"); convert.Add(e => $"{Rt}RustCallbacks.Utf8({e})");
+                    break;
+                default:
+                    string t = ValueType(part, types);
+                    natives.Add(t); managed.Add(t); convert.Add(e => e);
+                    break;
+            }
+        }
+        string name = "__tfy_fn__" + string.Join("__", parts.Length == 0 ? new[] { "unit" } : parts) + "__to__" + ret;
+        string invoke = "";
+        if (parts.Length == 1)
+        {
+            invoke = convert[0]($"*({natives[0]}*)args");
+        }
+        else if (parts.Length > 1)
+        {
+            // Keyed by name: shared by every func shape with these arguments, not with callback shapes.
+            string s = "__tfy_fnargs__" + string.Join("__", parts);
+            shapes[s] = $"\n    [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]\n    internal struct {s}\n    {{\n"
+                + string.Concat(natives.Select((t, i) => $"        public {t} Item{i};\n")) + "    }\n";
+            invoke = string.Join(", ", parts.Select((_, i) => convert[i]($"(({s}*)args)->Item{i}")));
+        }
+        string? returned = ret switch
+        {
+            "unit" => null,
+            "bool" => "bool",
+            "string" => "string",
+            _ => ValueType(ret, types),
+        };
+        string del = returned == null
+            ? (parts.Length == 0 ? "global::System.Action" : $"global::System.Action<{string.Join(", ", managed)}>")
+            : $"global::System.Func<{string.Join(", ", managed.Concat(new[] { returned }))}>";
+        string call = $"{Rt}RustCallbacks.Target<{del}>(state)({invoke})";
+        string store = ret switch
+        {
+            "unit" => $"{call};",
+            "bool" => $"*(byte*)ret = {call} ? (byte)1 : (byte)0;",
+            "string" => $"{Rt}FfiStringSink.Set(({Rt}FfiStringSink*)ret, {call});",
+            _ => $"*({returned}*)ret = {call};",
+        };
+        string source = $$"""
+
+                /// <summary>Calls a <c>{{del.Replace("<", "&lt;").Replace(">", "&gt;")}}</c> for Rust; returns 1 with the exception's text in <c>error</c> if it throws.</summary>
+                [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
+                internal static byte {{name}}(nint state, void* args, void* ret, {{Rt}}FfiStringSink* error)
+                {
+                    try
+                    {
+                        // SAFETY: Rust passes the handle from RustCallbacks.Alloc, a pointer to this shape's
+                        // arguments (strings borrowed) and a slot for the result, all valid until this call returns.
+                        {{store}}
+                        return 0;
+                    }
+                    catch (global::System.Exception e)
+                    {
+                        // Unwinding into Rust is undefined behaviour: Rust gets the exception as an error instead.
+                        return {{Rt}}FfiStringSink.SetException(error, e);
+                    }
+                }
+
+            """;
+        return (del, name, source);
     }
 
     private static string? PrimOrNull(string rust) => rust switch

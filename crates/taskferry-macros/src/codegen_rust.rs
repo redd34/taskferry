@@ -19,7 +19,8 @@
 //! * `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
-//!   of them before anything else can fail (see `taskferry_core::callback`).
+//!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
+//!   likewise, with a `FuncCallFn` trampoline;
 //!
 //! Return values cross as `<T as IntoFfi>::Ffi` (`Option<T>` as `FfiOption`, `Vec<String>` as
 //! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s).
@@ -312,11 +313,29 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         let n = &p.name;
         args.push(quote!(#n));
         let (elem, borrow) = match &p.ty {
-            Ty::Callback { arg, .. } => {
+            Ty::Callback { arg, ret, .. } => {
                 let call = format_ident!("__cbcall_{}", n.unraw());
                 let release = format_ident!("__cbrelease_{}", n.unraw());
+                let (call_ty, cb_ty) = match ret {
+                    None => (
+                        quote!(#core::callback::CallbackFn),
+                        quote!(#core::Callback::<#arg>),
+                    ),
+                    Some((_, r)) => {
+                        inner.push(quote_spanned!(r.span()=>
+                            const _: fn() = || {
+                                fn __callback_return<T: #core::CallbackReturn>() {}
+                                __callback_return::<#r>();
+                            };
+                        ));
+                        (
+                            quote!(#core::callback::FuncCallFn),
+                            quote!(#core::Func::<#arg, #r>),
+                        )
+                    }
+                };
                 ffi_params.push(quote!(#n: *mut #void));
-                ffi_params.push(quote!(#call: #core::callback::CallbackFn));
+                ffi_params.push(quote!(#call: #call_ty));
                 ffi_params.push(quote!(#release: #core::callback::ReleaseFn));
                 inner.push(quote_spanned!(arg.span()=>
                     const _: fn() = || {
@@ -326,9 +345,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 ));
                 early.push(quote! {
                     // SAFETY: .NET passes a GCHandle to the delegate together with the
-                    // trampoline generated for this argument shape and the release function;
-                    // ownership moves here, so the delegate is released exactly once.
-                    let #n = unsafe { #core::Callback::<#arg>::from_raw(#n, #call, #release) };
+                    // trampoline generated for this argument (and return) shape and the release
+                    // function; ownership moves here, so the delegate is released exactly once.
+                    let #n = unsafe { #cb_ty::from_raw(#n, #call, #release) };
                 });
                 continue;
             }
