@@ -134,7 +134,7 @@ pub trait CallbackReturn: sealed::Sealed + Sized {
     ) -> Result<Self, CallbackError>;
 }
 
-/// Primitives, records and enums: written in place, then validated ([`FfiField::validate`]).
+/// Primitives, `bool` (a byte, 0 or 1), records and enums: written in place, then validated ([`FfiField::validate`]).
 impl<T: FfiField + Copy> sealed::Sealed for T {}
 impl<T: FfiField + Copy> CallbackReturn for T {
     fn receive(
@@ -150,25 +150,6 @@ impl<T: FfiField + Copy> CallbackReturn for T {
         })?;
         // SAFETY: initialized and validated above.
         Ok(unsafe { slot.assume_init() })
-    }
-}
-
-/// Written as a byte, 0 or 1.
-impl sealed::Sealed for bool {}
-impl CallbackReturn for bool {
-    fn receive(
-        call: impl FnOnce(*mut c_void) -> Result<(), CallbackError>,
-    ) -> Result<Self, CallbackError> {
-        let mut byte = u8::MAX;
-        call((&mut byte as *mut u8).cast())?;
-        match byte {
-            0 => Ok(false),
-            1 => Ok(true),
-            b => Err(CallbackError {
-                kind: CallbackErrorKind::InvalidReturn,
-                message: format!("{b} is not a valid `bool`"),
-            }),
-        }
     }
 }
 
