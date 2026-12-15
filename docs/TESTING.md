@@ -14,10 +14,9 @@ Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with
 | Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
-The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)). The last CI results on
-GitHub are from commit `73cd4c1` (2026-11-26, before the audit), green on Ubuntu x64, macOS arm64 and Windows x64.
-The current workflow adds Linux arm64, macOS x64, .NET 8, a package-consumer job and MSRV / rustfmt / clippy
-jobs; it has not run on GitHub yet ([BUGS.md](BUGS.md), B14). Miri and ASan: see [Assurance](#assurance) and
+The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
+macOS arm64 and x64 and Windows x64, on .NET 8 and .NET 9, plus package-consumer, MSRV, rustfmt and clippy
+jobs. It was green on GitHub for the 0.1.0 release commit (`a5c4cc4`, 2026-12-15). Miri and ASan: see [Assurance](#assurance) and
 [ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-11). 32-bit: the Rust layouts are verified under Miri for
 i686; the win-x86 CI job has not run yet.
 
