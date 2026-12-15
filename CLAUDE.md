@@ -178,6 +178,8 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
 - [x] Release prep for 0.1.0 (branch `wave4`): CHANGELOG rewritten as the 0.1.0 release notes (the release
   workflow publishes that section), license files in each published crate, yanked lockfile entries updated,
   full benchmark suite re-run, a cancelled stream stops serving buffered items
+- [x] 0.1.0 released 2026-12-15 (tag `v0.1.0` on `main`): crates.io (`taskferry`, `taskferry-core`,
+  `taskferry-macros`), nuget.org (`Taskferry.Runtime`, `Taskferry.Generator`), GitHub Release
 
 ### Deviations from this spec (deliberate)
 

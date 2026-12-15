@@ -20,7 +20,7 @@ Status of the four phases and the deliberate deviations from the original spec a
   provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with two
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
   `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 84/84, no reports). CI: `.github/workflows/assurance.yml` (pull
-  requests, weekly, on demand). Open: the Linux ASan and win-x86 jobs have not run yet (BUGS B14); Miri ignores
+  requests, weekly, on demand). Open: Miri ignores
   leaks (B20); no NativeAOT coverage on win-x86.
 
 ## Features
@@ -108,15 +108,12 @@ Done in `wave4-dotnet`:
 
 ## Packaging
 
-- **P1 — Publish the NuGet packages.** Release automation is in place (`.github/workflows/release.yml`:
-  version check, trusted publishing with token fallback, `--skip-duplicate`, GitHub Release with the
-  packages). `Taskferry.Runtime` now depends on `Taskferry.Generator`. Package-only consumption
-  (`PackageReference`, build, run, NativeAOT publish of `samples/QuickStart`) is a CI job on Linux, macOS and
-  Windows; locally verified on macOS arm64 only so far. Remaining: the first actual publish (owner action, see
-  CONTRIBUTING.md "Releasing"); a package icon.
-- **P2 — Publish to crates.io.** Not blocked any more (the name is decided: Taskferry). `cargo publish
-  --dry-run` passes, with full verification, for `taskferry-core`, `taskferry-macros` and the new facade
-  `taskferry` (one multi-package invocation). Waiting only on the first release.
+- **P1 — Publish the NuGet packages.** Done: 0.1.0 released on 2026-12-15 through
+  `.github/workflows/release.yml` (`Taskferry.Runtime`, `Taskferry.Generator`; nuget.org trusted publishing).
+  Remaining: a package icon (issue #7).
+- **P2 — Publish to crates.io.** Done: `taskferry`, `taskferry-core`, `taskferry-macros` 0.1.0 published by the
+  same run, with a token (`CRATES_IO_TRUSTED_PUBLISHING=false`). Remaining: add a trusted publisher for each
+  crate, then remove that variable and the `CARGO_REGISTRY_TOKEN` secret.
 - **P3 — Facade crate alone.** Resolved: the macro emits `::taskferry_core` when the crate depends on it
   directly (rustc `--extern`), else `::taskferry::__core`, so depending only on `taskferry` works.
 - **P4 — `tokenizers` 1.0.** 1.0 is still a release candidate (1.0.0-rc.6). The example uses the newest stable

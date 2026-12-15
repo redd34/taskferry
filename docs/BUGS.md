@@ -60,13 +60,6 @@ rewritten only when they change, and a crate without exports runs no taskferry c
 contents tell a stale fragment from a current one. A reliable check needs a hook that runs after each crate's
 compile (a `build.rs` or a cargo wrapper).
 
-### B14 — The release workflow has not run on GitHub yet
-Every CI and assurance job has passed on GitHub (PR #2): linux x64/arm64, macOS arm64/x64 and Windows
-verify, the package-consumer jobs, MSRV, rustfmt/clippy, Miri (host, i686 Linux, i686 Windows), Linux
-ASan on net8.0 and net9.0, and the win-x86 job. Only `release.yml` and trusted publishing remain
-unexercised: they run on the first `v*` tag and need the `release` environment and registry trusted
-publishers set up first (see CONTRIBUTING.md, "Releasing").
-
 ### B15 — A callback blocks the Rust thread that calls it
 `Callback<A>` delegates run synchronously on the calling Rust thread: a Tokio worker, a blocking-pool
 thread, or the .NET caller during a synchronous method. A slow or blocking delegate called from a Tokio
