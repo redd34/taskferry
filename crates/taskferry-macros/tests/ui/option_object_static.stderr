@@ -1,0 +1,5 @@
+error: borrowed parameters must use an elided lifetime (`Option<&T>`): .NET only keeps the object alive for the call; take `Option<Arc<T>>` to keep it
+  --> tests/ui/option_object_static.rs:11:35
+   |
+11 |     pub fn keep(&self, s: Option<&'static Session>) -> bool {
+   |                                   ^^^^^^^

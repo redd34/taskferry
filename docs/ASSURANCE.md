@@ -18,7 +18,7 @@ rustup toolchain install nightly --component miri   # once
 
 The script runs four passes, all with `-Zmiri-strict-provenance`:
 
-1. **Tree Borrows**, host target: every test (in the unit tests, 40 run; 3 are ignored under Miri: `hook_child`
+1. **Tree Borrows**, host target: every test (in the unit tests, 47 run; 3 are ignored under Miri: `hook_child`
    and the two `hook_*` tests that spawn it as a child process, which Miri's isolation forbids).
 2. **Stacked Borrows**, host target: the same, minus three tests. It skips the three tests whose test streams are
    `futures::stream::unfold` with a `tokio::task::yield_now().await` inside

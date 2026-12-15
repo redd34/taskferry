@@ -181,7 +181,7 @@ fn main() {
         // An invalid enum before the callback: the call fails, the callback is still released.
         let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
         __tfy_Probe__fails(this, 7, state, add, release, out.as_mut_ptr());
-        assert_eq!(out.assume_init().err.code, CODE_ERROR);
+        assert_eq!(out.assume_init().error().unwrap().code, CODE_ERROR);
         assert_eq!(released(), 3);
 
         let (tx, rx) = mpsc::channel::<u32>();
@@ -228,14 +228,14 @@ fn main() {
         (colors.drop_fn)(colors.ptr, colors.len, colors.cap);
         let mut out = MaybeUninit::<FfiOutcome<FfiOwnedSlice<Color>>>::uninit();
         __tfy_Probe__colors(this, FfiReadOnlySlice { ptr: raw.as_ptr().cast::<Color>(), len: 3 }, out.as_mut_ptr());
-        assert_eq!(out.assume_init().err.code, CODE_ERROR);
+        assert_eq!(out.assume_init().error().unwrap().code, CODE_ERROR);
 
         // A record by value whose enum field is out of range is an error, not UB.
         let mut bad = MaybeUninit::<Pixel>::zeroed();
         bad.as_mut_ptr().cast::<u32>().write(5);
         let mut out = MaybeUninit::<FfiOutcome<Pixel>>::uninit();
         __tfy_Probe__recolor(this, bad, out.as_mut_ptr());
-        assert_eq!(out.assume_init().err.code, CODE_ERROR);
+        assert_eq!(out.assume_init().error().unwrap().code, CODE_ERROR);
         let mut out = MaybeUninit::<FfiOutcome<Pixel>>::uninit();
         __tfy_Probe__recolor(this, MaybeUninit::new(pixels[0]), out.as_mut_ptr());
         assert_eq!(out.assume_init().value.assume_init(), Pixel { x: 1, color: Color::Green });

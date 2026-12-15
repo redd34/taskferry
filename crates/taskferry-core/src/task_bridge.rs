@@ -1,10 +1,13 @@
 //! Bridges a Rust future to a .NET `TaskCompletionSource` via a single-fire callback.
 
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::pin::Pin;
+use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -152,33 +155,171 @@ pub(crate) fn spawn_task_with<R, F>(
             None => work.await,
         }
     };
-    run_bridged(
-        Box::pin(Bridged {
-            fut: Some(fut),
-            guard: Some(guard),
-        }),
-        inline,
-    );
+    let task = Bridged {
+        fut: Some(fut),
+        guard: Some(guard),
+    };
+    if !inline {
+        // Known to pend: Tokio's task cell holds the future itself (one allocation).
+        runtime().spawn(task);
+        return;
+    }
+    let _context = enter();
+    // The first poll has to happen where the future will stay (an `async` block cannot move
+    // once polled), and a pending future must outlive this call, so it cannot be polled on
+    // the stack. `TaskBox` reuses this thread's spare allocation instead.
+    let mut task = TaskBox::new(task);
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    // The user future is wrapped in `catch_async`, so only a panicking `Drop` of it can
+    // unwind here. Dropping `task` then fires the guard's aborted outcome, exactly as
+    // when Tokio drops a panicked task.
+    match catch(|| Pin::new(&mut task).poll(&mut cx)) {
+        // The allocation goes back to this thread's spares: no `malloc` / `free` per call.
+        Ok(Poll::Ready(())) | Err(_) => guarded_drop(move || drop(task)),
+        // Re-polled by a worker with a real waker; futures must tolerate that extra poll.
+        // Tokio's task cell holds only the pointer; the future stays where it was polled.
+        Ok(Poll::Pending) => drop(runtime().spawn(task)),
+    }
 }
 
-/// Polls `task` once inline (if `inline`), then spawns it if it is still pending.
-pub(crate) fn run_bridged<F: Future<Output = ()> + Send + 'static>(
-    mut task: Pin<Box<F>>,
-    inline: bool,
-) {
-    let _context = enter();
-    if inline {
-        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
-        // The user future is wrapped in `catch_async`, so only a panicking `Drop` of it can
-        // unwind here. Dropping `task` then fires the guard's aborted outcome, exactly as
-        // when Tokio drops a panicked task.
-        match catch(|| task.as_mut().poll(&mut cx)) {
-            Ok(Poll::Pending) => {}
-            Ok(Poll::Ready(())) | Err(_) => return guarded_drop(move || drop(task)),
+// ---------------------------------------------------------------- task allocations
+
+/// Spare task allocations are kept per size class: 128 B, 256 B, .. 4 KiB, 16-byte aligned.
+const CLASSES: usize = 6;
+const MIN_CLASS_SHIFT: u32 = 7;
+const CLASS_ALIGN: usize = 16;
+
+/// The size class whose layout covers `layout`, if any.
+fn class_of(layout: Layout) -> Option<usize> {
+    if layout.align() > CLASS_ALIGN {
+        return None;
+    }
+    let shift = layout.size().next_power_of_two().trailing_zeros();
+    let class = shift.saturating_sub(MIN_CLASS_SHIFT) as usize;
+    (class < CLASSES).then_some(class)
+}
+
+fn class_layout(class: usize) -> Layout {
+    // Cannot fail: a power of two of at most 4 KiB, with a power-of-two alignment.
+    Layout::from_size_align(1 << (class as u32 + MIN_CLASS_SHIFT), CLASS_ALIGN).unwrap()
+}
+
+/// At most one spare allocation per class and thread (null: none).
+struct Spares([Cell<*mut u8>; CLASSES]);
+
+impl Drop for Spares {
+    fn drop(&mut self) {
+        for (class, spare) in self.0.iter().enumerate() {
+            let ptr = spare.get();
+            if !ptr.is_null() {
+                // SAFETY: every spare was allocated with `class_layout(class)`, holds no value
+                // and is owned by this thread-local alone.
+                unsafe { dealloc(ptr, class_layout(class)) };
+            }
         }
     }
-    // Re-polled by a worker with a real waker; futures must tolerate that extra poll.
-    runtime().spawn(task);
+}
+
+thread_local! {
+    static SPARES: Spares = const { Spares([const { Cell::new(ptr::null_mut()) }; CLASSES]) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Allocations `TaskBox::new` made on this thread instead of reusing a spare.
+    static FRESH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Takes this thread's spare of `class`, if it has one. `try_with`: during thread-local
+/// teardown there are no spares.
+fn take_spare(class: usize) -> Option<*mut u8> {
+    SPARES
+        .try_with(|s| s.0[class].replace(ptr::null_mut()))
+        .ok()
+        .filter(|p| !p.is_null())
+}
+
+/// Keeps `ptr` (an empty allocation of `class_layout(class)`) as this thread's spare;
+/// `false` when there already is one (or during teardown): the caller frees it.
+fn keep_spare(class: usize, ptr: *mut u8) -> bool {
+    SPARES
+        .try_with(|s| {
+            let free = s.0[class].get().is_null();
+            if free {
+                s.0[class].set(ptr);
+            }
+            free
+        })
+        .unwrap_or(false)
+}
+
+/// A heap-pinned future, like `Pin<Box<F>>`, whose allocation is recycled through a small
+/// per-thread cache (`SPARES`): an async call that completes during its inline first poll
+/// (no-op bodies, cache hits) costs no `malloc` / `free` once its thread has a spare. A
+/// nested call on the same thread (e.g. from a callback) finds no spare and allocates.
+struct TaskBox<F> {
+    ptr: NonNull<F>,
+    _owns: PhantomData<F>,
+}
+
+// SAFETY: `TaskBox` owns its `F` exactly like `Box<F>` does; the spare cache it returns the
+// memory to is per-thread and only touched through `try_with`.
+unsafe impl<F: Send> Send for TaskBox<F> {}
+// Like `Box`: moving the pointer never moves the future.
+impl<F> Unpin for TaskBox<F> {}
+
+impl<F> TaskBox<F> {
+    fn new(value: F) -> Self {
+        let layout = Layout::new::<F>();
+        assert!(layout.size() > 0, "task futures are never zero-sized");
+        let class = class_of(layout);
+        let raw = class.and_then(take_spare).unwrap_or_else(|| {
+            #[cfg(test)]
+            FRESH.with(|n| n.set(n.get() + 1));
+            // SAFETY: non-zero size (asserted above; a class layout is larger still).
+            unsafe { alloc(class.map_or(layout, class_layout)) }
+        });
+        let Some(ptr) = NonNull::new(raw as *mut F) else {
+            handle_alloc_error(layout)
+        };
+        // SAFETY: `ptr` is a fresh or spare allocation that nothing else uses, at least as
+        // large and as aligned as `F` (`class_of` only picks a class layout covering both).
+        unsafe { ptr.as_ptr().write(value) };
+        Self {
+            ptr,
+            _owns: PhantomData,
+        }
+    }
+}
+
+impl<F: Future> Future for TaskBox<F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: `ptr` holds a live `F` that never moves: it is dropped in place before its
+        // memory is reused or freed (`Drop` below), which is the pinning guarantee. `&mut self`
+        // gives exclusive access.
+        unsafe { Pin::new_unchecked(&mut *self.ptr.as_ptr()) }.poll(cx)
+    }
+}
+
+impl<F> Drop for TaskBox<F> {
+    fn drop(&mut self) {
+        /// Recycles or frees the memory, also when `F`'s destructor panics.
+        struct Release(*mut u8, Layout);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let class = class_of(self.1);
+                if !class.is_some_and(|c| keep_spare(c, self.0)) {
+                    // SAFETY: allocated by `TaskBox::new` with exactly this layout; its value
+                    // has been dropped and nothing refers to it any more.
+                    unsafe { dealloc(self.0, class.map_or(self.1, class_layout)) };
+                }
+            }
+        }
+        let _release = Release(self.ptr.as_ptr() as *mut u8, Layout::new::<F>());
+        // SAFETY: `ptr` holds a live `F`; it is dropped exactly once, here.
+        unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
+    }
 }
 
 /// Runs `fut` to completion on Tokio's blocking pool (`async fn` exports marked
@@ -218,7 +359,9 @@ mod tests {
         let tx = unsafe { Box::from_raw(state as *mut mpsc::Sender<(u8, i32, u32)>) };
         // SAFETY: every guard here resolves an `FfiOutcome<u32>` (value zeroed on error).
         let o = unsafe { &*(outcome as *const FfiOutcome<u32>) };
-        let _ = tx.send((o.is_ok, o.err.code, unsafe { o.value.assume_init() }));
+        let _ = tx.send((o.is_ok, o.error().map_or(0, |e| e.code), unsafe {
+            o.value.assume_init()
+        }));
     }
 
     fn guard(tx: &mpsc::Sender<(u8, i32, u32)>) -> CompletionGuard<u32> {
@@ -375,5 +518,109 @@ mod tests {
         token.cancel();
         assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_CANCELLED, 0));
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    fn fresh() -> usize {
+        FRESH.with(Cell::get)
+    }
+
+    #[test]
+    fn ready_inline_calls_reuse_one_allocation() {
+        let (tx, rx) = mpsc::channel();
+        let mut before = 0;
+        for i in 0..100 {
+            if i == 1 {
+                // The first round filled this thread's spare of each size class used.
+                before = fresh();
+            }
+            spawn_task::<u32, _>(guard(&tx), None, async move { Ok(i) });
+            assert_eq!(rx.try_recv().unwrap(), (1, 0, i));
+            // Ready-inline panics and already-cancelled calls recycle the allocation too.
+            spawn_task::<u32, _>(guard(&tx), None, async { panic!("boom") });
+            assert_eq!(rx.try_recv().unwrap(), (0, crate::memory::CODE_PANIC, 0));
+            let token = Arc::new(CancelCell::default());
+            token.cancel();
+            spawn_task::<u32, _>(guard(&tx), Some(token), std::future::pending());
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                (0, crate::memory::CODE_CANCELLED, 0)
+            );
+        }
+        assert_eq!(fresh(), before, "a ready-inline call allocated its task");
+    }
+
+    #[test]
+    fn pending_calls_take_the_spare_and_resolve_on_a_worker() {
+        let (tx, rx) = mpsc::channel();
+        spawn_task::<u32, _>(guard(&tx), None, async { Ok(1) });
+        assert_eq!(rx.try_recv().unwrap(), (1, 0, 1));
+        let before = fresh();
+        // The pending call takes the spare to Tokio; the next call allocates a new one.
+        spawn_task::<u32, _>(guard(&tx), None, async {
+            tokio::task::yield_now().await;
+            Ok(2)
+        });
+        spawn_task::<u32, _>(guard(&tx), None, async { Ok(3) });
+        assert_eq!(fresh(), before + 1);
+        let mut got = [rx.recv().unwrap(), rx.recv().unwrap()];
+        got.sort();
+        assert_eq!(got, [(1, 0, 2), (1, 0, 3)]);
+
+        // Pending, then panicking on a worker.
+        spawn_task::<u32, _>(guard(&tx), None, async {
+            tokio::task::yield_now().await;
+            panic!("later boom")
+        });
+        assert_eq!(rx.recv().unwrap(), (0, crate::memory::CODE_PANIC, 0));
+    }
+
+    /// Ready at once; panics when dropped.
+    struct PanicOnDrop;
+    impl Future for PanicOnDrop {
+        type Output = RustResult<u32>;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<RustResult<u32>> {
+            Poll::Ready(Ok(1))
+        }
+    }
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("drop boom");
+        }
+    }
+
+    #[test]
+    fn a_panicking_future_drop_inline_resolves_aborted_and_recycles_the_allocation() {
+        let (tx, rx) = mpsc::channel();
+        spawn_task::<u32, _>(guard(&tx), None, async { Ok(0) });
+        assert_eq!(rx.try_recv().unwrap(), (1, 0, 0));
+        let before = fresh();
+        spawn_task::<u32, _>(guard(&tx), None, PanicOnDrop);
+        assert_eq!(rx.try_recv().unwrap(), (0, crate::memory::CODE_ABORTED, 0));
+        assert!(rx.try_recv().is_err());
+        spawn_task::<u32, _>(guard(&tx), None, async { Ok(5) });
+        assert_eq!(rx.try_recv().unwrap(), (1, 0, 5));
+        assert_eq!(
+            fresh(),
+            before,
+            "the panicking task's allocation was not recycled"
+        );
+    }
+
+    #[test]
+    fn size_classes_cover_their_layouts() {
+        assert_eq!(class_of(Layout::new::<u8>()), Some(0));
+        assert_eq!(class_of(Layout::new::<[u8; 128]>()), Some(0));
+        assert_eq!(class_of(Layout::new::<[u8; 129]>()), Some(1));
+        assert_eq!(class_of(Layout::new::<[u8; 4096]>()), Some(CLASSES - 1));
+        assert_eq!(class_of(Layout::new::<[u8; 4097]>()), None);
+        assert_eq!(class_of(Layout::from_size_align(64, 32).unwrap()), None);
+        for class in 0..CLASSES {
+            assert_eq!(class_of(class_layout(class)), Some(class));
+        }
+        // A future too large for a class still works (allocated and freed exactly).
+        let (tx, rx) = mpsc::channel();
+        let big = [7u8; 8192];
+        spawn_task::<u32, _>(guard(&tx), None, async move { Ok(big[100] as u32) });
+        assert_eq!(rx.try_recv().unwrap(), (1, 0, 7));
     }
 }

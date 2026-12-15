@@ -73,16 +73,16 @@ public class RuntimeHardeningTests
         Assert.True(await e.MoveNextAsync()); // usable again once the pull completed
     }
 
-    // N5: an item that arrives after DisposeAsync is freed, not leaked into Current.
+    // N5: a pull result that arrives after DisposeAsync is freed, not surfaced.
     [Fact]
-    public async Task ItemAfterDispose_IsFreed()
+    public async Task ResultAfterDispose_IsFreed()
     {
         using var ops = StressOps.Create();
-        // The cursor is never pulled, so its item type is irrelevant; the late item is injected below.
+        // The cursor is never pulled, so its item type is irrelevant; the late result is injected below.
         var e = OpenEnumerator<FfiOwnedSlice, IMemoryOwner<byte>, OwnedSliceConverter<byte>>(CountStream(ops));
         await e.DisposeAsync();
 
-        Assert.Equal(1, CompleteWithFakeSlice(e));
+        Assert.Equal(1, CompleteWithFakeError(e));
         Assert.Null(e.Current);
     }
 
@@ -155,12 +155,12 @@ public class RuntimeHardeningTests
         Assert.Contains("taskferry_abi_version", missing.Message);
     }
 
-    /// <summary>Delivers a fake owned-slice item to <paramref name="e"/>; returns how often it was freed.</summary>
-    private static unsafe long CompleteWithFakeSlice(RustAsyncEnumerator<FfiOwnedSlice, IMemoryOwner<byte>, OwnedSliceConverter<byte>> e)
+    /// <summary>Delivers a failed pull with a fake error message to <paramref name="e"/>; returns how often the message was freed.</summary>
+    private static unsafe long CompleteWithFakeError(RustBatchAsyncEnumerator<FfiOwnedSlice, IMemoryOwner<byte>, OwnedSliceConverter<byte>> e)
     {
         long drops = Interlocked.Read(ref s_fakeDrops);
-        byte value = 1;
-        FfiOutcome<FfiOwnedSlice> late = new() { IsOk = 1, Value = FakeSlice(&value, 1) };
+        byte value = (byte)'x';
+        FfiOutcome<nuint> late = new() { Err = new FfiError { Code = (int)RustErrorCode.Error, Message = FakeSlice(&value, 1) } };
         e.InvokeComplete(&late);
         return Interlocked.Read(ref s_fakeDrops) - drops;
     }
@@ -196,7 +196,7 @@ public class RuntimeHardeningTests
         return NativeMethods.Library.GetExport(field.Name["__s_".Length..]);
     }
 
-    private static RustAsyncEnumerator<TNative, T, TConv> OpenEnumerator<TNative, T, TConv>(nint cursor)
+    private static RustBatchAsyncEnumerator<TNative, T, TConv> OpenEnumerator<TNative, T, TConv>(nint cursor)
         where TNative : unmanaged
         where TConv : IFfiConverter<TNative, T> =>
         new(NativeMethods.Library, cursor, default);

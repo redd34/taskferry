@@ -89,14 +89,15 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
         using var ops = StressOps.Create();
         using var cts = new CancellationTokenSource();
         var sinceCancel = new Stopwatch();
+        int seen = 0;
         Task canceller = Task.Run(async () =>
         {
-            Assert.True(await Poll.Until(() => ops.StreamWaiting() == 1, TimeSpan.FromSeconds(5)), "pull never reached Rust");
+            // Wait for the consumer to drain the three buffered items too: a cancelled stream stops serving them.
+            Assert.True(await Poll.Until(() => ops.StreamWaiting() == 1 && Volatile.Read(ref seen) == 3, TimeSpan.FromSeconds(5)), "pull never reached Rust");
             sinceCancel.Start();
             cts.Cancel();
         });
 
-        int seen = 0;
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
         {
             // Items 0..3 are immediate; the 4th pull sleeps an hour, so only cancellation ends it.

@@ -15,7 +15,7 @@ dotnet test dotnet/Taskferry.Tests -c Release --no-build --nologo
 dotnet test dotnet/Taskferry.Generator.Tests -c Release --no-build --nologo
 
 echo "==> quick-start sample"
-dotnet run --project samples/QuickStart -c Release --no-build
+for TFM in net8.0 net9.0; do dotnet run --project samples/QuickStart -c Release --no-build -f "$TFM"; done
 
 if [ "${SKIP_AOT:-0}" != 1 ]; then
   echo "==> NativeAOT publish + run"

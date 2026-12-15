@@ -166,7 +166,7 @@ The contexts are pooled. Each one implements `IValueTaskSource<T>` over a `Manua
 
 ## Streams are pulled, not pushed
 
-A Rust stream could push every item into a .NET callback as soon as it's produced. Then a slow consumer means unbounded buffering on the .NET side. taskferry uses a pull cursor instead: each `MoveNextAsync` calls `taskferry_stream_next` once, Rust polls `stream.next()` (inline if the item is ready, otherwise on Tokio), and the result comes back through the same `OnComplete` callback. The stream can't produce a pending item N+1 until the consumer asks for it, so backpressure is built in.
+A Rust stream could push every item into a .NET callback as soon as it's produced. Then a slow consumer means unbounded buffering on the .NET side. taskferry uses a pull cursor instead: when its buffer is empty, `MoveNextAsync` calls `taskferry_stream_next_batch`, Rust polls `stream.next()` (inline if the item is ready, otherwise on Tokio) and keeps taking items while they are already ready, up to a batch of 64 (16 for items that own Rust memory), and the batch comes back through the same `OnComplete` callback. The consumer then reads buffered items without a native call. Rust never waits for an item the consumer hasn't asked for, so backpressure is built in; the cost is a bounded prefetch of items that were already ready.
 
 On the C# side, the enumerator is itself the call context, and it implements `IValueTaskSource<bool>` over a reused `ManualResetValueTaskSourceCore<bool>`, so a pull doesn't allocate a new `Task`. A second `MoveNextAsync` while one is in flight throws `InvalidOperationException` instead of corrupting that source.
 

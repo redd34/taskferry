@@ -59,6 +59,8 @@ jobs:
           nuget=$(dotnet msbuild dotnet/Taskferry.Runtime -getProperty:Version)
           echo "tag=$tag crate=$crate nuget=$nuget"
           test "$tag" = "$crate" && test "$tag" = "$nuget"
+          # The GitHub Release notes come from this section; fail before anything is published.
+          grep -q "^## \[$tag\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$tag]' section"; exit 1; }
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify (tests, sample, NativeAOT)
@@ -154,10 +156,25 @@ jobs:
     permissions:
       contents: write # create the release and upload assets
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nuget
           path: artifacts/nuget
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # The "## [<version>]" section, up to the next "## [" heading.
+          awk -v v="## [$VERSION]" 'index($0, v) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"
+            exit 1
+          fi
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,5 +182,5 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+            || gh release create "$TAG" --verify-tag --notes-file notes.md --title "$TAG"
           gh release upload "$TAG" artifacts/nuget/* --clobber

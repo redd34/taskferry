@@ -34,14 +34,37 @@ public static unsafe class RustCallbacks
     }
 
     /// <summary>
-    /// True once <see cref="AppDomain.ProcessExit"/> has been raised: <see cref="Release"/> then
+    /// True once <see cref="AppDomain.ProcessExit"/> has been raised. From then on <see cref="Release"/>
     /// leaves the handle alone (the process is exiting; nothing is leaked for long) instead of
-    /// touching runtime state that may be torn down. Settable by tests.
+    /// touching runtime state that may be torn down, and generated trampolines no longer run
+    /// delegates: an <c>Action</c> call returns at once, a <c>Func</c> call returns an error to Rust
+    /// (see <see cref="RefuseAfterExit"/>). Settable by tests.
     /// </summary>
-    internal static bool ShutdownStarted
+    public static bool ShutdownStarted
     {
         get => s_shutdown;
-        set => s_shutdown = value;
+        internal set => s_shutdown = value;
+    }
+
+    /// <summary>Message of the error a <c>Func</c> trampoline returns to Rust after <see cref="ShutdownStarted"/>.</summary>
+    public const string ProcessExitingMessage = "the .NET process is exiting; the delegate was not called";
+
+    /// <summary>
+    /// Writes <see cref="ProcessExitingMessage"/> into <paramref name="error"/> and returns 1 (the
+    /// trampoline's "threw" status). Never throws: generated <c>Func</c> trampolines call it in place of
+    /// the delegate once <see cref="ShutdownStarted"/> is set.
+    /// </summary>
+    public static byte RefuseAfterExit(FfiStringSink* error)
+    {
+        try
+        {
+            FfiStringSink.Set(error, ProcessExitingMessage);
+        }
+        catch
+        {
+            // Nothing may unwind into Rust; Rust still sees the failure (status 1), without text.
+        }
+        return 1;
     }
 
     /// <summary>Delegates currently held by Rust (leak diagnostics).</summary>

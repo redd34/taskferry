@@ -75,6 +75,31 @@ using (var surface = SurfaceOps.Create())
     if (surface.Join(["a", "b"], "+") != "a+b") return Fail("string array");
     if (surface.Reshape(new Pixel(new Point(1, 1), Shape.Circle, 1), Shape.Square).Shape != Shape.Square) return Fail("enum in record");
 }
+// Exported objects: returned, passed (also optional), in vectors and streamed.
+long accounts = ObjectFunctions.LiveAccounts();
+using (Ledger ledger = await Ledger.CreateAsync("aot", 0))
+{
+    using (Account a = ledger.OpenAccount(1, 10))
+    {
+        if (ledger.BalanceOr(a, -1) != 10 || ledger.BalanceOr(null, -1) != -1) return Fail("object parameter");
+        if (await ledger.BalanceOrAsync(a, -1, 0) != 10) return Fail("async object parameter");
+        ledger.Register(a);
+    }
+    Account[] all = ledger.Accounts();
+    if (all.Length != 1 || all[0].Id() != 1) return Fail("Vec<Arc<T>>");
+    all[0].Dispose();
+    uint ids = 0;
+    await foreach (Account account in ledger.OpenAccounts(1, 40, 0, 0))
+    {
+        uint id;
+        using (account) id = account.Id();
+        ids += id;
+        if (id == 30) break; // releases the prefetched rest
+    }
+    if (ids != 465) return Fail("object stream");
+    ledger.Clear();
+}
+if (ObjectFunctions.LiveAccounts() != accounts) return Fail("object leaked");
 
 Console.WriteLine("AOT OK");
 return 0;

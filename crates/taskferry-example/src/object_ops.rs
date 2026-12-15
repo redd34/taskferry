@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::{stream, Stream, StreamExt};
 use taskferry_core::{RustError, RustResult};
 use taskferry_macros::dotnet_export;
 
@@ -159,6 +160,89 @@ impl Ledger {
     /// `&Self` parameter: an object of the method's own type.
     pub fn same_name(&self, other: &Self) -> bool {
         self.name == other.name
+    }
+
+    /// `Option<&T>` parameter: the account's balance, or `fallback` for none.
+    pub fn balance_or(&self, account: Option<&Account>, fallback: i64) -> i64 {
+        account.map_or(fallback, Account::balance)
+    }
+
+    /// Async `Option<&T>`: the account stays alive while the call waits.
+    pub async fn balance_or_async(
+        &self,
+        account: Option<&Account>,
+        fallback: i64,
+        delay_ms: u64,
+    ) -> i64 {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        account.map_or(fallback, Account::balance)
+    }
+
+    /// `Option<Arc<T>>` parameter: registers the account if there is one.
+    pub fn register_maybe(&self, account: Option<Arc<Account>>) -> bool {
+        account.map(|a| self.register(a)).is_some()
+    }
+
+    /// Async `Option<Arc<T>>`: the ledger keeps the account after the call.
+    pub async fn register_maybe_async(&self, account: Option<Arc<Account>>, delay_ms: u64) -> bool {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        self.register_maybe(account)
+    }
+
+    /// `Vec<Arc<T>>` return: the registered accounts by id.
+    pub fn accounts(&self) -> Vec<Arc<Account>> {
+        let mut accounts: Vec<Arc<Account>> =
+            self.accounts.lock().unwrap().values().cloned().collect();
+        accounts.sort_by_key(|a| a.id);
+        accounts
+    }
+
+    /// Async `Vec<Arc<T>>` return.
+    pub async fn accounts_async(&self, delay_ms: u64) -> RustResult<Vec<Arc<Account>>> {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        Ok(self.accounts())
+    }
+
+    /// Stream of new objects: accounts `first..first + count` (balance = id), all ready at
+    /// once (so .NET prefetches them in batches) or one every `delay_ms`; fails instead of
+    /// yielding the account `fail_at` (0: never).
+    pub fn open_accounts(
+        &self,
+        first: u32,
+        count: u32,
+        fail_at: u32,
+        delay_ms: u64,
+    ) -> impl Stream<Item = RustResult<Account>> {
+        stream::iter(first..first + count).then(move |id| async move {
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            if id == fail_at {
+                return Err(RustError::new(format!("cannot open account {id}")));
+            }
+            Ok(Account::create(id, id as i64))
+        })
+    }
+
+    /// Stream of shared objects: the registered accounts by id.
+    pub fn registered(self: Arc<Self>) -> impl Stream<Item = RustResult<Arc<Account>>> {
+        stream::iter(self.accounts().into_iter().map(Ok))
+    }
+
+    /// Stream of optional objects: the registered account for each id, or none.
+    pub fn lookup(
+        self: Arc<Self>,
+        ids: Vec<u32>,
+    ) -> impl Stream<Item = RustResult<Option<Arc<Account>>>> {
+        stream::iter(ids).map(move |id| Ok(self.find(id)))
+    }
+
+    /// Stream of object vectors: the registered accounts, `rounds` times.
+    pub fn snapshots(
+        self: Arc<Self>,
+        rounds: u32,
+    ) -> impl Stream<Item = RustResult<Vec<Arc<Account>>>> {
+        stream::iter(0..rounds).map(move |_| Ok(self.accounts()))
     }
 }
 

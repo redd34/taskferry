@@ -78,8 +78,9 @@ impl<T> TypedCursor<T> {
         }
     }
 
-    /// One poll with a no-op waker: `None` while the stream is pending.
-    fn poll_ready(&self, slot: &mut Slot<T>) -> Option<Option<RustResult<T>>> {
+    /// One poll with a no-op waker: `None` while the stream is pending. A panic in the stream
+    /// unwinds out of here: callers catch it and drop the stream.
+    fn poll_uncaught(&self, slot: &mut Slot<T>) -> Option<Option<RustResult<T>>> {
         if let Some(e) = slot.stash.take() {
             return Some(Some(Err(e)));
         }
@@ -90,15 +91,18 @@ impl<T> TypedCursor<T> {
             Some(_) if self.token.is_cancelled() => Some(Some(Err(RustError::cancelled()))),
             Some(stream) => {
                 let mut cx = Context::from_waker(futures::task::noop_waker_ref());
-                // Caught here (not only by the task) so a panicking stream is dropped by
-                // `settle` instead of being polled again by the next pull.
-                match catch(|| stream.as_mut().poll_next(&mut cx)) {
-                    Ok(Poll::Pending) => None,
-                    Ok(Poll::Ready(item)) => Some(item),
-                    Err(e) => Some(Some(Err(e))),
+                match stream.as_mut().poll_next(&mut cx) {
+                    Poll::Pending => None,
+                    Poll::Ready(item) => Some(item),
                 }
             }
         }
+    }
+
+    /// [`Self::poll_uncaught`] with the panic caught, so a panicking stream is dropped by
+    /// `settle` instead of being polled again by the next pull.
+    fn poll_ready(&self, slot: &mut Slot<T>) -> Option<Option<RustResult<T>>> {
+        catch(|| self.poll_uncaught(slot)).unwrap_or_else(|e| Some(Some(Err(e))))
     }
 
     /// Waits for the next item (slow path, inside a Tokio task).
@@ -135,31 +139,39 @@ impl<T: IntoFfi> TypedCursor<T> {
     /// non-item; an error is stashed for the next pull (the end is implied by `stream == None`).
     /// Each item written is converted with `into_ffi`, so ownership of any buffer it holds
     /// passes to the pull's receiver, which must free every one of the items reported.
+    ///
+    /// Never fails and never unwinds: a panic (in the stream's `poll_next` or `Drop`) must not
+    /// unwind past the items already written, whose ownership would be lost. One `catch`
+    /// covers the whole batch (it costs a few ns, so not one per item); `count` is updated
+    /// item by item, so a panic keeps every item written before it, drops the stream and is
+    /// reported by the next pull.
     fn fill(&self, slot: &mut Slot<T>, buf: *mut T::Ffi, mut count: usize, max: usize) -> usize {
-        while count < max {
-            let Some(item) = self.poll_ready(slot) else {
-                break;
-            };
-            let settled = match item {
-                Some(Ok(value)) => Ok(value),
-                // Only these may drop the stream: a panicking `Drop` must not unwind past the
-                // items already written (their ownership would be lost), so it is caught and
-                // reported like any later error. Not on the item path: `catch` costs a few ns.
-                other => catch(|| Self::settle(slot, other)).and_then(|r| r),
-            };
-            match settled {
-                Ok(value) => {
-                    // SAFETY: `buf` has room for `max` items and is owned by the pull (caller contract).
-                    unsafe { buf.add(count).write(value.into_ffi()) };
-                    count += 1;
-                }
-                Err(e) => {
-                    if e.code != CODE_END_OF_STREAM {
-                        slot.stash = Some(e);
-                    }
+        let filled = catch(|| {
+            while count < max {
+                let Some(item) = self.poll_uncaught(slot) else {
                     break;
+                };
+                match Self::settle(slot, item) {
+                    Ok(value) => {
+                        // SAFETY: `buf` has room for `max` items and is owned by the pull
+                        // (caller contract).
+                        unsafe { buf.add(count).write(value.into_ffi()) };
+                        count += 1;
+                    }
+                    Err(e) => {
+                        if e.code != CODE_END_OF_STREAM {
+                            slot.stash = Some(e);
+                        }
+                        break;
+                    }
                 }
             }
+        });
+        if let Err(e) = filled {
+            // Drop the poisoned stream (unless `settle` already took it and its `Drop` was
+            // what panicked); a second panic is dropped in favour of the first.
+            let _ = catch(|| drop(slot.stream.take()));
+            slot.stash = Some(e);
         }
         count
     }
@@ -228,12 +240,22 @@ impl<T: IntoFfi + Send + 'static> Cursor for TypedCursor<T> {
             return;
         };
         let work = async move {
-            let mut slot = self.slot.lock().await;
-            let item = self.next_item(&mut slot).await;
-            let first = Self::settle(&mut slot, item)?;
-            // SAFETY: room for `max >= 1` items (caller contract).
-            unsafe { buf.get().write(first.into_ffi()) };
-            Ok(self.fill(&mut slot, buf.get(), 1, max))
+            let cursor = self;
+            let count = {
+                let mut slot = cursor.slot.lock().await;
+                let item = cursor.next_item(&mut slot).await;
+                let first = Self::settle(&mut slot, item)?;
+                // SAFETY: room for `max >= 1` items (caller contract).
+                unsafe { buf.get().write(first.into_ffi()) };
+                cursor.fill(&mut slot, buf.get(), 1, max)
+            };
+            // Items are written, and the receiver frees them only on success, so nothing may
+            // fail from here on (no `.await` either: an abort would report aborted). This may
+            // be the last reference to the cursor (.NET freed it while this pull was
+            // pending), whose stream's `Drop` may panic: contain it instead of letting
+            // `catch_async` turn this pull into a panic outcome that leaks the items (B24).
+            guarded_drop(move || drop(cursor));
+            Ok(count)
         };
         spawn_task_with::<usize, _>(guard, None, work, false);
     }
@@ -356,7 +378,7 @@ mod tests {
         // so it owns the box; items are `u32`.
         let tx = unsafe { Box::from_raw(state as *mut mpsc::Sender<(u8, i32)>) };
         let o = unsafe { &*(outcome as *const FfiOutcome<u32>) };
-        let _ = tx.send((o.is_ok, o.err.code));
+        let _ = tx.send((o.is_ok, o.error().map_or(0, |e| e.code)));
     }
 
     fn pull(cursor: *const c_void) -> (u8, i32) {
@@ -431,7 +453,7 @@ mod tests {
         } else {
             0
         };
-        let _ = tx.send((o.is_ok, o.err.code, n));
+        let _ = tx.send((o.is_ok, o.error().map_or(0, |e| e.code), n));
     }
 
     fn pull_batch(cursor: *const c_void, buf: &mut [u32]) -> (u8, i32, Vec<u32>) {
@@ -582,6 +604,75 @@ mod tests {
         assert_eq!(pull_strings(cursor, 8).1, CODE_END_OF_STREAM);
         // SAFETY: not used afterwards.
         unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
+    }
+
+    #[test]
+    fn a_stream_panicking_mid_batch_keeps_the_items_before_it() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let seen = polls.clone();
+        let stream = futures::stream::poll_fn(move |_| -> Poll<Option<RustResult<String>>> {
+            match seen.fetch_add(1, Ordering::SeqCst) {
+                0 => Poll::Ready(Some(Ok("a".into()))),
+                1 => Poll::Ready(Some(Ok("b".into()))),
+                _ => panic!("poll boom"),
+            }
+        });
+        let cursor = FfiStreamCursor::new(stream);
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pull_strings(cursor, 8), (1, 0, strs(&["a", "b"])));
+        assert_eq!(pull_strings(cursor, 8).1, CODE_PANIC);
+        assert_eq!(pull_strings(cursor, 8).1, CODE_END_OF_STREAM);
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            3,
+            "poisoned stream was polled again"
+        );
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
+    }
+
+    /// B24: the slow path of a batch pull wrote an item, then dropped the last reference to
+    /// the cursor (.NET freed it meanwhile) and the stream's `Drop` panicked. The pull must
+    /// still succeed so the receiver frees the item.
+    #[test]
+    fn a_batch_whose_cursor_is_freed_meanwhile_still_delivers_its_items() {
+        struct FreesItsCursor {
+            polls: usize,
+            cursor: Arc<std::sync::atomic::AtomicPtr<c_void>>,
+        }
+        impl Stream for FreesItsCursor {
+            type Item = RustResult<String>;
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
+                self.polls += 1;
+                match self.polls {
+                    // Fast path (inline): pending, so the pull goes to Tokio.
+                    1 => Poll::Pending,
+                    2 => Poll::Ready(Some(Ok("a".into()))),
+                    // Inside `fill` on the worker: .NET frees the cursor while the pull runs.
+                    _ => {
+                        let cursor = self.cursor.load(Ordering::SeqCst) as *const FfiStreamCursor;
+                        // SAFETY: the cursor is live and not used by the test afterwards.
+                        unsafe { taskferry_stream_free(cursor) };
+                        Poll::Pending
+                    }
+                }
+            }
+        }
+        impl Drop for FreesItsCursor {
+            fn drop(&mut self) {
+                panic!("drop boom");
+            }
+        }
+        let slot = Arc::new(std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()));
+        let cursor = FfiStreamCursor::new(FreesItsCursor {
+            polls: 0,
+            cursor: slot.clone(),
+        });
+        slot.store(cursor as *mut c_void, Ordering::SeqCst);
+        assert_eq!(pull_strings(cursor, 8), (1, 0, vec!["a".to_string()]));
     }
 
     #[test]

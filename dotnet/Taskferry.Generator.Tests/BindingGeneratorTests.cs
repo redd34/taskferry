@@ -462,8 +462,12 @@ public class BindingGeneratorTests
         Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);", r.Source);
         Assert.Contains("internal struct __tfy_cbargs_5Pixel6string4bool\n    {\n        public global::Demo.Pixel Item0;\n        public global::Taskferry.Runtime.FfiReadOnlySlice Item1;\n        public byte Item2;\n    }", r.Source);
+        // Argument structs are keyed by name, like func ones: one definition per library (F7).
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_cbargs_5Pixel6string4bool\b"));
         Assert.Contains("(state)(((__tfy_cbargs_5Pixel6string4bool*)args)->Item0, global::Taskferry.Runtime.RustCallbacks.Utf8(((__tfy_cbargs_5Pixel6string4bool*)args)->Item1), ((__tfy_cbargs_5Pixel6string4bool*)args)->Item2 != 0);", r.Source);
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.OnUnhandledException(e);", r.Source);
+        // B23: no delegate runs once .NET is shutting down.
+        Assert.Contains("internal static void __tfy_cb__unit(nint state, void* args)\n    {\n        // .NET is shutting down: the delegate may touch torn-down state (B23).\n        if (global::Taskferry.Runtime.RustCallbacks.ShutdownStarted) return;\n", r.Source);
         // Three native arguments per callback; the handle is freed only if the native call never started.
         Assert.Contains("__TaskferryNative.tfy_demo__X__count_0123abcd(this.handle, @n, __p_cb, &__TaskferryNative.__tfy_cb_3u32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
         Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void>, delegate* unmanaged[Cdecl]<nint, void>, global::Taskferry.Runtime.FfiOutcome<byte>*, void>", r.Source);
@@ -493,6 +497,21 @@ public class BindingGeneratorTests
         Assert.Contains("internal static void __tfy_cb_1A1B(nint state, void* args)", r.Source);
         Assert.Contains("global::System.Action<global::Demo.A__B>>(state)(*(global::Demo.A__B*)args);", r.Source);
         Assert.Contains("internal struct __tfy_cbargs_1A1B", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    // B27: records / enums named like the callback types bind as ordinary value types.
+    [Fact]
+    public void TypesNamedFuncOrCallback_AreOrdinaryParameters()
+    {
+        var r = Run(Manifest(
+            Record("Func", fields: [("x", "u32")]),
+            Enum("Callback", "u8", variants: [("A", "1")]),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("take", ps: [("f", "Func"), ("c", "Callback"), ("cb", "callback<Func>"), ("g", "func<Callback->Func>")]))));
+        AssertClean(r);
+        Assert.Contains("public unsafe int Take(global::Demo.Func @f, global::Demo.Callback @c, global::System.Action<global::Demo.Func> @cb, global::System.Func<global::Demo.Callback, global::Demo.Func> @g)", r.Source);
         Assert.True(r.Output.Emit(Stream.Null).Success);
     }
 
@@ -566,6 +585,7 @@ public class BindingGeneratorTests
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs_5Point3f64\b"));
         Assert.Contains("global::Taskferry.Runtime.RustCallbacks.Target<global::System.Action<uint>>(state)(*(uint*)args);\n            return 0;", r.Source);
         Assert.Contains("return global::Taskferry.Runtime.FfiStringSink.SetException(error, e);", r.Source);
+        Assert.Contains("if (global::Taskferry.Runtime.RustCallbacks.ShutdownStarted) return global::Taskferry.Runtime.RustCallbacks.RefuseAfterExit(error);\n        try", r.Source);
         Assert.DoesNotContain("__tfy_fn_3u324unit(nint state, void* args)\n", r.Source);
         // Same three native arguments as a callback, with the value-returning trampoline type.
         Assert.Contains("__TaskferryNative.tfy_demo__X__sum_0123abcd(this.handle, @n, __p_f, &__TaskferryNative.__tfy_fn_3u323i32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
@@ -617,6 +637,20 @@ public class BindingGeneratorTests
         Assert.Contains("Echo(string[] @words,", r.Source);
         Assert.Contains("using var __p_parts = new global::Taskferry.Runtime.Utf8ArrayArg(@parts);", r.Source);
         Assert.Contains("(this.handle, __p_parts.Slice, __p_more.Slice, &__tfy_out)", r.Source);
+    }
+
+    // H3: sync shims do not zero the outcome (Rust writes all of it) or their stackalloc UTF-8 buffers.
+    [Fact]
+    public void SyncShims_SkipZeroingTheOutcomeAndStackBuffers()
+    {
+        var r = Run(Manifest(SurfaceShapes()));
+        AssertClean(r);
+        Assert.DoesNotContain("__tfy_out = default", r.Source);
+        Assert.Contains("global::System.Runtime.CompilerServices.Unsafe.SkipInit(out global::Taskferry.Runtime.FfiOutcome<", r.Source);
+        Assert.Contains("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    public unsafe string Join(", r.Source);
+        Assert.Contains("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    private unsafe nint EchoOpen(", r.Source);
+        // Async shims keep the default: their locals outlive nothing Rust writes.
+        Assert.DoesNotContain("[global::System.Runtime.CompilerServices.SkipLocalsInit]\n    public unsafe global::System.Threading.Tasks.ValueTask", r.Source);
     }
 
     [Fact]
@@ -742,22 +776,69 @@ public class BindingGeneratorTests
     }
 
     [Fact]
-    public void Objects_ByValueOrAsStreamItems_AreReported()
+    public void Objects_ByValue_AreReportedAsTfy008()
     {
         var r = Run(Manifest(
             Struct("Engine"), Struct("Session"),
             Impl("Engine", "demo", Ctor,
                 M("take", ps: [("s", "Session")]),
                 M("opt", ps: [("s", "option<Session>")]),
-                M("sessions", "stream", ret: "Session"),
+                M("many", ps: [("s", "slice<Session>")]),
                 M("each", ps: [("cb", "callback<Session>")]),
+                M("maybe_many", ret: "option<vec<Session>>"),
                 M("add")),
             Record("Holder", fields: [("s", "Session")])));
-        Assert.Equal(["TFY006", "TFY006", "TFY006", "TFY006", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id).Order());
-        Assert.Contains("stream items cannot be exported objects", r.GeneratorDiagnostics.Single(d => d.Id == "TFY008").GetMessage());
+        Assert.Equal(["TFY008", "TFY008", "TFY008", "TFY008", "TFY008", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id));
+        Assert.All(r.GeneratorDiagnostics, d => Assert.Contains("'Session' is an exported object", d.GetMessage()));
+        Assert.Contains(r.GeneratorDiagnostics, d => d.GetMessage().StartsWith("'Holder.s'", StringComparison.Ordinal));
         Assert.Empty(r.CompileDiagnostics);
         Assert.Contains(" Add()", r.Source);
-        Assert.DoesNotContain("Sessions(", r.Source);
+        Assert.DoesNotContain("Take(", r.Source);
+        Assert.DoesNotContain("struct Holder", r.Source);
+    }
+
+    /// <summary>Objects as stream items (also optional and in vectors), optional object parameters, and object vectors.</summary>
+    [Fact]
+    public void Objects_StreamItemsOptionalParametersAndVecs()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(Engine e, Session s, System.Threading.CancellationToken ct)
+                {
+                    await foreach (Session item in e.Sessions(3, ct)) item.Dispose();
+                    await foreach (Session? item in e.Maybe(ct)) item?.Dispose();
+                    await foreach (Session[] items in e.Batches(ct)) { }
+                    int n = e.Use(null) + e.Use(s) + e.Keep(null);
+                    n += await e.UseAsync(s, ct) + await e.UseAsync(null, ct);
+                    Session[] all = e.All();
+                    all = await e.AllAsync(ct);
+                    n += DemoFunctions.Count(null);
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"), Struct("Session"),
+            Impl("Engine", "demo", Ctor,
+                M("sessions", "stream", ret: "Session", ps: [("n", "u32")]),
+                M("maybe", "stream", ret: "option<Session>"),
+                M("batches", "stream", ret: "vec<Session>"),
+                M("use", ret: "i32", ps: [("s", "option<ref<Session>>")]),
+                M("keep", ret: "i32", ps: [("s", "option<ref<Engine>>")]),
+                M("use_async", "async", ret: "i32", ps: [("s", "option<ref<Session>>")]),
+                M("all", ret: "vec<Session>"),
+                M("all_async", "async", ret: "vec<Session>")),
+            Function(M("count", self: false, ret: "i32", ps: [("s", "option<ref<Session>>")]))), userCode: user);
+        AssertClean(r);
+        Assert.Contains("RustBatchAsyncEnumerator<nint, global::Demo.Session, global::Demo.Session.__TaskferryConverter>", r.Source);
+        Assert.Contains("RustBatchAsyncEnumerator<global::Taskferry.Runtime.FfiOption<nint>, global::Demo.Session?, global::Demo.Session.__TaskferryOptionConverter>", r.Source);
+        Assert.Contains("ObjectArrayConverter<global::Demo.Session, global::Demo.Session.__TaskferryConverter>", r.Source);
+        // Null passes handle 0 and takes no SafeHandle reference.
+        Assert.Contains("(@s is null ? 0 : @s.DangerousGetHandle())", r.Source);
+        Assert.Contains("@s?.DangerousAddRef(ref __p_s_ref);", r.Source);
+        Assert.Contains("if (__p_s_ref) @s!.DangerousRelease();", r.Source);
+        Assert.DoesNotContain("ThrowIfNull(@s)", r.Source);
     }
 
     [Fact]

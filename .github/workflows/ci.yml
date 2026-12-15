@@ -126,9 +126,13 @@ jobs:
         run: |
           props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")
           dotnet build samples/QuickStart -c Release "${props[@]}"
-          dotnet run --project samples/QuickStart -c Release --no-build
+          for tfm in net8.0 net9.0; do
+            dotnet run --project samples/QuickStart -c Release --no-build -f "$tfm"
+          done
       - name: NativeAOT publish and run samples/QuickStart from the packages
         run: |
           props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")
-          dotnet publish samples/QuickStart -c Release -r ${{ matrix.rid }} -p:PublishAot=true -o artifacts/quickstart-aot "${props[@]}"
-          ./artifacts/quickstart-aot/QuickStart
+          for tfm in net8.0 net9.0; do
+            dotnet publish samples/QuickStart -c Release -f "$tfm" -r ${{ matrix.rid }} -p:PublishAot=true -o "artifacts/quickstart-aot/$tfm" "${props[@]}"
+            "./artifacts/quickstart-aot/$tfm/QuickStart"
+          done
