@@ -4,7 +4,7 @@
 #
 # Passes:
 #   1. Tree Borrows, strict provenance, host target: every test.
-#   2. Stacked Borrows, strict provenance, host target: every test except the two whose test streams hit a
+#   2. Stacked Borrows, strict provenance, host target: every test except the three whose test streams hit a
 #      Stacked Borrows false positive in futures' `Unfold` (reproduced without any taskferry code; docs/ASSURANCE.md).
 #   3. Tree Borrows on 32-bit targets (cross-interpreted, no 32-bit toolchain needed): the layout tests check
 #      32-bit expectations (BUGS B6) and the bridges run with 4-byte pointers.
@@ -30,7 +30,8 @@ run() {
 
 run "-Zmiri-tree-borrows $BASE" -- "$@"
 run "$BASE" -- --skip batches_take_ready_items_and_defer_a_trailing_error \
-  --skip ready_items_resolve_inline_and_pending_ones_on_tokio "$@"
+  --skip ready_items_resolve_inline_and_pending_ones_on_tokio \
+  --skip string_batches_keep_order_and_report_a_mid_batch_error_after_its_items "$@"
 for target in $MIRI_TARGETS; do
   run "-Zmiri-tree-borrows $BASE" --target "$target" -- "$@"
 done

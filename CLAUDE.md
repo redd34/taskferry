@@ -134,14 +134,14 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `next-wave` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (49 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 25 compile-fail and 3 run-pass cases), `Taskferry.Tests` 84/84 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 46/46, quick-start sample, NativeAOT publish + run on net8.0 and
-net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day, locally: `./scripts/miri.sh` passes
-(Tree + Stacked Borrows on aarch64-apple-darwin, Tree Borrows on i686-unknown-linux-gnu and i686-pc-windows-msvc;
-core: 30 passed, 3 ignored) and `./scripts/asan.sh` passes (84/84 under ASan). The Linux ASan and win-x86 CI jobs
-in `.github/workflows/assurance.yml` have not run yet.
+Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave3` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+.NET 8 runtime): Rust workspace tests (64 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 34 compile-fail and 4 run-pass cases), `Taskferry.Tests` 117/117 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 57/57, quick-start sample, NativeAOT publish + run on net8.0 and
+net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day on `wave3`: `./scripts/miri.sh` passes (Tree Borrows on aarch64-apple-darwin, i686-unknown-linux-gnu
+and i686-pc-windows-msvc: core 40 passed, 3 ignored; Stacked Borrows on the host with three `futures::stream::unfold`
+false positives skipped) and `./scripts/asan.sh` passes (117/117 under ASan). The Linux ASan and win-x86 CI jobs in
+`.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
 - [x] Phase 2 — `#[dotnet_export]` + `Taskferry.Generator` + cancellation; NativeAOT gate: `dotnet/Taskferry.AotSmoke` (published and run by `verify.sh`)
@@ -154,6 +154,17 @@ in `.github/workflows/assurance.yml` have not run yet.
   `Callback<A>` parameters, `&[&str]` / `Vec<String>` parameters, enums in records and slices (manifest 4);
   configurable Tokio runtime, `RustDiagnostics` with opt-in leak tracking, growable context pool; Miri / ASan /
   32-bit assurance (`docs/ASSURANCE.md`); tokenizer showcase vs Microsoft.ML.Tokenizers (`docs/SHOWCASE.md`)
+- [x] Wave 3 (branch `wave3`):
+  objects (`wave3-objects`): exported objects as returns and `&T` / `Arc<T>` parameters, async constructors
+  (manifest 5); gate: `ObjectSurfaceTests`
+- [x] `Func<A, R>` value-returning callbacks (`wave3-func-callbacks`, manifest 5); gate: `FuncCallbackTests`
+- [x] Edge fixes (`wave3-edges`): `bool` record fields, callback release skipped after `ProcessExit` (B17),
+  collision-free callback shape names, capped backtrace in `RustFfiException.ToString()` and
+  `ResetBacktraceCapture` (B16)
+- [x] Perf (`wave3-perf`): batched pulls for every stream item type (F5), context pool default 1024
+  (B18) and `ResetPoolStats`, one-time Tokio context entry per thread, outcomes read in place (`docs/TESTING.md`)
+- [x] B21 (`wave3-b21`): same-named exported types are a compile error (macro) / TFY009 (generator) instead of
+  binding the wrong C# type
 
 ### Deviations from this spec (deliberate)
 
@@ -180,11 +191,15 @@ in `.github/workflows/assurance.yml` have not run yet.
   1 error, 2 panic, 3 cancelled, 4 end of stream, 5 aborted. A `CompletionGuard` dropped without completing reports
   aborted (5), not cancelled; .NET maps aborted to a cancellation only when the caller's token was cancelled,
   otherwise to `RustFfiException { Code = Aborted }`.
+- **Threads stay inside the Tokio context.** `Runtime::enter` costs about 15 ns per call (a mutex shared by all
+  threads plus an `Arc` clone), so `runtime::enter` enters a thread outside any Tokio context (a .NET thread) once and
+  never leaves; Tokio worker / blocking threads still enter per call.
 - **A process-wide panic hook** (installed on the first exported call, chained to the previous hook) records the
   location and optional backtrace of panics inside shims and keeps them off stderr (`TASKFERRY_PANIC_STDERR=1`
   prints them). A hook the application installs later replaces it.
-- **No `FfiStreamItem<T>`.** A stream pull resolves an `FfiOutcome<T>`; end-of-stream is error code 4. Streams of
-  primitives and records are pulled in batches (`taskferry_stream_next_batch`, up to 64 ready items per call).
+- **No `FfiStreamItem<T>`.** A stream pull resolves an `FfiOutcome<T>`; end-of-stream is error code 4. Every stream
+  is pulled in batches (`taskferry_stream_next_batch`: up to 64 ready items per call, 16 for items that own Rust
+  memory); buffered items stay native until `MoveNextAsync` converts them, and an early break frees the rest.
 - **Completion callbacks take `*const FfiOutcome<T>`** (type-erased pointer) so a single non-generic
   `[UnmanagedCallersOnly]` method serves every `T` (such methods cannot be generic).
 - **C# mirrors `FfiOwnedSlice` / `FfiReadOnlySlice` are non-generic** (their layout does not depend on `T`).
@@ -192,14 +207,19 @@ in `.github/workflows/assurance.yml` have not run yet.
   opt-in `RustDiagnostics.TrackLeaks` reports them with their creation stack but does not free them.
   Pins are ref-counted, so disposing an owner that an async call still has pinned defers the free.
 - **The manifest is not `target/taskferry-bindings.json`.** It is written only by real builds, next to the
-  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 4), merged from
+  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 5), merged from
   per-crate fragments. Symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>`.
 - **ABI handshake:** `taskferry_abi_version` (ABI 3) is checked when `RustLibrary` loads a library.
 - **Callbacks** (not in the spec): a `Callback<A>` parameter lowers to `(state, call, release)`: a `GCHandle` to the
   delegate, a generated `[UnmanagedCallersOnly]` trampoline per argument shape, and a release function Rust calls
   exactly once when the last clone drops. Arguments cross as a pointer to their C form (tuples as `FfiTuple2/3`,
   strings as borrowed UTF-8). Delegate exceptions go to the static `RustCallbacks.UnhandledException`, not to an
-  event on `RustLibrary`.
+  event on `RustLibrary`. `Func<A, R>` (a separate type, so `Callback<A>` is unchanged) lowers the same way with a
+  `FuncCallFn` trampoline per argument + return shape: `call(state, args, ret, error) -> u8` writes `R` through
+  `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
+  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
+  exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
+  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns.
 - **Records implement `FfiField`** (validated field by field, so they can hold enums) instead of `FfiPrimitive`;
   by-value records cross as `MaybeUninit<Record>` with the same ABI.
 - **Runtime configuration** (not in the spec): `taskferry_core::runtime::configure`, `TASKFERRY_WORKER_THREADS` /
@@ -217,17 +237,23 @@ in `.github/workflows/assurance.yml` have not run yet.
 Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive, record or enum),
 `&[&str]` / `Vec<String>` (`ReadOnlySpan<string>`; `string[]` on streams, where `&[&str]` is rejected), `Option<T>`
 (T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `#[dotnet_export]` records and enums by value,
-`Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those).
+`Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those),
+`&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
+one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
+`Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum).
 Returns:
-the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), each optionally in
-`RustResult<_>`; `impl Stream<Item = RustResult<T>>`. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
-primitives/records/enums (no `bool` fields; C# sequential struct, layout checked at load). Enums: fieldless with explicit
+the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
+`T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), each optionally in
+`RustResult<_>`; `impl Stream<Item = RustResult<T>>` (not of objects: TFY008). Async constructors: an `async fn`
+without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
+primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
+a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, callbacks that return a value or are
-async, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
+types, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
+types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
 

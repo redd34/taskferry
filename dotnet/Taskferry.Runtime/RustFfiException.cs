@@ -113,11 +113,26 @@ public sealed class RustFfiException : Exception
 
     public bool IsAborted => Code == RustErrorCode.Aborted;
 
+    /// <summary>Lines of <see cref="RustBacktrace"/> that <see cref="ToString"/> includes (about 10 frames).</summary>
+    public const int BacktraceLinesInToString = 20;
+
+    /// <summary>
+    /// The .NET exception text, then the Rust location and the first <see cref="BacktraceLinesInToString"/> lines
+    /// of the Rust backtrace (with a count of the lines left out); the full backtrace is <see cref="RustBacktrace"/>.
+    /// </summary>
     public override string ToString()
     {
         string s = base.ToString();
         if (RustLocation is not null) s += $"{Environment.NewLine}   at Rust {RustLocation}";
-        if (RustBacktrace is not null) s += $"{Environment.NewLine}--- Rust backtrace ---{Environment.NewLine}{RustBacktrace}";
+        if (RustBacktrace is not null) s += $"{Environment.NewLine}--- Rust backtrace ---{Environment.NewLine}{Truncate(RustBacktrace)}";
         return s;
+    }
+
+    private static string Truncate(string backtrace)
+    {
+        string[] lines = backtrace.TrimEnd().Split('\n');
+        if (lines.Length <= BacktraceLinesInToString) return backtrace;
+        return string.Join("\n", lines, 0, BacktraceLinesInToString)
+            + $"\n   ... {lines.Length - BacktraceLinesInToString} more lines (see RustFfiException.RustBacktrace)";
     }
 }

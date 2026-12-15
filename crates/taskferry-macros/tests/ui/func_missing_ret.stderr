@@ -1,0 +1,23 @@
+error: expected `Func<A, R>` (`Func<(), R>` for no arguments)
+ --> tests/ui/func_missing_ret.rs:9:27
+  |
+9 |     pub fn each(&self, f: Func<u32>) {
+  |                           ^^^^^^^^^
+
+error[E0107]: struct takes 2 generic arguments but 1 generic argument was supplied
+ --> tests/ui/func_missing_ret.rs:9:27
+  |
+9 |     pub fn each(&self, f: Func<u32>) {
+  |                           ^^^^ --- supplied 1 generic argument
+  |                           |
+  |                           expected 2 generic arguments
+  |
+note: struct defined here, with 2 generic parameters: `A`, `R`
+ --> $WORKSPACE/crates/taskferry-core/src/callback/func.rs
+  |
+  | pub struct Func<A, R> {
+  |            ^^^^ -  -
+help: add missing generic argument
+  |
+9 |     pub fn each(&self, f: Func<u32, R>) {
+  |                                   +++

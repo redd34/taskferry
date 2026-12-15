@@ -9,10 +9,10 @@ pub mod runtime;
 pub mod stream_bridge;
 pub mod task_bridge;
 
-pub use callback::{Callback, CallbackArg};
+pub use callback::{Callback, CallbackArg, CallbackError, CallbackErrorKind, CallbackReturn, Func};
 pub use elements::FfiField;
 pub use memory::{
-    ErrorCode, FfiBytes, FfiError, FfiOption, FfiOutcome, FfiOwnedSlice, FfiPrimitive,
+    ErrorCode, FfiBytes, FfiError, FfiObject, FfiOption, FfiOutcome, FfiOwnedSlice, FfiPrimitive,
     FfiReadOnlySlice, FfiSlice, FfiString, FfiValue, IntoFfi, RustError, RustResult,
 };
 pub use task_bridge::{spawn_task, CompletionCallback, CompletionGuard};

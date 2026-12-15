@@ -1,0 +1,45 @@
+error[E0277]: `Session` cannot be passed by value across the .NET boundary
+  --> tests/ui/object_by_value.rs:12:27
+   |
+12 |     pub fn take(&self, s: Session) -> u32 {
+   |                           ^^^^^^^ not a primitive, bool, or #[dotnet_export] record / enum
+   |
+help: the trait `FfiValue` is not implemented for `Session`
+  --> tests/ui/object_by_value.rs:4:1
+   |
+ 4 | pub struct Session;
+   | ^^^^^^^^^^^^^^^^^^
+   = note: add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`
+   = help: the following other types implement trait `FfiValue`:
+             bool
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+           and $N others
+
+error[E0277]: `Session` cannot be passed by value across the .NET boundary
+  --> tests/ui/object_by_value.rs:12:24
+   |
+12 |     pub fn take(&self, s: Session) -> u32 {
+   |                        ^ not a primitive, bool, or #[dotnet_export] record / enum
+   |
+help: the trait `FfiValue` is not implemented for `Session`
+  --> tests/ui/object_by_value.rs:4:1
+   |
+ 4 | pub struct Session;
+   | ^^^^^^^^^^^^^^^^^^
+   = note: add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`
+   = help: the following other types implement trait `FfiValue`:
+             bool
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+           and $N others

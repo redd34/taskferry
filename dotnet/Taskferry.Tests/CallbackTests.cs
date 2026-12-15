@@ -23,13 +23,13 @@ public class CallbackTests
     {
         int a = Abi.DoubleAlign;
         int pixel = sizeof(Pixel);
-        Assert.Equal((pixel + 2 + a - 1) / a * a, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool));
-        var three = default(__TaskferryNative_TaskferryExample.__tfy_cbargs__Pixel__Shape__bool);
+        Assert.Equal((pixel + 2 + a - 1) / a * a, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs_5Pixel5Shape4bool));
+        var three = default(__TaskferryNative_TaskferryExample.__tfy_cbargs_5Pixel5Shape4bool);
         Assert.Equal(pixel, (byte*)&three.Item1 - (byte*)&three);
         Assert.Equal(pixel + 1, (byte*)&three.Item2 - (byte*)&three);
         // i64 then a borrowed string (2 pointers): 8 + 2 * P on 64-bit and 32-bit.
-        Assert.Equal(8 + 2 * Abi.P, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs__i64__string));
-        var two = default(__TaskferryNative_TaskferryExample.__tfy_cbargs__i64__string);
+        Assert.Equal(8 + 2 * Abi.P, sizeof(__TaskferryNative_TaskferryExample.__tfy_cbargs_3i646string));
+        var two = default(__TaskferryNative_TaskferryExample.__tfy_cbargs_3i646string);
         Assert.Equal(8, (byte*)&two.Item1 - (byte*)&two);
     }
 
@@ -269,5 +269,32 @@ public class CallbackTests
             await foreach (uint _ in disposed.WithProgress(1, _ => { })) { }
         });
         await AssertReleased(before);
+    }
+
+    /// <summary>
+    /// B17: once <see cref="AppDomain.ProcessExit"/> has been raised, a release from Rust leaves the handle
+    /// alone. Exercised through the release function pointer Rust calls (a real process exit cannot be
+    /// observed from inside the test run).
+    /// </summary>
+    [Fact]
+    public unsafe void ReleaseAfterProcessExit_IsANoOp()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        Action callback = () => { };
+        nint state = RustCallbacks.Alloc(callback);
+        Assert.False(RustCallbacks.ShutdownStarted);
+        RustCallbacks.ShutdownStarted = true;
+        try
+        {
+            RustCallbacks.Release(state);
+            Assert.Equal(before + 1, RustCallbacks.LiveCallbacks);
+            Assert.Same(callback, RustCallbacks.Target<Action>(state)); // the handle is still allocated
+        }
+        finally
+        {
+            RustCallbacks.ShutdownStarted = false;
+        }
+        RustCallbacks.Release(state);
+        Assert.Equal(before, RustCallbacks.LiveCallbacks);
     }
 }

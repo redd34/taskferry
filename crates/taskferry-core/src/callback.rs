@@ -19,8 +19,9 @@
 //! thread, or the .NET thread inside a synchronous call. .NET attaches unknown threads on
 //! first use. The delegate must therefore be thread-safe and should return quickly (it blocks
 //! that thread, and a blocked Tokio worker stalls other tasks). A managed exception thrown by
-//! the delegate never reaches Rust: the trampoline catches it and reports it through
-//! `RustCallbacks.UnhandledException`; `call` then returns normally.
+//! a [`Callback`] delegate never reaches Rust: the trampoline catches it and reports it through
+//! `RustCallbacks.UnhandledException`; `call` then returns normally. A [`Func`] returns the
+//! exception to Rust as an `Err(CallbackError)` instead.
 
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -28,6 +29,9 @@ use std::sync::Arc;
 
 use crate::elements::FfiField;
 use crate::memory::FfiReadOnlySlice;
+
+mod func;
+pub use func::{CallbackError, CallbackErrorKind, CallbackReturn, FfiStringSink, Func, FuncCallFn};
 
 /// `call(state, args)`: invokes the delegate behind `state` with a pointer to the arguments.
 pub type CallbackFn = unsafe extern "C" fn(state: *mut c_void, args: *const c_void);
@@ -48,18 +52,11 @@ pub trait CallbackArg {
     fn with_ffi<R>(&self, f: impl FnOnce(&Self::Ffi) -> R) -> R;
 }
 
-/// Primitives, records and enums are passed as themselves.
+/// Primitives, `bool` (one byte, 0 / 1), records and enums are passed as themselves.
 impl<T: FfiField + Copy> CallbackArg for T {
     type Ffi = T;
     fn with_ffi<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(self)
-    }
-}
-
-impl CallbackArg for bool {
-    type Ffi = u8;
-    fn with_ffi<R>(&self, f: impl FnOnce(&u8) -> R) -> R {
-        f(&u8::from(*self))
     }
 }
 
@@ -118,20 +115,20 @@ where
     }
 }
 
-/// The .NET side of a callback; releases it when dropped.
-struct Handle {
+/// The .NET side of a callback; releases it when dropped. `F` is the trampoline's type.
+struct Handle<F = CallbackFn> {
     state: *mut c_void,
-    call: CallbackFn,
+    call: F,
     release: ReleaseFn,
 }
 
 // SAFETY: `state` is a GCHandle (an opaque integer) usable from any thread, and the .NET
 // trampolines and release function may be called from any thread (they attach it).
-unsafe impl Send for Handle {}
+unsafe impl<F> Send for Handle<F> {}
 // SAFETY: as above; `call` takes `state` by value and never mutates Rust memory.
-unsafe impl Sync for Handle {}
+unsafe impl<F> Sync for Handle<F> {}
 
-impl Drop for Handle {
+impl<F> Drop for Handle<F> {
     fn drop(&mut self) {
         // SAFETY: `release` is the function .NET passed with `state`; this is the single
         // owner (the last `Arc` clone), so it runs exactly once.

@@ -7,7 +7,8 @@
 //! off stderr for those panics (set `TASKFERRY_PANIC_STDERR=1` to keep printing it). Panics
 //! outside shims go to the hook that was installed before, unchanged.
 //!
-//! Backtraces are captured when [`set_backtrace_capture`] says so; otherwise when
+//! Backtraces are captured when [`set_backtrace_capture`] says so (until
+//! [`reset_backtrace_capture`]); otherwise when
 //! `TASKFERRY_BACKTRACE` is set (`0` disables); otherwise as `std::backtrace::Backtrace::capture`
 //! decides (`RUST_LIB_BACKTRACE` / `RUST_BACKTRACE`).
 
@@ -66,6 +67,18 @@ pub fn set_backtrace_capture(enabled: bool) {
 #[no_mangle]
 pub extern "C" fn taskferry_set_backtrace_capture(enabled: u8) {
     set_backtrace_capture(enabled != 0);
+}
+
+/// Undoes [`set_backtrace_capture`]: capture follows the environment again
+/// (`TASKFERRY_BACKTRACE`, then `RUST_LIB_BACKTRACE` / `RUST_BACKTRACE`).
+pub fn reset_backtrace_capture() {
+    BACKTRACE.store(UNSET, Ordering::Relaxed);
+}
+
+/// [`reset_backtrace_capture`] for .NET (`RustLibrary.ResetBacktraceCapture`).
+#[no_mangle]
+pub extern "C" fn taskferry_reset_backtrace_capture() {
+    reset_backtrace_capture();
 }
 
 fn capture_backtrace() -> Option<String> {
@@ -167,14 +180,14 @@ pub async fn catch_future<F: Future>(fut: F) -> Result<F::Output, RustError> {
 /// The body runs inside the Tokio context, so constructors, sync methods and
 /// stream-open methods may `tokio::spawn` (e.g. an mpsc producer feeding a stream).
 pub fn catch_sync<R: IntoFfi, F: FnOnce() -> RustResult<R>>(f: F) -> FfiOutcome<R::Ffi> {
-    let _context = crate::runtime::runtime().enter();
+    let _context = crate::runtime::enter();
     FfiOutcome::from_result(catch(f).and_then(|r| r))
 }
 
 /// Runs teardown code that may execute user `Drop` impls on a .NET thread:
 /// inside the Tokio context (so drops may spawn) and with panics contained.
 pub fn guarded_drop(f: impl FnOnce()) {
-    let _context = crate::runtime::runtime().enter();
+    let _context = crate::runtime::enter();
     if let Err(e) = catch(f) {
         let at = e.location.as_deref().unwrap_or("unknown location");
         eprintln!("taskferry: panic during drop at {at}: {}", e.message);
@@ -207,6 +220,17 @@ mod tests {
     fn catch_sync_converts_panics() {
         let outcome = catch_sync::<u32, _>(|| panic!("boom"));
         assert_eq!(outcome.err.code, crate::memory::CODE_PANIC);
+    }
+
+    #[test]
+    fn backtrace_capture_can_be_reset_to_the_environment_default() {
+        set_backtrace_capture(true);
+        assert_eq!(BACKTRACE.load(Ordering::Relaxed), ON);
+        set_backtrace_capture(false);
+        assert_eq!(BACKTRACE.load(Ordering::Relaxed), OFF);
+        assert!(capture_backtrace().is_none());
+        taskferry_reset_backtrace_capture();
+        assert_eq!(BACKTRACE.load(Ordering::Relaxed), UNSET);
     }
 
     #[test]

@@ -17,11 +17,23 @@ First public release.
 - Types: primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>`, `Option<T>`, `#[repr(C)]` `Copy` records (C#
   sequential structs, layout checked when the library loads), fieldless enums with an explicit `#[repr(..)]`
   (incoming values validated), `Vec<String>` returns as `string[]`, `self: Arc<Self>` receivers.
+- Exported objects across the boundary: a `#[dotnet_export]` struct `T` / `Arc<T>` can be returned (also as
+  `Option<..>`, `RustResult<..>`, from `async fn` and free functions) and becomes the generated SafeHandle class;
+  `&T` / `Arc<T>` parameters take the generated class (AddRef'd for the call, `ObjectDisposedException` when
+  disposed; async calls clone the `Arc` before returning, so disposing the argument mid-flight is safe). Async
+  constructors: an `async fn` without receiver returning `Self` / `RustResult<Self>` becomes
+  `static ValueTask<T> NameAsync(.., CancellationToken)` (`new` → `CreateAsync`). Manifest version 5;
+  `taskferry_core::FfiObject`; diagnostic TFY008 (object used as a stream item).
 - `&[&str]` / `Vec<String>` parameters (`ReadOnlySpan<string>`; `string[]` on stream methods); enums as record
   fields and as `&[T]` / `Vec<T>` elements, validated when they come from .NET.
 - `Callback<A>` parameters: .NET `Action<..>` delegates that Rust can store, clone and call from any thread,
   released when the last clone drops. Delegate exceptions are raised on `RustCallbacks.UnhandledException`;
   `RustCallbacks.LiveCallbacks` counts held delegates.
+- `Func<A, R>` parameters: .NET `Func<.., R>` delegates that return a value to Rust (`R`: `()`, a primitive,
+  `bool`, `String`, a record or `Copy` enum). `call` returns `Result<R, CallbackError>`: a delegate exception
+  (`"<type>: <message>"`) or an undefined enum value is an `Err` (converts into `RustError` with `?`), not an
+  `UnhandledException` event. Strings come back through `FfiStringSink` (Rust copies the UTF-16 characters;
+  nothing crosses allocators). Manifest version 5.
 - Error reporting: `RustFfiException.RustLocation` (panic `file:line:col`) and `RustBacktrace` (when enabled by
   `RUST_BACKTRACE`, `TASKFERRY_BACKTRACE` or `RustLibrary.SetBacktraceCapture`); a chained panic hook keeps
   caught panics off stderr (`TASKFERRY_PANIC_STDERR=1` prints them); typed error codes (`RustError::with_code`,
@@ -40,7 +52,7 @@ First public release.
   `<Library>Functions`); `#[taskferry(skip)]`; `#[taskferry(blocking)]` runs an async body on Tokio's blocking pool.
 - Roslyn source generator (`Taskferry.Generator`) and MSBuild targets: one `TaskferryCargoTargetDir` property adds
   the bindings manifest and copies the native library to build and publish output, NativeAOT included.
-  `TaskferryLibrary`, `TaskferryNamespace` and `TaskferryManifest` properties; diagnostics TFY001–TFY007.
+  `TaskferryLibrary`, `TaskferryNamespace` and `TaskferryManifest` properties; diagnostics TFY001–TFY008.
 - `Taskferry.Runtime` depends on `Taskferry.Generator`, so one `PackageReference` is enough.
 - Opt-in packing of native libraries into `runtimes/<rid>/native/` of a library's own NuGet package
   (`TaskferryPackRids` or `TaskferryNativeAsset` items), with a TASKFERRY003 error for missing files.
@@ -49,6 +61,10 @@ First public release.
 - Docs: getting started, packaging (multi-RID CI recipe), troubleshooting, contributing, security policy.
 - `rust-version` (MSRV 1.85) for the published crates; symbol packages (`.snupkg`) and Source Link repository
   metadata for the NuGet packages.
+- `bool` fields in `#[dotnet_export]` records: a `byte` (0 / 1) behind a `bool` property in C#; any other byte
+  from .NET is rejected with a `RustFfiException`, never read as a `bool`.
+- `RustLibrary.ResetBacktraceCapture()` / `taskferry_core::panic::reset_backtrace_capture` (native export
+  `taskferry_reset_backtrace_capture`): undoes `SetBacktraceCapture`, so capture follows the environment again.
 - Example and showcase: `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` (rayon), `samples/TokenizerShowcase`
   comparing it with Microsoft.ML.Tokenizers (`scripts/showcase.sh`, `scripts/fetch-showcase-data.sh`,
   docs/SHOWCASE.md).
@@ -65,7 +81,17 @@ First public release.
 - Records implement `FfiField` instead of `FfiPrimitive`; by-value records cross as `MaybeUninit<Record>` (same
   C ABI).
 - The context pool is a lock-protected stack that grows on demand up to its bound, behind the lock-free single
-  slot. The default bound is unchanged.
+  slot. The default bound is 1024 per async signature (was 2 × `ProcessorCount`, clamped to 8–64);
+  `RustTaskBridge.DefaultMaxPooledContexts`, `RustDiagnostics.ResetPoolStats()`.
+- `RustFfiException.ToString()` includes only the first `BacktraceLinesInToString` (20) lines of the Rust
+  backtrace, with a count of the rest; `RustBacktrace` still holds all of it.
+- Callback trampolines and argument structs are named with length-prefixed type names
+  (`__tfy_cb_3u32`, `__tfy_cbargs_5Pixel6string4bool`), so shapes such as `callback<A__B>` and
+  `callback<A,B>` no longer collide.
+- Rust releases of callbacks that arrive after `AppDomain.ProcessExit` are skipped instead of freeing the
+  `GCHandle` while the runtime shuts down.
+- `RustBatchAsyncEnumerator<T>` became `RustBatchAsyncEnumerator<TNative, T, TConv>` (it now serves every stream);
+  generated stream methods no longer use `RustAsyncEnumerator<TNative, T, TConv>`, which remains for one-item pulls.
 - The example uses `tokenizers` 0.23.2 (was 0.21) and `encode_fast`; its counting allocator is striped per thread.
 
 ### Performance
@@ -74,8 +100,12 @@ First public release.
   already-cancelled token returns without native work.
 - Async bodies are polled once inline: a future that is already ready completes synchronously without a Tokio task.
   The synchronous prefix of an async body runs on the caller's thread.
-- Streams: inline fast path for ready items; streams of primitives and records are pulled in batches of up to 64
-  ready items per native call.
+- Streams: inline fast path for ready items; every stream is pulled in batches of ready items (up to 64 per native
+  call, 16 for `String` / `Vec<T>` / `Option` / `Vec<String>` items, which are converted as they are consumed).
+- A .NET thread enters the Tokio runtime context once and stays in it, instead of on every call (`Runtime::enter`
+  takes a mutex shared by all threads).
+- Async completions and batch pulls read the outcome in place instead of copying it (the error part is read only
+  on failure).
 - `&str` arguments: a native buffer for async calls, `stackalloc` / `ArrayPool` for sync calls.
 
 ### Fixed (pre-release audit)
@@ -91,6 +121,9 @@ First public release.
   method; symbols are crate-prefixed and signature-hashed (`tfy_<crate>__<Struct>__<fn>_<hash>`); generated C# is
   `global::`-qualified.
 - `Option<String>` parameters no longer allocate a `byte[]` per call (BUGS B12).
+- Two exported types with the same name in one library could bind to the wrong C# type (possible memory
+  corruption): the generator now reports TFY009 and binds neither, and `#[dotnet_export]` rejects a second
+  exported item with an already used name in the same crate with a compile error (BUGS B21).
 - See [docs/BUGS.md](docs/BUGS.md) for the per-issue record and regression tests.
 
 ### Infrastructure

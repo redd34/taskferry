@@ -16,7 +16,7 @@ use crate::memory::{
     FfiOutcome, IntoFfi, RustError, RustResult, CODE_CANCELLED, CODE_END_OF_STREAM, CODE_PANIC,
 };
 use crate::panic::{catch, catch_future, guarded_drop};
-use crate::runtime::{runtime, CancellationToken};
+use crate::runtime::{enter, CancellationToken};
 use crate::task_bridge::{spawn_task_with, CompletionCallback, CompletionGuard};
 
 type BoxStream<T> = Pin<Box<dyn Stream<Item = RustResult<T>> + Send>>;
@@ -133,12 +133,21 @@ impl<T> TypedCursor<T> {
 impl<T: IntoFfi> TypedCursor<T> {
     /// Moves already-ready items into `buf[count..max]`. Stops at the first pending poll or
     /// non-item; an error is stashed for the next pull (the end is implied by `stream == None`).
+    /// Each item written is converted with `into_ffi`, so ownership of any buffer it holds
+    /// passes to the pull's receiver, which must free every one of the items reported.
     fn fill(&self, slot: &mut Slot<T>, buf: *mut T::Ffi, mut count: usize, max: usize) -> usize {
         while count < max {
             let Some(item) = self.poll_ready(slot) else {
                 break;
             };
-            match Self::settle(slot, item) {
+            let settled = match item {
+                Some(Ok(value)) => Ok(value),
+                // Only these may drop the stream: a panicking `Drop` must not unwind past the
+                // items already written (their ownership would be lost), so it is caught and
+                // reported like any later error. Not on the item path: `catch` costs a few ns.
+                other => catch(|| Self::settle(slot, other)).and_then(|r| r),
+            };
+            match settled {
                 Ok(value) => {
                     // SAFETY: `buf` has room for `max` items and is owned by the pull (caller contract).
                     unsafe { buf.add(count).write(value.into_ffi()) };
@@ -175,7 +184,7 @@ fn fast<R: IntoFfi>(
     f: impl FnOnce() -> Option<RustResult<R>>,
 ) -> Option<CompletionGuard<R::Ffi>> {
     let ready = {
-        let _context = runtime().enter();
+        let _context = enter();
         // Catches a panicking `Drop` in `settle` (the poll itself is caught inside).
         catch(f)
     };
@@ -283,7 +292,8 @@ pub unsafe extern "C" fn taskferry_stream_next(
 /// `callback(state, &FfiOutcome<usize>)` fires exactly once with the number written (>= 1),
 /// or with end-of-stream / an error. Waits only for the first item; the rest are items the
 /// stream already has ready (bounded prefetch). An error met after some items is reported
-/// by the next pull.
+/// by the next pull. Items of any type are batched: the receiver owns every item reported
+/// (strings and vectors included) and frees the ones it does not consume.
 ///
 /// # Safety
 /// `cursor` must be a live pointer from [`FfiStreamCursor::new`]; `max >= 1`; `buf` must be
@@ -476,6 +486,102 @@ mod tests {
             taskferry_stream_free(cursor as *const FfiStreamCursor);
             taskferry_stream_free(slow as *const FfiStreamCursor);
         }
+    }
+
+    /// Batch-pulls `String` items: decodes and frees each one reported, like .NET does.
+    fn pull_strings(cursor: *const c_void, max: usize) -> (u8, i32, Vec<String>) {
+        let mut buf: Vec<std::mem::MaybeUninit<crate::memory::FfiString>> =
+            (0..max).map(|_| std::mem::MaybeUninit::uninit()).collect();
+        let (tx, rx) = mpsc::channel();
+        let state = Box::into_raw(Box::new(tx)) as *mut c_void;
+        // SAFETY: live cursor; `buf` holds `max` slots and outlives the pull (we block on it).
+        unsafe {
+            taskferry_stream_next_batch(
+                cursor as *const FfiStreamCursor,
+                buf.as_mut_ptr() as *mut c_void,
+                max,
+                state,
+                record_count,
+            )
+        };
+        let (ok, code, n) = rx.recv().unwrap();
+        let items = buf[..n]
+            .iter()
+            .map(|slot| {
+                // SAFETY: Rust initialised the first `n` slots, each an owned UTF-8 buffer
+                // we now own; it is read once, then freed once.
+                let s = unsafe { slot.assume_init_read() };
+                let text = unsafe { std::slice::from_raw_parts(s.ptr, s.len) };
+                let text = String::from_utf8(text.to_vec()).unwrap();
+                unsafe { (s.drop_fn)(s.ptr, s.len, s.cap) };
+                text
+            })
+            .collect();
+        (ok, code, items)
+    }
+
+    #[test]
+    fn string_batches_keep_order_and_report_a_mid_batch_error_after_its_items() {
+        let items: Vec<RustResult<String>> = vec![
+            Ok("a".into()),
+            Ok("b".into()),
+            Ok("c".into()),
+            Err(RustError::new("x")),
+            Ok("d".into()),
+        ];
+        let cursor = FfiStreamCursor::new(futures::stream::iter(items));
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pull_strings(cursor, 2), (1, 0, strs(&["a", "b"])));
+        assert_eq!(pull_strings(cursor, 2), (1, 0, strs(&["c"])));
+        assert_eq!(pull_strings(cursor, 2).1, crate::memory::CODE_ERROR);
+        assert_eq!(pull_strings(cursor, 2), (1, 0, strs(&["d"])));
+        assert_eq!(pull_strings(cursor, 2).1, CODE_END_OF_STREAM);
+
+        // Pending first item: the slow path waits for it, then takes the ready rest.
+        let stream = futures::stream::unfold(0u32, |i| async move {
+            if i == 0 {
+                tokio::task::yield_now().await;
+            }
+            (i < 3).then(|| (Ok::<String, RustError>(format!("s{i}")), i + 1))
+        });
+        let slow = FfiStreamCursor::new(stream);
+        assert_eq!(pull_strings(slow, 8), (1, 0, strs(&["s0", "s1", "s2"])));
+        assert_eq!(pull_strings(slow, 8).1, CODE_END_OF_STREAM);
+        // SAFETY: not used afterwards.
+        unsafe {
+            taskferry_stream_free(cursor as *const FfiStreamCursor);
+            taskferry_stream_free(slow as *const FfiStreamCursor);
+        }
+    }
+
+    #[test]
+    fn a_panicking_stream_drop_keeps_the_items_already_batched() {
+        struct PanicOnDrop(std::vec::IntoIter<String>);
+        impl Stream for PanicOnDrop {
+            type Item = RustResult<String>;
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
+                Poll::Ready(self.0.next().map(Ok))
+            }
+        }
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("drop boom");
+            }
+        }
+        let cursor = FfiStreamCursor::new(PanicOnDrop(vec!["a".into(), "b".into()].into_iter()));
+        // Reaching the end drops the stream, which panics: the two items are still delivered
+        // (and freed by the receiver), the next pull reports the panic, then the stream has ended.
+        assert_eq!(
+            pull_strings(cursor, 8),
+            (1, 0, vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(pull_strings(cursor, 8).1, CODE_PANIC);
+        assert_eq!(pull_strings(cursor, 8).1, CODE_END_OF_STREAM);
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
     }
 
     #[test]

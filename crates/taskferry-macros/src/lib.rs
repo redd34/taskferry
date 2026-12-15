@@ -122,22 +122,22 @@ fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream
         Item::Struct(s) => {
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
             if parser::is_record(s)? {
-                parser::parse_record(s).map(|export| {
-                    codegen_meta::emit_record(&export, args);
-                    codegen_rust::record_shims(&export)
+                parser::parse_record(s).and_then(|export| {
+                    codegen_meta::emit_record(&export, args)?;
+                    Ok(codegen_rust::record_shims(&export))
                 })
             } else {
-                parser::parse_struct(s).map(|export| {
-                    codegen_meta::emit_struct(&export, args);
-                    codegen_rust::struct_shims(&export.name)
+                parser::parse_struct(s).and_then(|export| {
+                    codegen_meta::emit_struct(&export, args)?;
+                    Ok(codegen_rust::struct_shims(&export.name))
                 })
             }
         }
         Item::Enum(e) => {
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
-            parser::parse_enum(e).map(|export| {
-                codegen_meta::emit_enum(&export, args);
-                codegen_rust::enum_shims(&export)
+            parser::parse_enum(e).and_then(|export| {
+                codegen_meta::emit_enum(&export, args)?;
+                Ok(codegen_rust::enum_shims(&export))
             })
         }
         Item::Impl(i) => {
@@ -150,14 +150,14 @@ fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream
                 "`namespace = ..` belongs on the #[dotnet_export] struct, not its impl block",
             )?;
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
-            parser::parse_impl(i).map(|export| {
-                codegen_meta::emit_impl(&export);
-                codegen_rust::impl_shims(&export)
+            parser::parse_impl(i).and_then(|export| {
+                codegen_meta::emit_impl(&export)?;
+                Ok(codegen_rust::impl_shims(&export))
             })
         }
-        Item::Fn(f) => parser::parse_fn(f).map(|m| {
-            codegen_meta::emit_function(&m, args);
-            codegen_rust::function_shim(&m)
+        Item::Fn(f) => parser::parse_fn(f).and_then(|m| {
+            codegen_meta::emit_function(&m, args)?;
+            Ok(codegen_rust::function_shim(&m))
         }),
         other => Err(syn::Error::new_spanned(
             other,

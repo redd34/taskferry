@@ -61,6 +61,14 @@ using (var callbacks = CallbackOps.Create())
     callbacks.Greet("AOT", s => greeting = s);
     if (greeting != "Hello, AOT!") return Fail("string callback");
 }
+// Func callbacks: values, strings and exceptions returned to Rust.
+using (var funcs = FuncOps.Create())
+{
+    if (funcs.SumMapped(4, i => (int)i * 2) != 12) return Fail("Func<u32, i32>");
+    if (await funcs.SumMappedAsync(10, i => (int)i) != 45) return Fail("Func from Tokio");
+    if (funcs.Transform("ä", s => s + "ö") != "äö") return Fail("Func<String, String>");
+    if (funcs.CheckedCall(1, _ => throw new InvalidOperationException("x")) != "exception:System.InvalidOperationException: x") return Fail("Func exception");
+}
 if (Taskferry.Runtime.RustCallbacks.LiveCallbacks != 0) return Fail("callback not released");
 using (var surface = SurfaceOps.Create())
 {

@@ -6,7 +6,8 @@ use std::mem::align_of;
 use crate::memory::{FfiReadOnlySlice, RustError, RustResult};
 
 /// Types that may be slice / `Vec` elements and record fields: integer / float primitives,
-/// `#[dotnet_export]` records and enums. They are read in place out of .NET memory after
+/// `#[dotnet_export]` records and enums (and `bool`, which the macro accepts only as a record
+/// field). They are read in place out of .NET memory after
 /// [`validate`](Self::validate) has checked the bytes.
 ///
 /// # Safety
@@ -18,7 +19,7 @@ use crate::memory::{FfiReadOnlySlice, RustError, RustResult};
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a slice / Vec element or record field across the .NET boundary",
     label = "not a primitive or a #[dotnet_export] record / enum",
-    note = "record fields and slice / Vec elements must be integer or float primitives, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums (use `u8` instead of `bool`)"
+    note = "record fields and slice / Vec elements must be integer or float primitives, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums (`bool` only as a record field)"
 )]
 pub unsafe trait FfiField: Sized + Send + Sync + 'static {
     /// Whether every bit pattern is valid (no check needed).
@@ -42,6 +43,21 @@ macro_rules! always_valid {
     )*};
 }
 always_valid!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize, f32, f64);
+
+// SAFETY: `bool` is one byte (C# mirrors it as a `byte` field); `validate` reads that byte as a
+// `u8` and accepts only 0 and 1, the two valid `bool` bit patterns.
+unsafe impl FfiField for bool {
+    const ALWAYS_VALID: bool = false;
+    unsafe fn validate(ptr: *const bool) -> RustResult<()> {
+        // SAFETY: caller contract: aligned and readable for one initialized byte.
+        match unsafe { ptr.cast::<u8>().read() } {
+            0 | 1 => Ok(()),
+            v => Err(RustError::new(format!(
+                "{v} is not a valid `bool` (expected 0 or 1)"
+            ))),
+        }
+    }
+}
 
 /// A slice parameter: borrowed in place, or an aligned copy when the memory .NET passed is
 /// not aligned for `T`. 32-bit .NET only guarantees 4-byte alignment for arrays of structs
@@ -316,6 +332,15 @@ mod tests {
             .unwrap_err()
             .message
             .contains("9 is not a Wide"));
+    }
+
+    #[test]
+    fn bool_accepts_only_zero_and_one() {
+        for (byte, ok) in [(0u8, true), (1, true), (2, false), (0xFF, false)] {
+            // SAFETY: `byte` is a live, aligned, initialized local.
+            let result = unsafe { bool::validate((&raw const byte).cast::<bool>()) };
+            assert_eq!(result.is_ok(), ok, "byte {byte}");
+        }
     }
 
     #[test]

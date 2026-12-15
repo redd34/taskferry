@@ -61,6 +61,17 @@ public static class RustDiagnostics
         Volatile.Read(ref s_poolHighWater),
         RustTaskBridge.MaxPooledContexts);
 
+    /// <summary>
+    /// Resets the counters of <see cref="PoolStats"/> (allocations, trims and the high-water mark)
+    /// to zero, e.g. to measure one phase of a workload. The pools themselves are unchanged.
+    /// </summary>
+    public static void ResetPoolStats()
+    {
+        Interlocked.Exchange(ref s_contextsAllocated, 0);
+        Interlocked.Exchange(ref s_contextsTrimmed, 0);
+        Interlocked.Exchange(ref s_poolHighWater, 0);
+    }
+
     internal static void Register(nint handle, RustLibrary library) => s_libraries.TryAdd(handle, library);
 
     internal static void RecordPoolCount(int count)
@@ -110,7 +121,7 @@ public sealed class RustLeakEventArgs(Type elementType, long length, string stac
 /// <summary>Counters of the async call context pools.</summary>
 /// <param name="ContextsAllocated">Contexts created because no pooled one was free (each also allocates a GCHandle).</param>
 /// <param name="ContextsTrimmed">Contexts discarded on return because their pool was full.</param>
-/// <param name="HighWater">Most idle contexts one pool has held.</param>
+/// <param name="HighWater">Most idle contexts one pool has held (since start or <see cref="RustDiagnostics.ResetPoolStats"/>).</param>
 /// <param name="MaxPooledContexts">Current pool bound (per async signature).</param>
 public readonly record struct RustPoolStats(long ContextsAllocated, long ContextsTrimmed, int HighWater, int MaxPooledContexts);
 

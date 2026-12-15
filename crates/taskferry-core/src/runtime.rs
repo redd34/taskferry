@@ -107,6 +107,32 @@ pub fn runtime() -> &'static Runtime {
     })
 }
 
+/// Puts the calling thread inside the runtime context for the rest of the enclosing scope
+/// (`let _context = runtime::enter();`), so shims may `tokio::spawn`.
+///
+/// `Runtime::enter` costs about 15 ns per call (it locks Tokio's seed-generator mutex, shared
+/// by every thread, and clones the handle's `Arc`). A thread outside any Tokio context, which
+/// is what a .NET thread is, is therefore entered once and stays entered (`None`). A thread
+/// already in a context (a Tokio worker or blocking thread, ours or another runtime's) is
+/// entered per call (`Some`) so the guard nesting Tokio checks stays intact.
+pub(crate) fn enter() -> Option<tokio::runtime::EnterGuard<'static>> {
+    thread_local! {
+        // `const` and `Copy`: no destructor, so readable even while the thread exits.
+        static PINNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if PINNED.with(std::cell::Cell::get) {
+        return None;
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Some(runtime().enter());
+    }
+    // Never dropped: the thread keeps this context (its handle reference is released when
+    // the thread's Tokio context is destroyed at thread exit).
+    std::mem::forget(runtime().enter());
+    PINNED.with(|p| p.set(true));
+    None
+}
+
 /// The builder [`configure`] receives: defaults plus the environment variables read by `env`.
 fn default_builder(env: impl Fn(&str) -> Option<String>) -> Builder {
     let mut builder = Builder::new_multi_thread();
@@ -293,6 +319,33 @@ pub unsafe extern "C" fn taskferry_cancel_cell_release(cell: *const CancelCell) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_pins_plain_threads_and_scopes_tokio_threads() {
+        std::thread::spawn(|| {
+            assert!(
+                enter().is_none(),
+                "a plain thread is entered once, for good"
+            );
+            assert!(tokio::runtime::Handle::try_current().is_ok());
+            assert!(enter().is_none());
+            let _spawned = tokio::spawn(async {});
+        })
+        .join()
+        .unwrap();
+
+        // A Tokio worker already has a context: the guard is scoped, and dropping it (LIFO)
+        // leaves the worker's own context in place.
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime().spawn(async move {
+            let guard = enter();
+            let scoped = guard.is_some();
+            drop(guard);
+            tx.send(scoped && tokio::runtime::Handle::try_current().is_ok())
+                .unwrap();
+        });
+        assert!(rx.recv().unwrap());
+    }
 
     #[test]
     fn cell_is_shared_and_released_once_by_each_side() {

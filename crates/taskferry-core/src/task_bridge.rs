@@ -12,7 +12,7 @@ use pin_project_lite::pin_project;
 
 use crate::memory::{FfiOutcome, IntoFfi, RustError, RustResult};
 use crate::panic::{catch, catch_async, guarded_drop, panic_message};
-use crate::runtime::{runtime, CancelCell};
+use crate::runtime::{enter, runtime, CancelCell};
 
 /// `.NET [UnmanagedCallersOnly]` callback: `(GCHandle state, FfiOutcome<T>* outcome)`.
 /// The outcome is type-erased so one non-generic C# callback serves every `T`;
@@ -166,7 +166,7 @@ pub(crate) fn run_bridged<F: Future<Output = ()> + Send + 'static>(
     mut task: Pin<Box<F>>,
     inline: bool,
 ) {
-    let _context = runtime().enter();
+    let _context = enter();
     if inline {
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         // The user future is wrapped in `catch_async`, so only a panicking `Drop` of it can
