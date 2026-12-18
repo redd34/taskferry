@@ -213,8 +213,6 @@ pub struct AsyncFuncCall<R> {
 // SAFETY: the token's `state` is an opaque handle (a GCHandle) whose `release` .NET allows from
 // any thread; the receiver is `Send` when `R` is.
 unsafe impl<R: Send> Send for AsyncFuncCall<R> {}
-// SAFETY: `&AsyncFuncCall` exposes nothing (every method takes `&mut self` / `self`).
-unsafe impl<R> Sync for AsyncFuncCall<R> {}
 
 impl<R> AsyncFuncCall<R> {
     /// Releases the token handle, if .NET gave one; at most once (`release` is taken).

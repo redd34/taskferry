@@ -9,7 +9,7 @@ help: the trait `FfiField` is not implemented for `Plain`
    |
  6 | pub struct Plain {
    | ^^^^^^^^^^^^^^^^
-   = note: `Func<A, R>` takes R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`
+   = note: `Func<A, R>` and `AsyncFunc<A, R>` take R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`
    = help: the following other types implement trait `FfiField`:
              bool
              f32

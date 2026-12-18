@@ -233,7 +233,7 @@ mod sealed {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be returned by a .NET callback",
     label = "not (), a primitive, bool, String, a #[dotnet_export] record / Copy enum, or an Option / Vec of those",
-    note = "`Func<A, R>` takes R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`"
+    note = "`Func<A, R>` and `AsyncFunc<A, R>` take R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`"
 )]
 pub trait CallbackReturn: sealed::Sealed + Sized {
     /// Runs `call` with the `ret` pointer for the trampoline, then reads (and validates) the
