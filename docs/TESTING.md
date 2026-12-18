@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-18**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave5-chores`. Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave5`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 51, `taskferry-macros` 11, `taskferry-example` 11) | 73 | 72 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 59, `taskferry-macros` 11, `taskferry-example` 11) | 81 | 80 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 39 compile-fail + 6 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 133 | 133 |
-| `Taskferry.Tests` on net9.0 | 133 | 133 |
-| `Taskferry.Generator.Tests` | 60 | 60 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 45 compile-fail + 8 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 156 | 156 |
+| `Taskferry.Tests` on net9.0 | 156 | 156 |
+| `Taskferry.Generator.Tests` | 68 | 68 |
 | Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -170,7 +170,7 @@ whose `Drop` panics does not abort), `mutable.rs`
 (`#[dotnet_export(mutable)]` with a `Send` but not `Sync` field: sync / async / blocking / stream `&mut self`, a
 sync call waiting behind an async holder, a by-value return, release mid-flight).
 
-## .NET tests — `Taskferry.Tests` (139, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (156, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (7)
 

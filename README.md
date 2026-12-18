@@ -354,21 +354,21 @@ flowchart LR
 
 ## Test results
 
-Last full run: 2026-12-11, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
+Last full run: 2026-12-18, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
 every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 50, macros 11, example 11; 1 is a child-process helper, ignored) | 72 | 71 | 0 |
+| Rust unit tests (core 59, macros 11, example 11; 1 is a child-process helper, ignored) | 81 | 80 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (39 compile-fail + 5 run-pass cases) | 1 | 1 | 0 |
-| .NET `Taskferry.Tests` on net8.0 | 129 | 129 | 0 |
-| .NET `Taskferry.Tests` on net9.0 | 129 | 129 | 0 |
-| .NET `Taskferry.Generator.Tests` | 60 | 60 | 0 |
+| Macro `trybuild` harness (45 compile-fail + 8 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 156 | 156 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 156 | 156 | 0 |
+| .NET `Taskferry.Generator.Tests` | 68 | 68 | 0 |
 | Quick-start sample (net8.0 and net9.0) | 2 | 2 | 0 |
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
-Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
+Locally on macOS arm64: `./scripts/miri.sh` (all passes, 2026-12-18) and, on 2026-12-11, `./scripts/asan.sh`
 (`Taskferry.Tests` 129/129 under AddressSanitizer). All of these, plus the win-x86 job, run in CI (`.github/workflows/assurance.yml`).
 
 ### Benchmarks

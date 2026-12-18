@@ -134,14 +134,14 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave4` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (72 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 39 compile-fail and 5 run-pass cases), `Taskferry.Tests` 129/129 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 60/60, quick-start sample on net8.0 and net9.0, NativeAOT publish +
+Last full `./scripts/verify.sh` pass: 2026-12-18, branch `wave5` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
+.NET 8 runtime): Rust workspace tests (81 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 45 compile-fail and 8 run-pass cases), `Taskferry.Tests` 156/156 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 68/68, quick-start sample on net8.0 and net9.0, NativeAOT publish +
 run on net8.0 and net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run`
-passes for the three crates. Same day on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
-aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
-the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
+(the dry run last passed on `wave4`, 2026-12-11). Same day on `wave5`: `./scripts/miri.sh` passes (Tree Borrows on
+aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 56 passed, 3 ignored; Stacked Borrows on
+the host with three `futures::stream::unfold` false positives skipped). `./scripts/asan.sh` last passed on `wave4`, 2026-12-11 (129/129 under
 ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
@@ -184,6 +184,9 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   full benchmark suite re-run, a cancelled stream stops serving buffered items
 - [x] 0.1.0 released 2026-12-15 (tag `v0.1.0` on `main`): crates.io (`taskferry`, `taskferry-core`,
   `taskferry-macros`), nuget.org (`Taskferry.Runtime`, `Taskferry.Generator`), GitHub Release
+- [x] Wave 5 (branch `wave5`, not yet released; manifest 6, ABI 3): `&[bool]` / `Vec<bool>` elements (issue #6;
+  gate: `BoolElementTests`), `Func` returning `Option<R>` / `Vec<T>` / `Vec<String>` (issue #8; gate:
+  `FuncCallbackTests`), W5 regression tests, package icon (issue #7)
 - [x] Wave 5 `&mut self` (branch `wave5-mut-self`, issue #10): `#[dotnet_export(mutable)]` structs behind a Tokio
   mutex (`taskferry_core::object`); gate: `MutableObjectTests`, trybuild `mutable.rs`
 
