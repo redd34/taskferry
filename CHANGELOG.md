@@ -5,6 +5,19 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [Unreleased]
+
+### Added
+
+- `&mut self` methods: `#[dotnet_export(mutable)]` on a struct keeps the object behind a Tokio mutex that every
+  exported method (`&self` or `&mut self`, sync, async, `#[taskferry(blocking)]` or stream-returning) holds for its
+  whole call; async calls hold it across their awaits and queue for it in call order. Such a struct needs only
+  `Send`, not `Sync`. A sync call waits for the lock (also while an async call holds it); a sync call back into
+  the same object from a callback the object's own method invoked fails with an error instead of deadlocking.
+  `mutable` objects cannot be `&T` / `Arc<T>` parameters, `self: Arc<Self>` receivers or `Arc<T>` / `Vec<Arc<T>>`
+  returns (return them by value); the C# surface is unchanged. `&mut self` on a struct without `mutable` is a
+  compile error naming the fix.
+
 ## [0.1.0] - 2026-12-11
 
 First public release. Put `#[dotnet_export]` on Rust structs, impl blocks and functions; the

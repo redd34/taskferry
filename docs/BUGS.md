@@ -101,6 +101,24 @@ A .NET thread outside any Tokio context enters the runtime once and stays entere
 10 ns per sync call). `Handle::try_current()` therefore succeeds on such threads afterwards, and each one holds one
 runtime-handle reference until it exits.
 
+### B29 — Sharp edges of `#[dotnet_export(mutable)]` objects
+Every exported method of a `mutable` object holds its Tokio mutex for the whole call (`taskferry_core::object`):
+- **Calls are serialized**, `&self` ones included (no concurrent readers), and an async call holds the lock across
+  its awaits, so one slow `async fn(&mut self)` delays every other call on that object.
+- **A sync call blocks its thread** until the lock is free, also behind an async call. From a .NET thread that is
+  the intended mutex behaviour; from a callback running on a Tokio worker it stalls that worker too (as B15).
+- **Re-entrancy:** a sync call into an object from a callback that one of the object's own methods invoked on the
+  same thread (a sync method, or an async one while it is being polled) fails with a `RustFfiException`
+  ("re-entrant call ..."), `&self` methods included, instead of deadlocking. An *async* call made from such a
+  callback queues for the lock and runs after the outer method returns; blocking on it inside the callback
+  (`.GetAwaiter().GetResult()`) deadlocks.
+- **Lock order:** methods of two `mutable` objects that call into each other from opposite sides (through
+  callbacks or Rust code) can deadlock like any two mutexes.
+- **No poisoning:** a panic inside a `&mut self` method becomes a `RustFfiException` and releases the lock; the
+  object keeps whatever state the method left behind.
+- **Cancellation** drops a call waiting for the lock (it never runs) or running with it (the lock is released at
+  its next await). A `#[taskferry(blocking)]` body that already started keeps the lock until it finishes (B9).
+
 ### B28 — An identical exported item generated twice passes the duplicate-name check
 The B21 check treats an identical fragment as a re-expansion of the same item, so one `macro_rules!` that defines
 the same `#[dotnet_export]` record in two modules leaves one manifest entry for two Rust types (their duplicate

@@ -28,7 +28,8 @@ pub unsafe fn borrow_handle<'a, T>(_scope: &'a (), handle: *const c_void) -> &'a
     unsafe { &*(handle as *const T) }
 }
 
-/// `#[dotnet_export]` opaque structs (C# `SafeHandle` classes). Their handles are
+/// `#[dotnet_export]` opaque structs (C# `SafeHandle` classes) other than `mutable` ones
+/// (`crate::object::FfiMutable`). Their handles are
 /// `Arc::into_raw(Arc<Self>)`: returning one (`T`, `Arc<T>`) hands .NET a new strong
 /// reference, and `&T` / `Arc<T>` parameters borrow or clone the one .NET holds.
 ///
@@ -37,8 +38,8 @@ pub unsafe fn borrow_handle<'a, T>(_scope: &'a (), handle: *const c_void) -> &'a
 /// releases a handle with `Arc::<Self>::from_raw`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an exported object",
-    label = "not a #[dotnet_export] struct (without #[repr(C)])",
-    note = "`&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value"
+    label = "not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)",
+    note = "`&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)"
 )]
 pub unsafe trait FfiObject: Send + Sync + 'static {}
 

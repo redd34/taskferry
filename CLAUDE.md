@@ -180,6 +180,8 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   full benchmark suite re-run, a cancelled stream stops serving buffered items
 - [x] 0.1.0 released 2026-12-15 (tag `v0.1.0` on `main`): crates.io (`taskferry`, `taskferry-core`,
   `taskferry-macros`), nuget.org (`Taskferry.Runtime`, `Taskferry.Generator`), GitHub Release
+- [x] Wave 5 `&mut self` (branch `wave5-mut-self`, issue #10): `#[dotnet_export(mutable)]` structs behind a Tokio
+  mutex (`taskferry_core::object`); gate: `MutableObjectTests`, trybuild `mutable.rs`
 
 ### Deviations from this spec (deliberate)
 
@@ -245,6 +247,16 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   `TASKFERRY_MAX_BLOCKING_THREADS`, and `RustLibrary.ConfigureRuntime` through the `taskferry_runtime_configure`
   export. A `#[dotnet_export]` function cannot configure its own runtime (every export starts it). See
   `docs/CONFIGURATION.md`.
+- **Mutable objects** (not in the spec): `#[dotnet_export(mutable)]` makes the handle
+  `Arc::into_raw(Arc<tokio::sync::Mutex<T>>)` instead of `Arc<T>` (`taskferry_core::object`). Every method, `&self`
+  included, holds the lock for the whole call; async calls request it in their inline first poll (so in call
+  order) and hold it across awaits, blocking ones take it before moving to the blocking pool. Sync calls park
+  their thread until it is free (never `blocking_lock`, which panics in the runtime context), and fail instead of
+  deadlocking when the lock is held further up their own thread's stack (a thread-local list of running holders,
+  set during each poll of an async holder). Impl shims reach `&self` through the `FfiReceiver` trait (`Shared`:
+  the plain, lock-free path; `Locked`), since the impl's macro cannot see the struct's `mutable`; `&mut self` shims
+  require `FfiMutable`, `self: Arc<Self>` and object params / `Arc<T>` returns `FfiObject`, which `mutable`
+  structs lack. No manifest or ABI change.
 - **Extra projects:** `dotnet/Taskferry.AotSmoke` (the AOT gate needs an executable), `dotnet/Taskferry.Generator.Tests`,
   the facade crate `crates/taskferry`.
 - **`TokenizerEngine` lives in `hf_tokenizer.rs`**, `StressOps` in `stress_ops.rs`; `lib.rs` holds the hand-wired
@@ -270,7 +282,10 @@ an owned slice of handles whose drop function releases the ones .NET did not tak
 without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
-`#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
+`#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver, and `&mut self`
+on a `#[dotnet_export(mutable)]` struct (sync, async, blocking, stream; `mutable` objects need only `Send`, are
+locked by every method for the whole call, and cannot be `&T` / `Arc<T>` params, `self: Arc<Self>` receivers or
+`Arc<T>` / `Vec<Arc<T>>` returns: return them by value; BUGS B29); module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
