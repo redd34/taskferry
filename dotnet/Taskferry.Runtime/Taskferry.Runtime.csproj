@@ -13,9 +13,11 @@
     <Description>Runtime for taskferry: NativeAOT-compatible bridge from async Rust (Tokio, Stream) to .NET Task, IAsyncEnumerable and IMemoryOwner. Depends on Taskferry.Generator, which generates the bindings from the #[dotnet_export] manifest.</Description>
     <PackageTags>rust;tokio;ffi;interop;async;nativeaot;zero-copy</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../PACKAGE_README.md" Pack="true" PackagePath="README.md" Visible="false" />
+    <None Include="../icon.png" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
   <ItemGroup>
     <!--
