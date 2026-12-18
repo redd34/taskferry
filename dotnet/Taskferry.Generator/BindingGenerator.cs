@@ -37,6 +37,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private const string SkipLocalsInit = "[global::System.Runtime.CompilerServices.SkipLocalsInit]";
     private const string Callback = "delegate* unmanaged[Cdecl]<nint, void*, void>";
     private const string FuncCall = "delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>";
+    /// <summary>Rust's <c>complete(ctx, write, source)</c> for an <c>AsyncFunc</c> call.</summary>
+    private const string AsyncComplete = "delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, global::Taskferry.Runtime.FfiStringSink*, byte>, nint, void>";
+    /// <summary>An <c>AsyncFunc</c> trampoline: <c>start(state, args, ctx, complete, token)</c>.</summary>
+    private const string AsyncStart = "delegate* unmanaged[Cdecl]<nint, void*, nint, " + AsyncComplete + ", global::Taskferry.Runtime.FfiCancelToken*, void>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
     private const int ManifestVersion = 6;
@@ -639,10 +643,13 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"(byte)({n} ? 1 : 0)");
                 nativeParams.Add("byte");
             }
-            else if ((Generic(type, "callback") ?? Generic(type, "func")) is { } callback)
+            else if ((Generic(type, "callback") ?? Generic(type, "func") ?? Generic(type, "asyncfunc")) is { } callback)
             {
                 bool isFunc = type.StartsWith("func<", StringComparison.Ordinal);
-                var (action, trampoline, source) = isFunc ? FuncShape(callback, types, shapes) : CallbackShape(callback, types, shapes);
+                bool isAsyncFunc = type.StartsWith("asyncfunc<", StringComparison.Ordinal);
+                var (action, trampoline, source) = isFunc ? FuncShape(callback, types, shapes)
+                    : isAsyncFunc ? AsyncFuncShape(callback, types, shapes)
+                    : CallbackShape(callback, types, shapes);
                 shapes[trampoline] = source;
                 decls.Add($"{action} {n}");
                 // Checked up front: a null second delegate must not strand the first one's handle.
@@ -653,7 +660,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"&{Native}.{trampoline}");
                 args.Add($"{Rt}RustCallbacks.Release");
                 nativeParams.Add("nint");
-                nativeParams.Add(isFunc ? FuncCall : Callback);
+                nativeParams.Add(isFunc ? FuncCall : isAsyncFunc ? AsyncStart : Callback);
                 nativeParams.Add("delegate* unmanaged[Cdecl]<nint, void>");
             }
             else if (Generic(type, "ref") is { } objectName)
@@ -1107,6 +1114,87 @@ public sealed class BindingGenerator : IIncrementalGenerator
             """;
         return (del, name, source);
     }
+
+    /// <summary>
+    /// An <c>asyncfunc&lt;args-&gt;ret&gt;</c> shape (as for <see cref="FuncShape"/>): the C# delegate type
+    /// (<c>Func&lt;.., CancellationToken, ValueTask&lt;R&gt;&gt;</c>, <c>ValueTask</c> for <c>unit</c>), the start
+    /// trampoline's name and source; the argument struct and the writer for <c>ret</c> (shared by every shape
+    /// returning it) go into <paramref name="shapes"/>. The trampoline calls the delegate with a token and hands its
+    /// task to <c>RustCallbacks.CompleteAsyncCall</c>, which calls Rust's <c>complete</c> exactly once; the writer
+    /// then writes the task's result as a <c>Func</c> trampoline would (status 1: it faulted, 2: it was cancelled).
+    /// </summary>
+    private static (string Delegate, string Name, string Source) AsyncFuncShape(string spec, Dictionary<string, NamedType> types, Dictionary<string, string> shapes)
+    {
+        int arrow = spec.LastIndexOf("->", StringComparison.Ordinal);
+        if (arrow < 0) throw new ManifestException($"'asyncfunc<{spec}>' has no return type");
+        string argSpec = spec.Substring(0, arrow), ret = spec.Substring(arrow + 2);
+        string[] parts = argSpec == "unit" ? new string[0] : argSpec.Split(',');
+        var (managed, invoke) = LowerCallbackArgs(parts, "__tfy_fnargs_", types, shapes);
+        var (returned, storeOf) = FuncReturn(ret, types);
+        string task = returned == null ? "global::System.Threading.Tasks.ValueTask" : $"global::System.Threading.Tasks.ValueTask<{returned}>";
+        string del = $"global::System.Func<{string.Join(", ", managed.Concat(new[] { "global::System.Threading.CancellationToken", task }))}>";
+        string writer = "__tfy_afw_" + MangleReturn(ret);
+        string result = returned == null ? $"{Rt}RustCallbacks.AsyncResult(source)" : $"{Rt}RustCallbacks.AsyncResult<{returned}>(source)";
+        shapes[writer] = $$"""
+
+                /// <summary>Writes the result of a finished <c>{{Xml(task)}}</c> for Rust; returns 1 (faulted) or 2 (cancelled) with the exception's text in <c>error</c>.</summary>
+                [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
+                internal static byte {{writer}}(nint source, void* ret, {{Rt}}FfiStringSink* error)
+                {
+                    try
+                    {
+                        // SAFETY: Rust calls this once, inside its `complete`, with the finished task RustCallbacks passed
+                        // and a slot for the result, both valid until this call returns.
+                        {{storeOf(result)}}
+                        return 0;
+                    }
+                    catch (global::System.Exception e)
+                    {
+                        // Unwinding into Rust is undefined behaviour: Rust gets the exception as an error instead.
+                        return {{Rt}}RustCallbacks.SetAsyncException(error, e);
+                    }
+                }
+
+            """;
+        string name = "__tfy_afn_" + Mangle(parts) + MangleReturn(ret);
+        string args = invoke.Length == 0 ? "__source.Token" : invoke + ", __source.Token";
+        string faulted = returned == null
+            ? "global::System.Threading.Tasks.ValueTask.FromException(e)"
+            : $"global::System.Threading.Tasks.ValueTask.FromException<{returned}>(e)";
+        string source = $$"""
+
+                /// <summary>Starts a <c>{{Xml(del)}}</c> for Rust and reports its result exactly once (without calling it once process exit started).</summary>
+                [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
+                internal static void {{name}}(nint state, void* args, nint ctx, {{AsyncComplete}} complete, {{Rt}}FfiCancelToken* token)
+                {
+                    // .NET is shutting down: the delegate may touch torn-down state (B23).
+                    if ({{Rt}}RustCallbacks.ShutdownStarted)
+                    {
+                        {{Rt}}RustCallbacks.RefuseAfterExit(ctx, complete);
+                        return;
+                    }
+                    global::System.Threading.CancellationTokenSource __source = {{Rt}}RustCallbacks.RentCancellationSource();
+                    {{task}} __task;
+                    try
+                    {
+                        // SAFETY: Rust passes the handle from RustCallbacks.Alloc and a pointer to this shape's
+                        // arguments (strings borrowed), valid until this call returns; the delegate gets managed copies.
+                        __task = {{Rt}}RustCallbacks.Target<{{del}}>(state)({{args}});
+                    }
+                    catch (global::System.Exception e)
+                    {
+                        // A synchronous throw is reported like a faulted task.
+                        __task = {{faulted}};
+                    }
+                    // SAFETY: `ctx`, `complete` and `token` are Rust's, for this call; `complete` is called exactly once.
+                    {{Rt}}RustCallbacks.CompleteAsyncCall(__task, ctx, complete, &{{writer}}, __source, token);
+                }
+
+            """;
+        return (del, name, source);
+    }
+
+    private static string Xml(string type) => type.Replace("<", "&lt;").Replace(">", "&gt;");
 
     /// <summary>
     /// The C# type a <c>Func</c> delegate returns for <paramref name="ret"/> (null for <c>unit</c>), and the

@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-18**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave5`. Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave5-async-callbacks`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 59, `taskferry-macros` 11, `taskferry-example` 11) | 81 | 80 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 66, `taskferry-macros` 12, `taskferry-example` 11) | 89 | 88 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 45 compile-fail + 8 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 156 | 156 |
-| `Taskferry.Tests` on net9.0 | 156 | 156 |
-| `Taskferry.Generator.Tests` | 68 | 68 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 53 compile-fail + 9 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 168 | 168 |
+| `Taskferry.Tests` on net9.0 | 168 | 168 |
+| `Taskferry.Generator.Tests` | 73 | 73 |
 | Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -59,7 +59,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (77)
+## Rust unit tests (85)
 
 | Test | Verifies |
 |---|---|
@@ -77,6 +77,13 @@ The key tests were checked to fail when the property they protect is removed (do
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
 | `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
 | `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
+| `callback::async_func::tests::synchronous_completion_needs_no_token` | `AsyncFunc` completed inside `start`: value, exception and cancelled outcomes; no token to release |
+| `callback::async_func::tests::completion_from_another_thread_releases_the_token_uncancelled` | Completion from another thread wakes the awaiting future; the token is released once, uncancelled |
+| `callback::async_func::tests::drop_before_completion_cancels_then_late_completion_is_discarded` | Dropping a pending call cancels its token once; the late completion writes and drops its result safely |
+| `callback::async_func::tests::completion_racing_drop_is_exactly_once` | Completion on another thread racing drop / poll (1,000 rounds, 8 under Miri): exactly one token release |
+| `callback::async_func::tests::every_return_form` | `()`, primitive, `bool` (and an invalid byte), `String`, `Option<bool>`, `Option<String>`, `Vec<String>`, `Vec<u32>`, `Option<Vec<u32>>` completed from another thread |
+| `callback::async_func::tests::cancel_token_layout` | `FfiCancelToken` layout (mirrored by `AsyncCallbackTests.LayoutParity`) |
+| `callback::async_func::tests::calls_are_send_and_static` | `AsyncFuncCall` is `Send + 'static`; `call_str` borrows only during `start` |
 | `panic::tests::catch_sync_runs_inside_the_tokio_context` | Sync methods can use `tokio::spawn` (R1) |
 | `panic::tests::catch_sync_converts_panics` | A sync panic becomes a panic error |
 | `panic::tests::caught_panics_carry_their_location` | The panic location reaches the error (B4) |
@@ -109,6 +116,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `task_bridge::tests::pending_calls_take_the_spare_and_resolve_on_a_worker` | A pending call takes the spare to Tokio; resolves (or panics) on a worker |
 | `task_bridge::tests::a_panicking_future_drop_inline_resolves_aborted_and_recycles_the_allocation` | A future whose `Drop` panics during the inline poll: aborted outcome, allocation still recycled |
 | `task_bridge::tests::size_classes_cover_their_layouts` | Size classes of the spare cache; a future larger than every class is allocated exactly |
+| `codegen_meta::tests::async_func_schemas` | `AsyncFunc<A, R>` parameters are `asyncfunc<..->..>` in the manifest, distinct from `func<..>` |
 | `codegen_meta::tests::cargo_build_writes_next_to_artifact` | Manifest path `<target>/[<triple>/]<profile>/taskferry-bindings.json` |
 | `codegen_meta::tests::non_shipping_invocations_write_nothing` | `check`, `clippy`, `test`, rustdoc and rust-analyzer invocations write no manifest (B1) |
 | `codegen_meta::tests::core_path_follows_direct_dependencies` | `::taskferry_core` vs `::taskferry::__core` (facade-only crates) |
@@ -154,7 +162,9 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`,
-`func_unsupported_ret`, `mut_self` (`&mut self` without `mutable`, sync and async), `mutable_shared_access`
+`func_unsupported_ret`, `async_func_by_ref`, `async_func_missing_ret`, `async_func_four_args`,
+`async_func_borrowed_arg`, `async_func_borrowed_ret`, `async_func_not_exported_ret`, `async_func_in_option`,
+`async_func_returned`, `mut_self` (`&mut self` without `mutable`, sync and async), `mutable_shared_access`
 (`&T` / `Arc<T>` params, `self: Arc<Self>` and `Arc<T>` returns of a `mutable` struct), `mutable_misplaced`
 (`mutable` on a record, enum, impl block, function), `mutable_not_send`, `typed_mut_self` (`self: &mut Self`).
 
@@ -168,9 +178,11 @@ returns, a stream of objects), `named_like_callbacks.rs`
 (async methods named `clone`, `to_owned`, `as_ref`, `to_string` call the user's method, not `Arc`'s; freeing an object
 whose `Drop` panics does not abort), `mutable.rs`
 (`#[dotnet_export(mutable)]` with a `Send` but not `Sync` field: sync / async / blocking / stream `&mut self`, a
-sync call waiting behind an async holder, a by-value return, release mid-flight).
+sync call waiting behind an async holder, a by-value return, release mid-flight), `async_funcs.rs` (`AsyncFunc`
+on an async method, a free function and a sync method, completed inside `start` and from another thread; the
+dropped call's token is cancelled).
 
-## .NET tests — `Taskferry.Tests` (156, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (168, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -336,6 +348,25 @@ sync call waiting behind an async holder, a by-value return, release mid-flight)
 
 Every test checks that live callbacks, handles and buffers return to their baseline.
 
+### AsyncCallbackTests (12)
+
+| Test | Verifies |
+|---|---|
+| `LayoutParity` | `FfiCancelToken` matches Rust, any pointer size |
+| `SynchronousCompletion_InlineAndOnTokio` | A delegate that finishes synchronously: inline on the calling thread (the exported call completes before returning) and from a Tokio worker; nothing handed to Rust; 0 bytes allocated per inline call after warm-up |
+| `AsynchronousCompletion_AfterYieldDelayAndPooledSources` | Completion after `Task.Yield` / `Task.Delay` and from a pooled `IValueTaskSource` (`Channel.ReadAsync`) |
+| `ReturnsEveryCategory` | Unit, `bool`, `string` (borrowed `&str` argument), record, enum, record with enum, `Option` of a primitive / string, `Vec<u32>`, `Vec<String>` |
+| `Exceptions_SyncThrowFaultedTaskAndCancelledTask_AreErrsInRust` | Synchronous throw and faulted task are `Exception`, cancelled tasks `Cancelled`; a null string is an error; nothing on `UnhandledException` |
+| `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum results, alone and in a record |
+| `CancellingTheExportedCall_CancelsTheDelegatesToken` | Cancelling the exported call cancels the delegate's token and the call throws `OperationCanceledException`; a delegate ignoring its token is discarded safely |
+| `ThousandConcurrentCalls` | 1,000 exported calls each awaiting a delegate; 1,000 delegate calls pending at once in one Rust future |
+| `Stream_AwaitsOneCallPerItem_BreakAndCancelStopIt` | A stream awaiting a call per item; early break; cancelling the enumeration cancels the pending item's token; a faulted task ends the stream |
+| `DisposingTheOwnerMidFlight_TheCallStillCompletes` | Disposing the object (and a compacting GC) while its call awaits the delegate |
+| `SynchronousExport_LeavesTheCallToATokioTask` | A sync method starts a call and spawns it on Tokio |
+| `DelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` the start trampoline completes with `ProcessExitingMessage` without calling the delegate and token releases are skipped (B23 / B17; trampoline called directly with a fake `complete`); a pending call's late result still completes |
+
+Every test checks that pending calls, cancellation sources, live callbacks, handles and buffers return to their baseline.
+
 ### EdgeCaseTests (3)
 
 | Test | Verifies |
@@ -412,7 +443,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `BlockingMethod_GetsExclusiveAccess` | A `#[taskferry(blocking)]` `&mut self` method takes the lock in call order |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
-## Generator tests — `Taskferry.Generator.Tests` (60)
+## Generator tests — `Taskferry.Generator.Tests` (65)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -453,6 +484,9 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks; an error instead of a delegate call after `ProcessExit` (B23) |
 | `FuncOfUnknownType_ReportsTfy006` (theory) | TFY006 for a `Func` argument or return type that is not exported |
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
+| `AsyncFuncs_MapToValueTaskDelegates_WithStartTrampolinesAndSharedWriters` | `asyncfunc<..->..>` to `Func<.., CancellationToken, ValueTask<R>>` (`ValueTask` for unit); start trampolines named apart from `func` shapes; one writer per return type; argument structs shared with `func`; on async, sync and stream methods |
+| `AsyncFuncOfUnsupportedType_IsReported` (theory) | TFY006 / TFY008 for an `AsyncFunc` argument or return type without bindings |
+| `AsyncFuncWithoutReturnType_IsAnInvalidManifest` | `asyncfunc<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
 ## NativeAOT smoke test (2)
@@ -460,6 +494,7 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 **Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0 and net9.0 and the
 native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
 stream, a caught panic, callbacks (inline, from Tokio workers, with a string argument; all released afterwards),
+async callbacks (completing synchronously and after an await; cancelling the call cancels the delegate's token),
 a string array parameter and an enum inside a record. Result: both published and printed `AOT OK`.
 
 ## Other checks
@@ -480,6 +515,7 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 (`wave4-hotpath`) | Pass (core: 46 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
+| `./scripts/miri.sh`, all three passes (adds the `callback::async_func` completion tests) | local, 2026-12-18 (`wave5-async-callbacks`) | Pass (core, Tree Borrows: 63 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 60 passed, 3 ignored, 3 skipped) |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
 | CI `asan` job (Linux x64, net8.0 and net9.0) | `.github/workflows/assurance.yml` | Not run yet |
 | CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Not run yet |

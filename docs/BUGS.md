@@ -101,6 +101,27 @@ A .NET thread outside any Tokio context enters the runtime once and stays entere
 10 ns per sync call). `Handle::try_current()` therefore succeeds on such threads afterwards, and each one holds one
 runtime-handle reference until it exits.
 
+### B30 — Sharp edges of `AsyncFunc` (async .NET delegates)
+- **The synchronous part of the delegate runs on the Rust thread that calls `AsyncFunc::call`** (a Tokio worker, a
+  blocking-pool thread, or the .NET caller during a sync method), up to its first incomplete `await`; slow
+  synchronous work there stalls that thread (as B15). Only the continuation after that runs on .NET threads.
+- **The token of a call that finished synchronously is reused** for the next call started on the same thread (its
+  source is `TryReset`). A delegate that keeps its token after its task finished (or registers on it and never
+  disposes the registration) may see a later, unrelated call's cancellation. Tokens of calls that went
+  asynchronous are never reused.
+- **Cancellation is a request:** dropping the Rust call cancels the token (callbacks run on the thread pool, via
+  `CancelAsync`) and discards the late result; a delegate that ignores its token keeps running until it finishes.
+  Its result still crosses into Rust (and is dropped there).
+- **Any `OperationCanceledException`** from the delegate is `CallbackErrorKind::Cancelled`, also one that has
+  nothing to do with the token Rust passed.
+- **Blocking on a call in a sync method** (`futures::executor::block_on(f.call(x))`) deadlocks when the delegate
+  needs the blocked thread, e.g. a .NET caller with a `SynchronizationContext` (a UI thread) whose delegate awaits
+  without `ConfigureAwait(false)`. Spawn the call on Tokio instead.
+- **Process exit:** after `ProcessExit` new calls complete at once with `RustCallbacks.ProcessExitingMessage`
+  (the delegate is not called, B23) and token releases are skipped (B17). A call whose task is still running at
+  exit completes into Rust normally if the task finishes before the process ends; otherwise its Rust future simply
+  never resolves.
+
 ### B29 — Sharp edges of `#[dotnet_export(mutable)]` objects
 Every exported method of a `mutable` object holds its Tokio mutex for the whole call (`taskferry_core::object`):
 - **Calls are serialized**, `&self` ones included (no concurrent readers), and an async call holds the lock across

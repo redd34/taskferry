@@ -22,6 +22,9 @@
 //! a [`Callback`] delegate never reaches Rust: the trampoline catches it and reports it through
 //! `RustCallbacks.UnhandledException`; `call` then returns normally. A [`Func`] returns the
 //! exception to Rust as an `Err(CallbackError)` instead.
+//!
+//! An [`AsyncFunc`] is awaited instead: its delegate returns a `ValueTask`, which may finish on
+//! any .NET thread; see [`async_func`](AsyncFunc) for the protocol.
 
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -30,7 +33,11 @@ use std::sync::Arc;
 use crate::elements::FfiField;
 use crate::memory::FfiReadOnlySlice;
 
+mod async_func;
 mod func;
+pub use async_func::{
+    AsyncCompleteFn, AsyncFunc, AsyncFuncCall, AsyncFuncStartFn, AsyncWriteFn, FfiCancelToken,
+};
 pub use func::{
     CallbackError, CallbackErrorKind, CallbackReturn, FfiSliceSink, FfiStringSink, Func, FuncCallFn,
 };

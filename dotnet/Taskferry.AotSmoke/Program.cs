@@ -77,6 +77,27 @@ using (var funcs = FuncOps.Create())
         if (shapes.Memory.Span[0] != Shape.Square) return Fail("Func<(), Vec<Shape>>");
     if (funcs.Words(0, _ => ["a", "b"]) is not ["a", "b"]) return Fail("Func<u32, Vec<String>>");
 }
+// AsyncFunc callbacks: awaited by Rust, completing synchronously and later; cancellation reaches the delegate.
+using (var asyncFuncs = AsyncCallbackOps.Create())
+{
+    if (await asyncFuncs.MapAsync(2, (v, ct) => ValueTask.FromResult((int)v * 3)) != 6) return Fail("AsyncFunc, synchronous");
+    if (await asyncFuncs.MapAsync(2, async (v, ct) => { await Task.Delay(1, ct); return (int)v * 4; }) != 8) return Fail("AsyncFunc, after an await");
+    if (await asyncFuncs.TransformAsync("ä", async (s, ct) => { await Task.Yield(); return s + "ö"; }) != "äö") return Fail("AsyncFunc<String, String>");
+    using var cts = new CancellationTokenSource();
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var tokenCancelled = new TaskCompletionSource();
+    var pending = asyncFuncs.MapAsync(1, async (v, ct) =>
+    {
+        ct.Register(() => tokenCancelled.TrySetResult());
+        started.SetResult();
+        await Task.Delay(Timeout.Infinite, ct);
+        return 0;
+    }, cts.Token);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    cts.Cancel();
+    try { await pending; return Fail("AsyncFunc cancellation"); } catch (OperationCanceledException) { }
+    await tokenCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+}
 if (Taskferry.Runtime.RustCallbacks.LiveCallbacks != 0) return Fail("callback not released");
 using (var surface = SurfaceOps.Create())
 {

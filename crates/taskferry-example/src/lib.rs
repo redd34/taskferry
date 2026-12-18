@@ -1,5 +1,6 @@
 //! Reference cdylib for `taskferry`.
 
+mod async_callback_ops;
 mod bool_ops;
 mod callback_ops;
 mod diag_ops;

@@ -733,6 +733,99 @@ public class BindingGeneratorTests
         Assert.Contains(" Add()", r.Source);
     }
 
+    /// <summary><c>AsyncFunc&lt;A, R&gt;</c> parameters (manifest version 6).</summary>
+    [Fact]
+    public void AsyncFuncs_MapToValueTaskDelegates_WithStartTrampolinesAndSharedWriters()
+    {
+        const string user = """
+            using Demo;
+            using System.Threading;
+            using System.Threading.Tasks;
+            static class Use
+            {
+                static async Task Go(CancellationToken token)
+                {
+                    using var e = Engine.Create();
+                    int n = await e.MapAsync(3, async (v, ct) => { await Task.Yield(); return (int)v; }, token);
+                    n = await e.MapAsync(3, (v, ct) => ValueTask.FromResult(1));
+                    await e.RunAsync(ct => ValueTask.CompletedTask);
+                    Point p = await e.MoveAsync((pt, by, ct) => ValueTask.FromResult(pt));
+                    string? s = await e.NameAsync((x, ct) => ValueTask.FromResult<string?>(null));
+                    using var values = await e.ValuesAsync((v, ct) => ValueTask.FromResult(new System.ReadOnlyMemory<uint>(new uint[] { v })));
+                    n = e.Sync((v, ct) => ValueTask.FromResult(2), v => 3);
+                    await foreach (uint i in e.Mapped((v, ct) => ValueTask.FromResult(v), token)) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("map", "async", ret: "i32", ps: [("n", "u32"), ("f", "asyncfunc<u32->i32>")]),
+                M("run", "async", ps: [("f", "asyncfunc<unit->unit>")]),
+                M("move", "async", ret: "Point", ps: [("f", "asyncfunc<Point,f64->Point>")]),
+                M("name", "async", ret: "option<string>", ps: [("f", "asyncfunc<string->option<string>>")]),
+                M("values", "async", ret: "vec<u32>", ps: [("f", "asyncfunc<u32->vec<u32>>")]),
+                M("sync", ret: "i32", ps: [("f", "asyncfunc<u32->i32>"), ("g", "func<u32->i32>")]),
+                M("mapped", "stream", ret: "u32", ps: [("f", "asyncfunc<u32->u32>")]))), userCode: user);
+        AssertClean(r);
+        const string rt = "global::Taskferry.Runtime.";
+        const string ct = "global::System.Threading.CancellationToken";
+        Assert.Contains($"MapAsync(uint @n, global::System.Func<uint, {ct}, global::System.Threading.Tasks.ValueTask<int>> @f, {ct} cancellationToken = default)", r.Source);
+        Assert.Contains($"RunAsync(global::System.Func<{ct}, global::System.Threading.Tasks.ValueTask> @f", r.Source);
+        Assert.Contains($"global::System.Func<global::Demo.Point, double, {ct}, global::System.Threading.Tasks.ValueTask<global::Demo.Point>> @f", r.Source);
+        Assert.Contains($"global::System.Func<string, {ct}, global::System.Threading.Tasks.ValueTask<string?>> @f", r.Source);
+
+        // Start trampolines per shape; func and asyncfunc shapes with the same signature do not collide.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_afn_3u323i32\("));
+        Assert.Contains("internal static byte __tfy_fn_3u323i32(", r.Source);
+        Assert.Contains($"internal static void __tfy_afn_4unit(nint state, void* args, nint ctx, delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, {rt}FfiStringSink*, byte>, nint, void> complete, {rt}FfiCancelToken* token)", r.Source);
+        Assert.Contains("internal static void __tfy_afn_6stringO6string(", r.Source);
+        Assert.Contains($"__task = {rt}RustCallbacks.Target<global::System.Func<uint, {ct}, global::System.Threading.Tasks.ValueTask<int>>>(state)(*(uint*)args, __source.Token);", r.Source);
+        Assert.Contains($"__task = {rt}RustCallbacks.Target<global::System.Func<{ct}, global::System.Threading.Tasks.ValueTask>>(state)(__source.Token);", r.Source);
+        Assert.Contains("__task = global::System.Threading.Tasks.ValueTask.FromException<int>(e);", r.Source);
+        Assert.Contains("__task = global::System.Threading.Tasks.ValueTask.FromException(e);", r.Source);
+        Assert.Contains($"{rt}RustCallbacks.CompleteAsyncCall(__task, ctx, complete, &__tfy_afw_3i32, __source, token);", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.ShutdownStarted)\n        {{\n            {rt}RustCallbacks.RefuseAfterExit(ctx, complete);", r.Source);
+        // The argument struct is shared with func shapes of the same arguments.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs_5Point3f64\b"));
+
+        // One writer per return type, shared by every shape returning it.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static byte __tfy_afw_3i32\("));
+        Assert.Contains($"*(int*)ret = {rt}RustCallbacks.AsyncResult<int>(source);", r.Source);
+        Assert.Contains($"{rt}RustCallbacks.AsyncResult(source);\n            return 0;", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.AsyncResult<string?>(source) is {{ }} __v) {rt}FfiStringSink.Set(({rt}FfiStringSink*)ret, __v);", r.Source);
+        Assert.Contains($"{rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, {rt}RustCallbacks.AsyncResult<global::System.ReadOnlyMemory<uint>>(source));", r.Source);
+        Assert.Contains($"return {rt}RustCallbacks.SetAsyncException(error, e);", r.Source);
+
+        // Native arguments: the handle, the start trampoline and the release function.
+        Assert.Contains($"__p_f, &__TaskferryNative.__tfy_afn_3u323i32, {rt}RustCallbacks.Release", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("asyncfunc<u32->Ghost>", "TFY006")]
+    [InlineData("asyncfunc<Ghost->u32>", "TFY006")]
+    [InlineData("asyncfunc<u32->option<Engine>>", "TFY008")]
+    public void AsyncFuncOfUnsupportedType_IsReported(string type, string id)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", "async", ps: [("f", type)]), M("add"))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain(" EachAsync(", r.Source);
+        Assert.Contains(" Add()", r.Source);
+    }
+
+    [Fact]
+    public void AsyncFuncWithoutReturnType_IsAnInvalidManifest()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", "asyncfunc<u32>")]))));
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY001", d.Id);
+        Assert.Contains("has no return type", d.GetMessage());
+    }
+
     [Fact]
     public void FuncWithoutReturnType_IsAnInvalidManifest()
     {
