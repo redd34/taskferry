@@ -68,11 +68,13 @@ pub enum Ty {
     StrSlice,
     /// `Callback<A>`: a .NET delegate. `args` is empty for `Callback<()>`, else the
     /// argument(s) (`A`, or the elements of a 2- or 3-tuple `A`); `arg` is `A` as written.
-    /// `Func<A, R>` is the same with `ret`: `R` parsed (`Ty::Unit` for `()`) and as written.
+    /// `Func<A, R>` is the same with `ret`: `R` parsed (`Ty::Unit` for `()`) and as written;
+    /// `AsyncFunc<A, R>` also sets `awaited`.
     Callback {
         args: Vec<Ty>,
         arg: Box<Type>,
         ret: Option<(Box<Ty>, Box<Type>)>,
+        awaited: bool,
     },
     Handle,
     /// `&T` / `Arc<T>` of a `#[dotnet_export]` opaque struct (a parameter). `ty` is `T`
@@ -111,14 +113,17 @@ impl Ty {
             Ty::Vec(e) => format!("vec<{}>", e.schema()),
             Ty::VecString => "vec<string>".into(),
             Ty::StrSlice => "slice<str>".into(),
-            Ty::Callback { args, ret, .. } => {
+            Ty::Callback {
+                args, ret, awaited, ..
+            } => {
                 let args = match args.is_empty() {
                     true => "unit".to_owned(),
                     false => args.iter().map(Ty::schema).collect::<Vec<_>>().join(","),
                 };
-                match ret {
-                    None => format!("callback<{args}>"),
-                    Some((r, _)) => format!("func<{args}->{}>", r.schema()),
+                match (ret, awaited) {
+                    (None, _) => format!("callback<{args}>"),
+                    (Some((r, _)), false) => format!("func<{args}->{}>", r.schema()),
+                    (Some((r, _)), true) => format!("asyncfunc<{args}->{}>", r.schema()),
                 }
             }
             Ty::Handle => "self".into(),
@@ -658,11 +663,11 @@ const NOT_NAMED: &[&str] = &[
     "RustResult",
 ];
 
-/// `Callback<..>` / `Func<..>`: the callback types only with generic arguments, so a user
-/// `#[dotnet_export]` record or enum may be named `Callback` or `Func`.
+/// `Callback<..>` / `Func<..>` / `AsyncFunc<..>`: the callback types only with generic
+/// arguments, so a user `#[dotnet_export]` record or enum may be named like them.
 fn callback_segment(ty: &Type) -> Option<&PathSegment> {
     last_segment(ty).filter(|s| {
-        (s.ident == "Callback" || s.ident == "Func")
+        (s.ident == "Callback" || s.ident == "Func" || s.ident == "AsyncFunc")
             && matches!(s.arguments, PathArguments::AngleBracketed(_))
     })
 }
@@ -787,7 +792,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         if callback_segment(&r.elem).is_some() {
             return Err(Error::new_spanned(
                 ty,
-                "take callbacks by value (`Callback<A>` / `Func<A, R>`): it is a cheap, cloneable handle that Rust may keep",
+                "take callbacks by value (`Callback<A>` / `Func<A, R>` / `AsyncFunc<A, R>`): it is a cheap, cloneable handle that Rust may keep",
             ));
         }
     }
@@ -934,9 +939,11 @@ fn subst_self(ty: &Type, name: &Ident) -> Type {
 
 const CALLBACK_ARGS: &str = "callback arguments must be (), a primitive, bool, String, a #[dotnet_export] record / enum, or a tuple of 2 or 3 of those";
 
-/// `Callback<A>` / `Func<A, R>`: `A` is `()`, one argument, or a 2- / 3-tuple of arguments.
+/// `Callback<A>` / `Func<A, R>` / `AsyncFunc<A, R>`: `A` is `()`, one argument, or a 2- / 3-tuple
+/// of arguments.
 fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
-    let is_func = seg.ident == "Func";
+    let awaited = seg.ident == "AsyncFunc";
+    let is_func = awaited || seg.ident == "Func";
     let type_args: Vec<&Type> = match &seg.arguments {
         PathArguments::AngleBracketed(a) => a
             .args
@@ -956,10 +963,11 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
         ),
         (false, _) => return Err(Error::new_spanned(ty, "expected `Callback<A>`")),
         (true, _) => {
+            let name = &seg.ident;
             return Err(Error::new_spanned(
                 ty,
-                "expected `Func<A, R>` (`Func<(), R>` for no arguments)",
-            ))
+                format!("expected `{name}<A, R>` (`{name}<(), R>` for no arguments)"),
+            ));
         }
     };
     let args = match arg {
@@ -979,6 +987,7 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
         args,
         arg: Box::new(arg.clone()),
         ret,
+        awaited,
     })
 }
 

@@ -24,7 +24,7 @@
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
 //!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
-//!   likewise, with a `FuncCallFn` trampoline;
+//!   likewise, with a `FuncCallFn` trampoline; `AsyncFunc<A, R>` with an `AsyncFuncStartFn`;
 //!
 //! Return values cross as `<T as IntoFfi>::Ffi` (`Option<T>` as `FfiOption`, `Vec<String>` as
 //! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s, `Vec<Arc<T>>` as an `FfiOwnedSlice` of handles).
@@ -363,7 +363,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         let n = &p.name;
         args.push(quote!(#n));
         let (elem, borrow) = match &p.ty {
-            Ty::Callback { arg, ret, .. } => {
+            Ty::Callback {
+                arg, ret, awaited, ..
+            } => {
                 let call = format_ident!("__cbcall_{}", n.unraw());
                 let release = format_ident!("__cbrelease_{}", n.unraw());
                 let (call_ty, cb_ty) = match ret {
@@ -378,10 +380,16 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                                 __callback_return::<#r>();
                             };
                         ));
-                        (
-                            quote!(#core::callback::FuncCallFn),
-                            quote!(#core::Func::<#arg, #r>),
-                        )
+                        match awaited {
+                            false => (
+                                quote!(#core::callback::FuncCallFn),
+                                quote!(#core::Func::<#arg, #r>),
+                            ),
+                            true => (
+                                quote!(#core::callback::AsyncFuncStartFn),
+                                quote!(#core::AsyncFunc::<#arg, #r>),
+                            ),
+                        }
                     }
                 };
                 ffi_params.push(quote!(#n: *mut #void));

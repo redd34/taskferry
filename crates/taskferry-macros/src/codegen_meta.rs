@@ -49,7 +49,9 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 ///    object arrays: `slice<ref<Struct>>` / `vec<ref<Struct>>` / `option<vec<ref<Struct>>>`
 ///    parameters (`&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`), `option<vec<Struct>>`
 ///    returns;
-///    `func<..->option<..>>`, `func<..->vec<..>>` and `func<..->option<vec<..>>>` returns.
+///    `func<..->option<..>>`, `func<..->vec<..>>` and `func<..->option<vec<..>>>` returns;
+///    `asyncfunc<..->..>` parameters (`AsyncFunc<A, R>`, the same argument and return types as
+///    `func`).
 const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
@@ -751,6 +753,36 @@ mod tests {
                 "func<unit->vec<Point>>",
                 "func<unit->option<vec<u8>>>",
                 "func<unit->vec<string>>"
+            ]
+        );
+    }
+
+    #[test]
+    fn async_func_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub async fn f(
+                    &self,
+                    a: AsyncFunc<(), ()>,
+                    b: AsyncFunc<(String, u32), Option<Vec<Point>>>,
+                    c: Func<u32, u32>,
+                    d: AsyncFunc<u32, u32>,
+                ) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "asyncfunc<unit->unit>",
+                "asyncfunc<string,u32->option<vec<Point>>>",
+                "func<u32->u32>",
+                "asyncfunc<u32->u32>"
             ]
         );
     }

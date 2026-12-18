@@ -52,8 +52,8 @@ pub type FuncCallFn = unsafe extern "C" fn(
 /// `String`. Layout: two pointers.
 #[repr(C)]
 pub struct FfiStringSink {
-    target: *mut c_void,
-    write: unsafe extern "C" fn(target: *mut c_void, chars: *const u16, len: usize),
+    pub(super) target: *mut c_void,
+    pub(super) write: unsafe extern "C" fn(target: *mut c_void, chars: *const u16, len: usize),
 }
 
 impl FfiStringSink {
@@ -117,8 +117,8 @@ unsafe extern "C" fn push_utf16(target: *mut c_void, chars: *const u16, len: usi
 /// owns. Layout: two pointers.
 #[repr(C)]
 pub struct FfiSliceSink {
-    target: *mut c_void,
-    write: unsafe extern "C" fn(target: *mut c_void, items: *const c_void, len: usize),
+    pub(super) target: *mut c_void,
+    pub(super) write: unsafe extern "C" fn(target: *mut c_void, items: *const c_void, len: usize),
 }
 
 /// What an [`FfiSliceSink`] for `T` holds: `None` until .NET writes, then the copied elements
@@ -157,6 +157,10 @@ pub enum CallbackErrorKind {
     Exception,
     /// The delegate returned a value Rust cannot accept (an enum value without a Rust variant).
     InvalidReturn,
+    /// The task an [`AsyncFunc`](super::AsyncFunc) delegate returned was cancelled (it threw
+    /// an `OperationCanceledException`, usually after Rust dropped the call and cancelled its
+    /// token).
+    Cancelled,
 }
 
 /// A failed [`Func`] call. Converts into a [`RustError`](crate::RustError) with `?`.
@@ -179,6 +183,9 @@ impl std::fmt::Display for CallbackError {
                     self.message
                 )
             }
+            CallbackErrorKind::Cancelled => {
+                write!(f, ".NET callback was cancelled: {}", self.message)
+            }
         }
     }
 }
@@ -191,6 +198,28 @@ fn invalid(e: RustError) -> CallbackError {
         kind: CallbackErrorKind::InvalidReturn,
         message: e.message,
     }
+}
+
+/// Status a trampoline returns when the call was cancelled (an `OperationCanceledException`;
+/// only [`AsyncFunc`](super::AsyncFunc) writers return it).
+pub(super) const STATUS_CANCELLED: u8 = 2;
+
+/// Runs `call(ret, error)`, which writes `R` through `ret` and returns 0, or writes the
+/// exception's text into `error` and returns another status; then reads (and validates) the
+/// value. Shared by [`Func`] and [`AsyncFunc`](super::AsyncFunc).
+pub(super) fn receive_status<R: CallbackReturn>(
+    call: impl FnOnce(*mut c_void, *mut FfiStringSink) -> u8,
+) -> Result<R, CallbackError> {
+    R::receive(|ret| {
+        let mut message = String::new();
+        let mut error = FfiStringSink::new(&mut message);
+        let kind = match call(ret, &mut error) {
+            0 => return Ok(()),
+            STATUS_CANCELLED => CallbackErrorKind::Cancelled,
+            _ => CallbackErrorKind::Exception,
+        };
+        Err(CallbackError { kind, message })
+    })
 }
 
 mod sealed {
@@ -402,19 +431,10 @@ impl<A: CallbackArg, R: CallbackReturn> Func<A, R> {
 
     /// `args` points to an `A::Ffi` that stays alive for the call.
     fn call_raw(&self, args: *const c_void) -> Result<R, CallbackError> {
-        R::receive(|ret| {
-            let mut message = String::new();
-            let mut error = FfiStringSink::new(&mut message);
-            // SAFETY: `from_raw` contract; `args`, `ret` and `error` (which borrows `message`)
-            // stay alive on this stack until the trampoline returns.
-            let status = unsafe { (self.handle.call)(self.handle.state, args, ret, &mut error) };
-            match status {
-                0 => Ok(()),
-                _ => Err(CallbackError {
-                    kind: CallbackErrorKind::Exception,
-                    message,
-                }),
-            }
+        // SAFETY: `from_raw` contract; `args` stays alive for the call, `ret` and `error` are
+        // the live pointers `receive_status` passes.
+        receive_status(|ret, error| unsafe {
+            (self.handle.call)(self.handle.state, args, ret, error)
         })
     }
 }
