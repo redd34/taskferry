@@ -5,6 +5,23 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [Unreleased]
+
+### Added
+
+- Exported objects in collections as parameters: `&[Arc<T>]` / `Vec<Arc<T>>` become `ReadOnlySpan<T>` (`T[]` on
+  stream methods, where `&[Arc<T>]` is rejected), `Option<Vec<Arc<T>>>` becomes `T[]?`. Every element is kept
+  alive for the call (a null element throws `ArgumentNullException`, a disposed one `ObjectDisposedException`,
+  before Rust is called), and Rust takes its own reference to each before the call returns, so async calls are
+  safe when .NET disposes the objects right after starting them.
+- `Option<Vec<Arc<T>>>` returns (sync, async, in `RustResult`, as stream items) as `T[]?`.
+
+### Changed
+
+- Manifest version 6: rebuild the Rust crate and the .NET project together (`Taskferry.Generator` rejects other
+  versions).
+- `&[&T]` of an exported object is rejected with a dedicated message (take `&[Arc<T>]`).
+
 ## [0.1.0] - 2026-12-11
 
 First public release. Put `#[dotnet_export]` on Rust structs, impl blocks and functions; the

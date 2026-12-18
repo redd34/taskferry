@@ -167,6 +167,10 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
 - [x] Wave 4 objects (branch `wave4-objects`, on `wave3`): objects as stream items (also `Arc<T>`,
   `Option<Arc<T>>`, `Vec<Arc<T>>`; prefetched items disposed on break / dispose / cancel), `Option<&T>` /
   `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns, TFY008 for objects by value; AotSmoke covers objects.
+- [x] Wave 5 object collections (branch `wave5-object-collections`, manifest 6): `&[Arc<T>]` / `Vec<Arc<T>>` /
+  `Option<Vec<Arc<T>>>` parameters (`ReadOnlySpan<T>` / `T[]` on streams / `T[]?`; every element AddRef'd by
+  `ObjectArrayArg<T>`, Rust clones each `Arc` before the shim returns), `Option<Vec<Arc<T>>>` returns and stream
+  items (`T[]?`); gate: `ObjectSurfaceTests.ObjectArrayParameters_*`, `OptionalObjectArrays_*`
 - [x] B21 (`wave3-b21`): same-named exported types are a compile error (macro) / TFY009 (generator) instead of
   binding the wrong C# type
 - [x] Wave 4 .NET side (branch `wave4-dotnet`): sync shims skip zeroing (H3), one-item `RustAsyncEnumerator`
@@ -225,7 +229,7 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   opt-in `RustDiagnostics.TrackLeaks` reports them with their creation stack but does not free them.
   Pins are ref-counted, so disposing an owner that an async call still has pinned defers the free.
 - **The manifest is not `target/taskferry-bindings.json`.** It is written only by real builds, next to the
-  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 5), merged from
+  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 6), merged from
   per-crate fragments. Symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>`.
 - **ABI handshake:** `taskferry_abi_version` (ABI 3) is checked when `RustLibrary` loads a library.
 - **Callbacks** (not in the spec): a `Callback<A>` parameter lowers to `(state, call, release)`: a `GCHandle` to the
@@ -260,22 +264,26 @@ Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T 
 `&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
 one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
 `Option<&T>` / `Option<Arc<T>>` of such a struct (`T?`: one handle argument, null = `None`; `Option<&T>` not on streams),
+`&[Arc<T>]` / `Vec<Arc<T>>` / `&[Arc<Self>]` of such a struct (`ReadOnlySpan<T>`; `T[]` on streams, where `&[Arc<T>]` is
+rejected; an `FfiReadOnlySlice` of handles, each AddRef'd for the call by `ObjectArrayArg<T>`, a null element throws
+`ArgumentNullException` and a disposed one `ObjectDisposedException` before the native call; the shim clones every
+`Arc` before it returns, also for sync calls), `Option<Vec<Arc<T>>>` (`T[]?`: a `u8` flag, then the handles),
 `Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), `Vec<Arc<T>>` (`T[]`;
-an owned slice of handles whose drop function releases the ones .NET did not take over), each optionally in
+an owned slice of handles whose drop function releases the ones .NET did not take over; also in `Option`: `T[]?`), each optionally in
 `RustResult<_>`; `impl Stream<Item = RustResult<T>>` (also of objects `T` / `Arc<T>` / `Option<Arc<T>>` /
-`Vec<Arc<T>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
-without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
+`Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
+without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 6. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types other than objects, `bool` slice / `Vec` elements, objects by value / in records / callbacks / slice or `Vec` params (TFY008),
-`Option<Vec<Arc<T>>>`, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
+types other than objects, `bool` slice / `Vec` elements, objects by value / in records / callbacks / as by-value slice or `Vec`
+elements (TFY008), `&[&T]` (take `&[Arc<T>]`), `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
 types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
