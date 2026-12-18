@@ -10,7 +10,7 @@
 **Async Rust, native in C#.** One attribute in Rust, and your Tokio futures are `ValueTask<T>`, your
 `Stream`s are `IAsyncEnumerable<T>`, and your `Vec<T>` lands in .NET as an `IMemoryOwner<T>` over Rust's own
 buffer. `CancellationToken` aborts the Rust future. Rust can call back into .NET through `Action<..>` and
-`Func<.., R>`. NativeAOT-ready.
+`Func<.., R>`, and await .NET async delegates. NativeAOT-ready.
 
 Annotate Rust with `#[dotnet_export]`; a Roslyn source generator emits the C# bindings at
 compile time. No hand-written P/Invoke, no serialization, no runtime reflection.
@@ -32,7 +32,7 @@ dotnet add package Taskferry.Runtime    # .NET side
 - **Panics become exceptions.** A Rust `panic!` surfaces as `RustFfiException` with `file:line:col`, and the
   runtime keeps going.
 - **Objects, records, enums, callbacks.** Rust structs become disposable C# classes; `#[repr(C)]` records and
-  enums cross by value; delegates cross as `Callback<A>` and `Func<A, R>`.
+  enums cross by value; delegates cross as `Callback<A>`, `Func<A, R>` and `AsyncFunc<A, R>` (awaited by Rust).
 - **Built to be trusted.** 10,000 calls pending through compacting GCs, Miri (Tree and Stacked Borrows),
   AddressSanitizer, 32-bit targets and NativeAOT publish, all in CI.
 
@@ -220,6 +220,7 @@ with no extra CLI step: `cargo build`, `dotnet build`, done.
 | `impl Stream<Item = RustResult<T>>` | — | `IAsyncEnumerable<T>`; `T` may be an exported object (`T` / `Arc<T>`, also in `Option` / `Vec<Arc<T>>`): the consumer disposes each item, items prefetched but not consumed are released on break / dispose / cancellation |
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
 | `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
+| `AsyncFunc<A, R>` parameter | `Func<.., CancellationToken, ValueTask<R>>` (`ValueTask` for `R = ()`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; `&mut self` needs `#[dotnet_export(mutable)]` on the struct, which keeps the object behind a lock that
@@ -232,7 +233,7 @@ Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, n
 methods cannot take borrowed parameters. Exported objects cannot be record fields, by-value slice / `Vec` elements
 (take `&[Arc<T>]` / `Vec<Arc<T>>`) or callback arguments (TFY008). Not supported yet: `Option` of borrowed types
 other than objects, `&[&T]`,
-overloads (TFY002), async callbacks (`Func<A, ValueTask>`), `Func` returning objects,
+overloads (TFY002), `Func` / `AsyncFunc` returning objects,
 `Option<Vec<String>>` or nested `Option`s, and callbacks inside records, `Option` or return types.
 
 ## Callbacks
@@ -292,6 +293,39 @@ arguments, threads, cloning and release are as for `Callback<A>`. `call` returns
 - A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD); no buffer
   crosses allocators. Returned memory is likewise copied into a Rust `Vec` during the call (enum elements
   validated), so the delegate may reuse it afterwards. A `null` `string[]` (or element) is an exception.
+
+### Async callbacks: `AsyncFunc<A, R>`
+
+```rust
+use taskferry_core::{AsyncFunc, RustResult};
+
+#[dotnet_export]
+impl Ops {
+    /// Awaits a .NET async delegate; dropping the call (cancellation) cancels the delegate's token.
+    pub async fn lookup_async(&self, key: String, fetch: AsyncFunc<String, Option<String>>) -> RustResult<String> {
+        Ok(fetch.call(key).await?.unwrap_or_default())
+    }
+}
+```
+
+```csharp
+string value = await ops.LookupAsync("k", async (key, ct) => await cache.GetAsync(key, ct), cancellationToken);
+```
+
+Arguments and `R` are as for `Func<A, R>`; the delegate also gets a `CancellationToken` and returns a `ValueTask<R>`
+(`ValueTask` for `R = ()`). `call` invokes the delegate at once (its synchronous part runs on the calling Rust
+thread, as for any callback) and returns a future (`AsyncFuncCall<R>`, `Send + 'static`) of
+`Result<R, CallbackError>`:
+
+- The task may finish on any .NET thread; that thread only hands the result to Rust and wakes the awaiting task.
+  A delegate that finished synchronously completes the call without allocating on the .NET side.
+- An exception (thrown synchronously or by the task) is `Err` with `kind: Exception`; a cancelled task (any
+  `OperationCanceledException`) is `kind: Cancelled`; invalid values are `InvalidReturn`, as for `Func`.
+- Dropping the future before it resolves (the exported call was cancelled, the stream was dropped, a `select!`
+  lost) cancels the delegate's `CancellationToken`; its late result is discarded.
+- Don't keep the token after the task finishes: the token of a call that finished synchronously is reused
+  ([BUGS.md](docs/BUGS.md), B30).
+- `RustCallbacks.PendingAsyncCalls` and `RustCallbacks.LiveCancellationSources` count calls in flight.
 
 ## Errors and panics
 

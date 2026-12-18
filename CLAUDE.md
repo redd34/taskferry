@@ -189,6 +189,10 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   `FuncCallbackTests`), W5 regression tests, package icon (issue #7)
 - [x] Wave 5 `&mut self` (branch `wave5-mut-self`, issue #10): `#[dotnet_export(mutable)]` structs behind a Tokio
   mutex (`taskferry_core::object`); gate: `MutableObjectTests`, trybuild `mutable.rs`
+- [x] Wave 5 async callbacks (branch `wave5-async-callbacks`, issue #9, manifest 6, ABI 3): `AsyncFunc<A, R>` as
+  `Func<.., CancellationToken, ValueTask<R>>` (`taskferry_core::callback::async_func`,
+  `RustCallbacks.CompleteAsyncCall`); gate: `AsyncCallbackTests`, `callback::async_func` tests under Miri, trybuild
+  `async_funcs.rs`
 
 ### Deviations from this spec (deliberate)
 
@@ -254,6 +258,16 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   `write` appends, called once per `string[]` element. Return wrappers appear in trampoline names as letters
   (`__tfy_fn_3u32OV3u32` = `Func<u32, Option<Vec<u32>>>`), which length-prefixed names never start with. After
   `AppDomain.ProcessExit` releases are skipped and trampolines no longer call delegates (`Func` returns an error).
+  `AsyncFunc<A, R>` (C# `Func<.., CancellationToken, ValueTask<R>>`) lowers to `(state, start, release)`:
+  `start(state, args, ctx, complete, token)` invokes the delegate; .NET calls Rust's `complete(ctx, write, source)`
+  exactly once (inside `start` if the task finished synchronously, else from the thread finishing it), and
+  `complete` calls the generated writer `write(source, ret, error) -> u8` exactly once (0 ok, 1 faulted, 2
+  cancelled; `ret` as for `Func`). `ctx` is a boxed oneshot sender owned by .NET until `complete`; `token`
+  (`FfiCancelToken` = `{ state, release }`, 2P) is filled only for a pending task and owned by Rust, which calls
+  `release(state, cancel)` once: uncancelled when the result arrives, cancelled when the `AsyncFuncCall` is
+  dropped first (`CancelAsync`). A synchronously finished call recycles its `CancellationTokenSource` per thread
+  (B30); a pending one costs a `GCHandle` and an async state machine. After `ProcessExit` `start` completes with
+  an error without calling the delegate.
 - **Records implement `FfiField`** (validated field by field, so they can hold enums) instead of `FfiPrimitive`;
   by-value records cross as `MaybeUninit<Record>` with the same ABI.
 - **Runtime configuration** (not in the spec): `taskferry_core::runtime::configure`, `TASKFERRY_WORKER_THREADS` /
@@ -292,7 +306,9 @@ rejected; an `FfiReadOnlySlice` of handles, each AddRef'd for the call by `Objec
 `Arc` before it returns, also for sync calls), `Option<Vec<Arc<T>>>` (`T[]?`: a `u8` flag, then the handles),
 `Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum,
 `Option` of those (`T?` / `string?`), `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (`ReadOnlyMemory<T>` /
-`ReadOnlyMemory<T>?`, copied into Rust during the call), `Vec<String>` (`string[]`)).
+`ReadOnlyMemory<T>?`, copied into Rust during the call), `Vec<String>` (`string[]`)),
+`AsyncFunc<A, R>` (`Func<.., CancellationToken, ValueTask<R>>`, `ValueTask` for `()`; A and R as for `Func`; awaited
+by Rust, dropping the call cancels the token; BUGS B30).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), `Vec<Arc<T>>` (`T[]`;
@@ -311,8 +327,8 @@ fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a me
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
 types other than objects, objects by value / in records / callbacks / as by-value slice or `Vec`
-elements (TFY008), `&[&T]` (take `&[Arc<T>]`), `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning borrowed types,
-objects, `Option<Option<..>>` or `Option<Vec<String>>`, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
+elements (TFY008), `&[&T]` (take `&[Arc<T>]`), `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` / `AsyncFunc` returning borrowed types,
+objects, `Option<Option<..>>` or `Option<Vec<String>>`, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
 

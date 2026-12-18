@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Added
 
+- Async callbacks (#9): `AsyncFunc<A, R>` parameters bind to C# `Func<.., CancellationToken, ValueTask<R>>`
+  (`ValueTask` for `R = ()`; the same `A` and `R` as `Func<A, R>`). `f.call(arg)` starts the delegate and returns a
+  `Send + 'static` future of `Result<R, CallbackError>`; the task may finish on any .NET thread. A delegate that
+  finishes synchronously completes the call without allocating on the .NET side. Dropping the future first (the
+  exported call was cancelled, a stream was dropped) cancels the delegate's token. New
+  `CallbackErrorKind::Cancelled` for cancelled tasks; `RustCallbacks.PendingAsyncCalls` and
+  `RustCallbacks.LiveCancellationSources` count calls in flight. Manifest shape `asyncfunc<..->..>` (manifest
+  version 6); the C ABI is unchanged (ABI 3: new `FfiCancelToken` struct and function-pointer types only).
 - `&mut self` methods: `#[dotnet_export(mutable)]` on a struct keeps the object behind a Tokio mutex that every
   exported method (`&self` or `&mut self`, sync, async, `#[taskferry(blocking)]` or stream-returning) holds for its
   whole call; async calls hold it across their awaits and queue for it in call order. Such a struct needs only

@@ -57,7 +57,12 @@ Status of the four phases and the deliberate deviations from the original spec a
   `Func<A, R>` parameters as `Func<.., R>` (R: `()`, primitive, `bool`, `String`, record, `Copy` enum, `Option` of
   those, `Vec<T>` / `Option<Vec<T>>` as `ReadOnlyMemory<T>` / `ReadOnlyMemory<T>?`, `Vec<String>` as `string[]`;
   delegate exceptions and invalid enum values come back to Rust as `Err(CallbackError)`). Open:
-  - **Async callbacks**: `Func<A, ValueTask>` awaited from a Rust future. Skipped as risky so far.
+  - Resolved (#9): **async callbacks**. `AsyncFunc<A, R>` parameters as `Func<.., CancellationToken, ValueTask<R>>`
+    (the same `A` / `R` as `Func`), awaited by Rust; dropping the Rust call cancels the delegate's token. Open: a
+    delegate whose task does not finish synchronously costs a `GCHandle` to its `CancellationTokenSource` and the
+    state machine of the `async` method awaiting it (a pooled `IValueTaskSource` continuation would avoid both); a
+    source is newly allocated for every call except one per thread recycled after a synchronous completion.
+    `AsyncFunc` returning what `Func` cannot (below) is open with it.
   - `Func` returning `Option<Vec<String>>`, objects (F8) or nested `Option`s.
   - Resolved (#8): `Func` returning `Option<R>` and `Vec<T>` (manifest 6). Vectors are copied into Rust through an
     `FfiSliceSink` while .NET pins its memory for the `write` call only.

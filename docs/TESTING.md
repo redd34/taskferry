@@ -77,6 +77,13 @@ The key tests were checked to fail when the property they protect is removed (do
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
 | `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
 | `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
+| `callback::async_func::tests::synchronous_completion_needs_no_token` | `AsyncFunc` completed inside `start`: value, exception and cancelled outcomes; no token to release |
+| `callback::async_func::tests::completion_from_another_thread_releases_the_token_uncancelled` | Completion from another thread wakes the awaiting future; the token is released once, uncancelled |
+| `callback::async_func::tests::drop_before_completion_cancels_then_late_completion_is_discarded` | Dropping a pending call cancels its token once; the late completion writes and drops its result safely |
+| `callback::async_func::tests::completion_racing_drop_is_exactly_once` | Completion on another thread racing drop / poll (1,000 rounds, 8 under Miri): exactly one token release |
+| `callback::async_func::tests::every_return_form` | `()`, primitive, `bool` (and an invalid byte), `String`, `Option<bool>`, `Option<String>`, `Vec<String>`, `Vec<u32>`, `Option<Vec<u32>>` completed from another thread |
+| `callback::async_func::tests::cancel_token_layout` | `FfiCancelToken` layout (mirrored by `AsyncCallbackTests.LayoutParity`) |
+| `callback::async_func::tests::calls_are_send_and_static` | `AsyncFuncCall` is `Send + 'static`; `call_str` borrows only during `start` |
 | `panic::tests::catch_sync_runs_inside_the_tokio_context` | Sync methods can use `tokio::spawn` (R1) |
 | `panic::tests::catch_sync_converts_panics` | A sync panic becomes a panic error |
 | `panic::tests::caught_panics_carry_their_location` | The panic location reaches the error (B4) |
@@ -154,7 +161,9 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`,
-`func_unsupported_ret`, `mut_self` (`&mut self` without `mutable`, sync and async), `mutable_shared_access`
+`func_unsupported_ret`, `async_func_by_ref`, `async_func_missing_ret`, `async_func_four_args`,
+`async_func_borrowed_arg`, `async_func_borrowed_ret`, `async_func_not_exported_ret`, `async_func_in_option`,
+`async_func_returned`, `mut_self` (`&mut self` without `mutable`, sync and async), `mutable_shared_access`
 (`&T` / `Arc<T>` params, `self: Arc<Self>` and `Arc<T>` returns of a `mutable` struct), `mutable_misplaced`
 (`mutable` on a record, enum, impl block, function), `mutable_not_send`, `typed_mut_self` (`self: &mut Self`).
 
@@ -168,7 +177,9 @@ returns, a stream of objects), `named_like_callbacks.rs`
 (async methods named `clone`, `to_owned`, `as_ref`, `to_string` call the user's method, not `Arc`'s; freeing an object
 whose `Drop` panics does not abort), `mutable.rs`
 (`#[dotnet_export(mutable)]` with a `Send` but not `Sync` field: sync / async / blocking / stream `&mut self`, a
-sync call waiting behind an async holder, a by-value return, release mid-flight).
+sync call waiting behind an async holder, a by-value return, release mid-flight), `async_funcs.rs` (`AsyncFunc`
+on an async method, a free function and a sync method, completed inside `start` and from another thread; the
+dropped call's token is cancelled).
 
 ## .NET tests — `Taskferry.Tests` (156, on net8.0 and net9.0)
 
@@ -336,6 +347,25 @@ sync call waiting behind an async holder, a by-value return, release mid-flight)
 
 Every test checks that live callbacks, handles and buffers return to their baseline.
 
+### AsyncCallbackTests (12)
+
+| Test | Verifies |
+|---|---|
+| `LayoutParity` | `FfiCancelToken` matches Rust, any pointer size |
+| `SynchronousCompletion_InlineAndOnTokio` | A delegate that finishes synchronously: inline on the calling thread (the exported call completes before returning) and from a Tokio worker; nothing handed to Rust |
+| `AsynchronousCompletion_AfterYieldDelayAndPooledSources` | Completion after `Task.Yield` / `Task.Delay` and from a pooled `IValueTaskSource` (`Channel.ReadAsync`) |
+| `ReturnsEveryCategory` | Unit, `bool`, `string` (borrowed `&str` argument), record, enum, record with enum, `Option` of a primitive / string, `Vec<u32>`, `Vec<String>` |
+| `Exceptions_SyncThrowFaultedTaskAndCancelledTask_AreErrsInRust` | Synchronous throw and faulted task are `Exception`, cancelled tasks `Cancelled`; a null string is an error; nothing on `UnhandledException` |
+| `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum results, alone and in a record |
+| `CancellingTheExportedCall_CancelsTheDelegatesToken` | Cancelling the exported call cancels the delegate's token and the call throws `OperationCanceledException`; a delegate ignoring its token is discarded safely |
+| `ThousandConcurrentCalls` | 1,000 exported calls each awaiting a delegate; 1,000 delegate calls pending at once in one Rust future |
+| `Stream_AwaitsOneCallPerItem_BreakAndCancelStopIt` | A stream awaiting a call per item; early break; cancelling the enumeration cancels the pending item's token; a faulted task ends the stream |
+| `DisposingTheOwnerMidFlight_TheCallStillCompletes` | Disposing the object (and a compacting GC) while its call awaits the delegate |
+| `SynchronousExport_LeavesTheCallToATokioTask` | A sync method starts a call and spawns it on Tokio |
+| `DelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` the start trampoline completes with `ProcessExitingMessage` without calling the delegate and token releases are skipped (B23 / B17; trampoline called directly with a fake `complete`); a pending call's late result still completes |
+
+Every test checks that pending calls, cancellation sources, live callbacks, handles and buffers return to their baseline.
+
 ### EdgeCaseTests (3)
 
 | Test | Verifies |
@@ -453,6 +483,9 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks; an error instead of a delegate call after `ProcessExit` (B23) |
 | `FuncOfUnknownType_ReportsTfy006` (theory) | TFY006 for a `Func` argument or return type that is not exported |
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
+| `AsyncFuncs_MapToValueTaskDelegates_WithStartTrampolinesAndSharedWriters` | `asyncfunc<..->..>` to `Func<.., CancellationToken, ValueTask<R>>` (`ValueTask` for unit); start trampolines named apart from `func` shapes; one writer per return type; argument structs shared with `func`; on async, sync and stream methods |
+| `AsyncFuncOfUnsupportedType_IsReported` (theory) | TFY006 / TFY008 for an `AsyncFunc` argument or return type without bindings |
+| `AsyncFuncWithoutReturnType_IsAnInvalidManifest` | `asyncfunc<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
 ## NativeAOT smoke test (2)
@@ -460,6 +493,7 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 **Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0 and net9.0 and the
 native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
 stream, a caught panic, callbacks (inline, from Tokio workers, with a string argument; all released afterwards),
+async callbacks (completing synchronously and after an await; cancelling the call cancels the delegate's token),
 a string array parameter and an enum inside a record. Result: both published and printed `AOT OK`.
 
 ## Other checks
