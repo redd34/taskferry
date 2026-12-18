@@ -1,15 +1,15 @@
 # Test report
 
-Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave4`. Result: all checks passed.
+Last full run: **2026-12-18**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
+`./scripts/verify.sh`, on branch `wave5-chores`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 11, `taskferry-example` 11) | 72 | 71 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 51, `taskferry-macros` 11, `taskferry-example` 11) | 73 | 72 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 39 compile-fail + 5 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 129 | 129 |
-| `Taskferry.Tests` on net9.0 | 129 | 129 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 39 compile-fail + 6 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 133 | 133 |
+| `Taskferry.Tests` on net9.0 | 133 | 133 |
 | `Taskferry.Generator.Tests` | 60 | 60 |
 | Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
@@ -92,6 +92,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `stream_bridge::tests::batches_take_ready_items_and_defer_a_trailing_error` | Batched pulls stop at the first pending item; an error after items is delivered on the next pull |
 | `stream_bridge::tests::string_batches_keep_order_and_report_a_mid_batch_error_after_its_items` | Batched `String` items (fast and slow path): order, an error after items reported by the next pull, the item behind it still delivered (F5) |
 | `stream_bridge::tests::a_panicking_stream_drop_keeps_the_items_already_batched` | A stream whose `Drop` panics at its end: the items already batched are still delivered (not leaked), the panic comes with the next pull |
+| `stream_bridge::tests::freeing_or_cancelling_a_stream_whose_drop_panics_does_not_abort` | A stream whose `Drop` panics can be freed and cancelled without aborting the process (`guarded_drop`) |
 | `stream_bridge::tests::a_stream_panicking_mid_batch_keeps_the_items_before_it` | One `catch` per batch (H2): a `poll_next` panic mid-batch keeps the items before it, is reported by the next pull, and the stream is not polled again |
 | `stream_bridge::tests::a_batch_whose_cursor_is_freed_meanwhile_still_delivers_its_items` | B24: a slow-path batch whose cursor .NET freed meanwhile (the stream's `Drop` panics when the pull drops the last reference) still succeeds, so its items are freed by the receiver |
 | `stream_bridge::tests::cancel_resolves_a_pending_pull_and_later_pulls` | Stream cancellation |
@@ -151,11 +152,13 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
 (object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors, `Option<&T>` /
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
-(a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
+(a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27), `shadowed_names.rs`
+(async methods named `clone`, `to_owned`, `as_ref`, `to_string` call the user's method, not `Arc`'s; freeing an object
+whose `Drop` panics does not abort).
 
-## .NET tests — `Taskferry.Tests` (129, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (133, on net8.0 and net9.0)
 
-### ZeroCopyMemoryTests (6)
+### ZeroCopyMemoryTests (7)
 
 | Test | Verifies |
 |---|---|
@@ -164,6 +167,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `Input_IsPassedWithoutCopy` | The address Rust sees equals the pinned .NET array address (sync) |
 | `AsyncInput_IsPinnedWithoutCopy_AcrossCompactingGcs` | Same for an async call held pending while compacting GCs run |
 | `Output_IsTheRustBuffer_AndDisposeFreesIt` | Returned memory is Rust's own buffer (pointer identity, sync and async, 1 MB); `Dispose` frees it once; double dispose is safe; use after dispose throws |
+| `DisposedOwner_CannotBePinned` | A `Memory<T>` taken before `Dispose` cannot pin the disposed owner's buffer, while an earlier pin defers the free or after it |
 | `EmptyBuffers_RoundTrip` | Empty spans and empty strings cross the boundary safely |
 
 ### ConcurrencyAndGcTests (5)
@@ -189,7 +193,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `PreCancelledToken_CancelsWithoutRunning` | An already-cancelled token cancels the call and the Rust body never runs |
 | `CancellableCall_ThatCompletes_ReturnsNormally` | Cancelling after completion is harmless; a Rust parameter named `cancellation_token` works |
 
-### PanicSafetyTests (5)
+### PanicSafetyTests (8)
 
 | Test | Verifies |
 |---|---|
@@ -198,6 +202,9 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `RustError_BecomesRustFfiException` | An `Err` carries its message (non-ASCII included) and the message buffer is freed |
 | `ConstructorError_Throws` | A failing constructor throws instead of returning a handle |
 | `DisposedHandle_ThrowsWithoutLeaking` | Sync, async and stream calls on a disposed object throw `ObjectDisposedException` and leak no handles |
+| `PanickingDrop_OnDispose_DoesNotAbort` | Disposing an object whose Rust `Drop` panics (`DropBomb`) does not abort the process; later calls work |
+| `PanickingStreamDrop_OnEarlyBreak_DoesNotAbort` | Same for a stream freed by an early `break` |
+| `PanickingStreamDrop_OnCancel_DoesNotAbort` | Same for a stream dropped by cancelling between pulls |
 
 ### HotPathTests (10)
 

@@ -14,8 +14,9 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 35
   `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
 - **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (59 tests over hand-written manifests).
-- **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
-  still have no automated test.
+- **W5 — Tests without regression coverage.** Done: every fix in BUGS.md ("Fixed" table) names its test;
+  the last three (methods shadowed by `Arc`, panicking `Drop` in teardown, pinning a disposed
+  `RustMemoryManager`) got tests that fail with their fix reverted.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
   provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with two
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
