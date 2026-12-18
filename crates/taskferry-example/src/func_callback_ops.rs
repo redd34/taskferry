@@ -122,6 +122,73 @@ impl FuncOps {
         Ok(sum)
     }
 
+    /// The `Some` values of `f(0) .. f(n - 1)` (`Func<uint, uint?>`).
+    pub fn filter_map(&self, n: u32, f: Func<u32, Option<u32>>) -> RustResult<Vec<u32>> {
+        (0..n)
+            .filter_map(|i| f.call(i).transpose())
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Echoes an `Option<bool>` (`bool?`).
+    pub fn maybe_flag(&self, f: Func<(), Option<bool>>) -> RustResult<Option<bool>> {
+        Ok(f.invoke()?)
+    }
+
+    /// Echoes an `Option<String>` (`string?`).
+    pub fn maybe_name(&self, v: u32, f: Func<u32, Option<String>>) -> RustResult<Option<String>> {
+        Ok(f.call(v)?)
+    }
+
+    /// Echoes an `Option<Shape>` (validated when `Some`).
+    pub fn maybe_shape(
+        &self,
+        s: Shape,
+        f: Func<Shape, Option<Shape>>,
+    ) -> RustResult<Option<Shape>> {
+        Ok(f.call(s)?)
+    }
+
+    /// Echoes an `Option` of a record holding an enum.
+    pub fn maybe_pixel(&self, f: Func<(), Option<Pixel>>) -> RustResult<Option<Pixel>> {
+        Ok(f.invoke()?)
+    }
+
+    /// Echoes `f(n)` (`ReadOnlyMemory<uint>`), copied into a Rust `Vec`.
+    pub fn values(&self, n: u32, f: Func<u32, Vec<u32>>) -> RustResult<Vec<u32>> {
+        Ok(f.call(n)?)
+    }
+
+    /// Echoes records holding enums (every element validated).
+    pub fn pixels(&self, f: Func<(), Vec<Pixel>>) -> RustResult<Vec<Pixel>> {
+        Ok(f.invoke()?)
+    }
+
+    /// Echoes enums (every element validated).
+    pub fn shapes(&self, f: Func<(), Vec<Shape>>) -> RustResult<Vec<Shape>> {
+        Ok(f.invoke()?)
+    }
+
+    /// Echoes an `Option<Vec<f64>>` (`ReadOnlyMemory<double>?`).
+    pub fn maybe_doubles(&self, f: Func<(), Option<Vec<f64>>>) -> RustResult<Option<Vec<f64>>> {
+        Ok(f.invoke()?)
+    }
+
+    /// Echoes `f(n)` (`string[]`).
+    pub fn words(&self, n: u32, f: Func<u32, Vec<String>>) -> RustResult<Vec<String>> {
+        Ok(f.call(n)?)
+    }
+
+    /// Sums the lengths of `f(0) .. f(n - 1)`, called on a Tokio worker.
+    pub async fn total_len_async(&self, n: u32, f: Func<u32, Vec<u32>>) -> RustResult<u64> {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let mut total = 0;
+        for i in 0..n {
+            total += f.call(i)?.len() as u64;
+        }
+        Ok(total)
+    }
+
     /// Maps `0..n` through `f` on Tokio as a stream; the stream owns the delegate.
     pub fn mapped(&self, n: u32, f: Func<u32, u32>) -> impl Stream<Item = RustResult<u32>> {
         stream::iter(0..n).then(move |i| {
@@ -145,9 +212,9 @@ mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
     use taskferry_core::callback::FfiTuple2;
-    use taskferry_core::CallbackArg;
+    use taskferry_core::{CallbackArg, FfiOption};
 
-    /// Must match `FuncCallbackTests.LayoutParity` (the generated C# argument structs).
+    /// Must match `FuncCallbackTests.LayoutParity` (the generated C# argument structs, `FfiOption<Pixel>`).
     #[test]
     fn func_layouts() {
         type Moved = <(Point, f64) as CallbackArg>::Ffi;
@@ -158,5 +225,9 @@ mod tests {
             size_of::<Pair>(),
             9usize.next_multiple_of(align_of::<f64>())
         );
+        // `Func<(), Option<Pixel>>` writes an `FfiOption<Pixel>`: the tag, then the record at f64 alignment.
+        let a = align_of::<f64>();
+        assert_eq!(offset_of!(FfiOption<Pixel>, value), a);
+        assert_eq!(size_of::<FfiOption<Pixel>>(), a + size_of::<Pixel>());
     }
 }

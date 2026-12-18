@@ -68,6 +68,14 @@ using (var funcs = FuncOps.Create())
     if (await funcs.SumMappedAsync(10, i => (int)i) != 45) return Fail("Func from Tokio");
     if (funcs.Transform("ä", s => s + "ö") != "äö") return Fail("Func<String, String>");
     if (funcs.CheckedCall(1, _ => throw new InvalidOperationException("x")) != "exception:System.InvalidOperationException: x") return Fail("Func exception");
+    using (var some = funcs.FilterMap(4, i => i % 2 == 0 ? i : null))
+        if (!some.Memory.Span.SequenceEqual(new uint[] { 0, 2 })) return Fail("Func<u32, Option<u32>>");
+    if (funcs.MaybeName(1, _ => null) != null || funcs.MaybeName(1, _ => "x") != "x") return Fail("Func<u32, Option<String>>");
+    using (var values = funcs.Values(3, n => new uint[n]))
+        if (values.Memory.Length != 3) return Fail("Func<u32, Vec<u32>>");
+    using (var shapes = funcs.Shapes(() => new[] { Shape.Square }))
+        if (shapes.Memory.Span[0] != Shape.Square) return Fail("Func<(), Vec<Shape>>");
+    if (funcs.Words(0, _ => ["a", "b"]) is not ["a", "b"]) return Fail("Func<u32, Vec<String>>");
 }
 if (Taskferry.Runtime.RustCallbacks.LiveCallbacks != 0) return Fail("callback not released");
 using (var surface = SurfaceOps.Create())

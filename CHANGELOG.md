@@ -5,6 +5,16 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [Unreleased]
+
+### Added
+
+- `Func<A, R>` callbacks may return `Option<R>` (C# `T?` / `string?`) for every `R` already supported except `()`,
+  `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (C# `ReadOnlyMemory<T>` / `ReadOnlyMemory<T>?`) and
+  `Vec<String>` (`string[]`) (#8). Returned memory is copied into a Rust `Vec` (enum elements validated) through the
+  new `FfiSliceSink` while .NET pins it for that call only. Manifest version 6 (rebuild the Rust crate and the
+  .NET project together); ABI unchanged (3).
+
 ## [0.1.0] - 2026-12-11
 
 First public release. Put `#[dotnet_export]` on Rust structs, impl blocks and functions; the

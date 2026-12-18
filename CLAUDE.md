@@ -237,7 +237,13 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
   `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
   exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
-  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. After
+  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. `Option<R>` (manifest 6)
+  is written as an `FfiOption<R>` (`FfiOption<byte>` for `bool?`); `Option<String>` is a string sink .NET writes only
+  for a non-null `string?`. `Vec<T>` / `Option<Vec<T>>` use an `FfiSliceSink` = `{ target, write }` (2P): .NET pins its
+  `ReadOnlyMemory<T>` for `write(target, items, len)` and Rust validates the elements (`borrow_valid`, misaligned
+  input copied) into a `Vec` it owns, so no .NET memory outlives the call; `Vec<String>` is a string sink whose
+  `write` appends, called once per `string[]` element. Return wrappers appear in trampoline names as letters
+  (`__tfy_fn_3u32OV3u32` = `Func<u32, Option<Vec<u32>>>`), which length-prefixed names never start with. After
   `AppDomain.ProcessExit` releases are skipped and trampolines no longer call delegates (`Func` returns an error).
 - **Records implement `FfiField`** (validated field by field, so they can hold enums) instead of `FfiPrimitive`;
   by-value records cross as `MaybeUninit<Record>` with the same ABI.
@@ -260,14 +266,16 @@ Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T 
 `&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
 one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
 `Option<&T>` / `Option<Arc<T>>` of such a struct (`T?`: one handle argument, null = `None`; `Option<&T>` not on streams),
-`Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum).
+`Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum,
+`Option` of those (`T?` / `string?`), `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (`ReadOnlyMemory<T>` /
+`ReadOnlyMemory<T>?`, copied into Rust during the call), `Vec<String>` (`string[]`)).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), `Vec<Arc<T>>` (`T[]`;
 an owned slice of handles whose drop function releases the ones .NET did not take over), each optionally in
 `RustResult<_>`; `impl Stream<Item = RustResult<T>>` (also of objects `T` / `Arc<T>` / `Option<Arc<T>>` /
 `Vec<Arc<T>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
-without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
+without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 6. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
@@ -275,8 +283,8 @@ fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a me
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
 types other than objects, `bool` slice / `Vec` elements, objects by value / in records / callbacks / slice or `Vec` params (TFY008),
-`Option<Vec<Arc<T>>>`, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
-types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
+`Option<Vec<Arc<T>>>`, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning borrowed types,
+objects, `Option<Option<..>>` or `Option<Vec<String>>`, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
 

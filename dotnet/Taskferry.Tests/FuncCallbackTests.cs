@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Taskferry.Runtime;
 using TaskferryExample;
 using Xunit;
@@ -27,6 +29,13 @@ public class FuncCallbackTests
         Assert.Equal(2 * Abi.P, sizeof(FfiStringSink));
         var sink = default(FfiStringSink);
         Assert.Equal(Abi.P, (byte*)&sink.Write - (byte*)&sink);
+        Assert.Equal(2 * Abi.P, sizeof(FfiSliceSink));
+        var slices = default(FfiSliceSink);
+        Assert.Equal(Abi.P, (byte*)&slices.Write - (byte*)&slices);
+        // Option<Pixel>: the tag, then the record at f64 alignment.
+        var maybe = default(FfiOption<Pixel>);
+        Assert.Equal(Abi.DoubleAlign, (byte*)&maybe.Value - (byte*)&maybe);
+        Assert.Equal(Abi.DoubleAlign + sizeof(Pixel), sizeof(FfiOption<Pixel>));
         // Point (two f64) then f64.
         Assert.Equal(24, sizeof(__TaskferryNative_TaskferryExample.__tfy_fnargs_5Point3f64));
         var moved = default(__TaskferryNative_TaskferryExample.__tfy_fnargs_5Point3f64);
@@ -159,6 +168,163 @@ public class FuncCallbackTests
             Assert.Equal(Shape.Circle, ops.NextShape(Shape.Circle, s => s));
         }
         await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
+    public async Task OptionReturns_SomeAndNone()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = FuncOps.Create())
+        {
+            using (var kept = ops.FilterMap(10, i => i % 3 == 0 ? i * 10 : null))
+                Assert.Equal([0u, 30, 60, 90], kept.Memory.ToArray());
+            using (var none = ops.FilterMap(5, _ => null))
+                Assert.Equal(0, none.Memory.Length);
+
+            Assert.Null(ops.MaybeFlag(() => null));
+            Assert.True(ops.MaybeFlag(() => true));
+            Assert.False(ops.MaybeFlag(() => false));
+
+            Assert.Null(ops.MaybeName(1, _ => null));
+            Assert.Equal("", ops.MaybeName(1, _ => ""));
+            Assert.Equal("n=7 ✓ 🦀", ops.MaybeName(7, v => $"n={v} ✓ 🦀"));
+
+            Assert.Null(ops.MaybeShape(Shape.Circle, _ => null));
+            Assert.Equal(Shape.Triangle, ops.MaybeShape(Shape.Square, _ => Shape.Triangle));
+
+            var pixel = new Pixel(new Point(-1, 7), Shape.Square, 300);
+            Assert.Null(ops.MaybePixel(() => null));
+            Assert.Equal(pixel, ops.MaybePixel(() => pixel));
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
+    public async Task VecReturns_AreCopiedIntoRust_EmptyAndLarge()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = FuncOps.Create())
+        {
+            using (var empty = ops.Values(0, n => new uint[n]))
+                Assert.Equal(0, empty.Memory.Length);
+            using (var none = ops.Values(3, _ => default))
+                Assert.Equal(0, none.Memory.Length);
+
+            // 1M elements: Rust copies them before the trampoline returns; the .NET array may then go.
+            uint[] big = Enumerable.Range(0, 1_000_000).Select(i => (uint)i * 7).ToArray();
+            using (var copy = ops.Values(0, _ => big))
+            {
+                Assert.True(copy.Memory.Span.SequenceEqual(big));
+                big[0] = 99; // not shared
+                Assert.Equal(0u, copy.Memory.Span[0]);
+            }
+
+            // A slice of a larger array.
+            uint[] backing = [1, 2, 3, 4, 5];
+            using (var middle = ops.Values(0, _ => backing.AsMemory(1, 3)))
+                Assert.Equal([2u, 3, 4], middle.Memory.ToArray());
+
+            var pixels = new[] { new Pixel(new Point(1, 2), Shape.Circle, 3), new Pixel(new Point(4, 5), Shape.Triangle, 6) };
+            using (var echoed = ops.Pixels(() => pixels))
+                Assert.Equal(pixels, echoed.Memory.ToArray());
+            using (var shapes = ops.Shapes(() => new[] { Shape.Square, Shape.Circle }))
+                Assert.Equal([Shape.Square, Shape.Circle], shapes.Memory.ToArray());
+
+            using (var doubles = ops.MaybeDoubles(() => new[] { 0.5, -1e300, double.NaN }))
+                Assert.Equal([0.5, -1e300, double.NaN], doubles!.Memory.ToArray());
+            Assert.Null(ops.MaybeDoubles(() => null));
+            using (var emptyDoubles = ops.MaybeDoubles(() => Array.Empty<double>()))
+                Assert.Equal(0, emptyDoubles!.Memory.Length);
+
+            Assert.Equal(["a", "", "ö🦀", "a"], ops.Words(2, n => ["a", "", "ö🦀", "a"]));
+            Assert.Empty(ops.Words(0, _ => []));
+            string[] many = Enumerable.Range(0, 10_000).Select(i => i.ToString()).ToArray();
+            Assert.Equal(many, ops.Words(0, _ => many));
+
+            // On a Tokio worker.
+            Assert.Equal(4950UL, await ops.TotalLenAsync(100, i => new uint[i]));
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
+    public async Task InvalidOrNullVecReturns_AreAnErrInRust()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = FuncOps.Create())
+        {
+            var e = Assert.Throws<RustFfiException>(() => ops.Shapes(() => new[] { Shape.Circle, (Shape)2 }));
+            Assert.Contains("returned an invalid value", e.Message);
+            Assert.Contains("Shape", e.Message);
+            // An enum inside a record element.
+            e = Assert.Throws<RustFfiException>(() => ops.Pixels(() => new[] { new Pixel(default, Shape.Circle, 1), new Pixel(default, (Shape)200, 1) }));
+            Assert.Contains("returned an invalid value", e.Message);
+            // In an Option.
+            e = Assert.Throws<RustFfiException>(() => ops.MaybeShape(Shape.Circle, _ => (Shape)3));
+            Assert.Contains("returned an invalid value", e.Message);
+            e = Assert.Throws<RustFfiException>(() => ops.MaybePixel(() => new Pixel(default, (Shape)9, 1)));
+            Assert.Contains("returned an invalid value", e.Message);
+
+            // Delegate exceptions and null arrays / strings are exceptions in Rust.
+            e = Assert.Throws<RustFfiException>(() => ops.Values(1, _ => throw new InvalidOperationException("no values")));
+            Assert.Equal(".NET callback threw System.InvalidOperationException: no values", e.Message);
+            e = Assert.Throws<RustFfiException>(() => ops.Words(1, _ => null!));
+            Assert.Contains("returned null", e.Message);
+            e = Assert.Throws<RustFfiException>(() => ops.Words(1, _ => ["a", null!]));
+            Assert.Contains("holding null", e.Message);
+            e = Assert.Throws<RustFfiException>(() => ops.MaybeName(1, _ => throw new FormatException("name")));
+            Assert.Contains("System.FormatException: name", e.Message);
+
+            // Rust keeps working.
+            using var ok = ops.Shapes(() => new[] { Shape.Triangle });
+            Assert.Equal([Shape.Triangle], ok.Memory.ToArray());
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    private static int s_sliceWrites;
+    private static string? s_errorText;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void SliceWrite(nint target, void* items, nuint len) => s_sliceWrites++;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void ErrorWrite(nint target, char* chars, nuint len) => s_errorText = new string(chars, 0, (int)len);
+
+    // B23 for the new return shapes: after ProcessExit the trampoline neither calls the delegate nor
+    // writes the sink. Called directly (as Rust would), with sinks whose writes are recorded.
+    [Fact]
+    public unsafe void VecDelegatesAreNotCalledAfterProcessExit()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        int calls = 0;
+        nint func = RustCallbacks.Alloc(new Func<uint, ReadOnlyMemory<uint>>(n => { calls++; return new uint[n]; }));
+        delegate* unmanaged[Cdecl]<nint, void*, void*, FfiStringSink*, byte> call = &__TaskferryNative_TaskferryExample.__tfy_fn_3u32V3u32;
+        delegate* unmanaged[Cdecl]<nint, void*, nuint, void> sliceWrite = &SliceWrite;
+        delegate* unmanaged[Cdecl]<nint, char*, nuint, void> errorWrite = &ErrorWrite;
+        // Two sinks, each (target, write) (see LayoutParity).
+        nint* raw = stackalloc nint[4] { 0, (nint)sliceWrite, 0, (nint)errorWrite };
+        var slices = (FfiSliceSink*)raw;
+        var error = (FfiStringSink*)(raw + 2);
+        s_sliceWrites = 0;
+        s_errorText = null;
+        try
+        {
+            uint arg = 3;
+            Assert.Equal(0, call(func, &arg, slices, error));
+            Assert.Equal((1, 1), (calls, s_sliceWrites));
+
+            RustCallbacks.ShutdownStarted = true;
+            Assert.Equal(1, call(func, &arg, slices, error));
+            Assert.Equal((1, 1), (calls, s_sliceWrites));
+            Assert.Equal(RustCallbacks.ProcessExitingMessage, s_errorText);
+        }
+        finally
+        {
+            RustCallbacks.ShutdownStarted = false;
+            RustCallbacks.Free(func);
+        }
+        Assert.Equal(before, RustCallbacks.LiveCallbacks);
     }
 
     [Fact]
