@@ -27,7 +27,7 @@ help: the trait `FfiField` is not implemented for `Plain`
    |
  4 | pub struct Plain {
    | ^^^^^^^^^^^^^^^^
-   = note: record fields and slice / Vec elements must be integer or float primitives, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums (`bool` only as a record field)
+   = note: record fields and slice / Vec elements must be integer or float primitives, `bool`, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums
    = help: the following other types implement trait `FfiField`:
              bool
              f32

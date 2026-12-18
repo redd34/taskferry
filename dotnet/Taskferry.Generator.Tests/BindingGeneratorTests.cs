@@ -72,7 +72,7 @@ public class BindingGeneratorTests
     ];
 
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":5,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":6,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -403,6 +403,49 @@ public class BindingGeneratorTests
         Assert.DoesNotContain("Encoding.UTF8.GetBytes", r.Source);
         Assert.Contains("global::Taskferry.Runtime.FfiOutcome<global::Taskferry.Runtime.FfiOption<int>>", r.Source);
         Assert.Contains("global::Taskferry.Runtime.StringArrayConverter", r.Source);
+    }
+
+    /// <summary><c>&amp;[bool]</c> / <c>Vec&lt;bool&gt;</c> (manifest version 6): C# <c>bool</c> elements, one byte each.</summary>
+    [Fact]
+    public void BoolElements_MapToBoolSpansAndMemoryOwners()
+    {
+        var shapes = new[]
+        {
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("count", ret: "u32", ps: [("flags", "slice<bool>"), ("more", "vec<bool>")]),
+                M("negate", ret: "vec<bool>", ps: [("flags", "option<vec<bool>>")]),
+                M("maybe", ret: "option<vec<bool>>"),
+                M("count_async", "async", ret: "vec<bool>", ps: [("flags", "slice<bool>"), ("more", "vec<bool>")]),
+                M("chunks", "stream", ret: "vec<bool>", ps: [("flags", "vec<bool>")])),
+        };
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    bool[] flags = { true, false };
+                    uint n = e.Count(flags, flags);
+                    using System.Buffers.IMemoryOwner<bool> negated = e.Negate(null);
+                    using System.Buffers.IMemoryOwner<bool>? maybe = e.Maybe();
+                    using System.Buffers.IMemoryOwner<bool> owner = await e.CountAsync(flags, flags, ct);
+                    await foreach (System.Buffers.IMemoryOwner<bool> chunk in e.Chunks(flags, ct)) chunk.Dispose();
+                }
+            }
+            """;
+        var r = Run(Manifest(shapes), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe uint Count(global::System.ReadOnlySpan<bool> @flags, global::System.ReadOnlySpan<bool> @more)", r.Source);
+        Assert.Contains("fixed (bool* __p_flags_ptr = @flags)", r.Source);
+        Assert.Contains("global::System.ReadOnlyMemory<bool>? @flags", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.OwnedSliceConverter<bool>", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.OptionalOwnedSliceConverter<bool>", r.Source);
+        Assert.Contains("CountAsync(global::System.ReadOnlyMemory<bool> @flags, global::System.ReadOnlyMemory<bool> @more,", r.Source);
+        Assert.Contains("__tfy_ctx.Pin(@flags)", r.Source);
+        Assert.Contains("IAsyncEnumerable<global::System.Buffers.IMemoryOwner<bool>> Chunks(global::System.ReadOnlyMemory<bool> @flags,", r.Source);
     }
 
     /// <summary>Callbacks, string arrays and enums inside records / slices (manifest version 4).</summary>
@@ -905,14 +948,15 @@ public class BindingGeneratorTests
     }
 
     [Theory]
-    [InlineData("""{"version":5,"entries":[""", "truncated")]
-    [InlineData("""{"version":5,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":6,"entries":[""", "truncated")]
+    [InlineData("""{"version":6,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
-    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 5)")]
-    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 5)")]
-    [InlineData("""{"version":5,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":5,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 6)")]
+    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 6)")]
+    [InlineData("""{"version":5,"entries":[]}""", "version 5 is not supported (expected 6)")]
+    [InlineData("""{"version":6,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":6,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

@@ -39,7 +39,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private const string FuncCall = "delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
-    private const int ManifestVersion = 5;
+    private const int ManifestVersion = 6;
 
     internal static readonly DiagnosticDescriptor InvalidManifest = new(
         "TFY001", "Invalid taskferry manifest", "Could not generate bindings from '{0}': {1}",
@@ -883,11 +883,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private static string? OptionInner(string type) => Generic(type, "option");
 
     /// <summary>
-    /// C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c> (a primitive, record or enum; Rust validates
-    /// enum values in place), else null. <c>slice&lt;str&gt;</c> / <c>vec&lt;string&gt;</c> are handled before this.
+    /// C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c> (a primitive, <c>bool</c>, record or enum; Rust
+    /// validates enum and <c>bool</c> values in place), else null. <c>slice&lt;str&gt;</c> / <c>vec&lt;string&gt;</c>
+    /// are handled before this. A C# <c>bool</c> element is one byte, like Rust's; Rust only ever writes 0 / 1.
     /// </summary>
     private static string? Element(string type, Dictionary<string, NamedType> types) =>
-        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? ValueType(e, types) : null;
+        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? (e == "bool" ? "bool" : ValueType(e, types)) : null;
 
     /// <summary>A by-value type: a primitive, record or enum (also record fields and slice / vec elements).</summary>
     private static string ValueType(string type, Dictionary<string, NamedType> types) =>
