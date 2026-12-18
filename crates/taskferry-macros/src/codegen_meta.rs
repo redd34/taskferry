@@ -45,7 +45,10 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 /// 5: exported objects: `ref<Struct>` parameters (`&T` / `Arc<T>`), struct names as return
 ///    types (also inside `option<..>`), and `async` methods without `self` returning their own
 ///    struct (async constructors); `func<..->..>` parameters (`Func<A, R>`).
-const VERSION: u32 = 5;
+/// 6: object arrays: `slice<ref<Struct>>` / `vec<ref<Struct>>` / `option<vec<ref<Struct>>>`
+///    parameters (`&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`), `option<vec<Struct>>`
+///    returns.
+const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
 #[derive(Debug, PartialEq)]
@@ -676,6 +679,7 @@ mod tests {
             impl Foo {
                 pub fn f(&self, a: &Bar, b: Arc<Self>, c: Option<&Bar>, d: Option<Arc<Self>>) -> Vec<Arc<Self>> {}
                 pub fn g(&self) -> impl Stream<Item = RustResult<Option<Arc<Bar>>>> {}
+                pub fn h(&self, a: &[Arc<Bar>], b: Vec<Arc<Self>>, c: Option<Vec<Arc<Bar>>>) -> Option<Vec<Arc<Bar>>> {}
             }
         };
         let export = crate::parser::parse_impl(&item).unwrap();
@@ -695,6 +699,16 @@ mod tests {
         );
         assert_eq!(export.methods[0].ret.schema(), "vec<Foo>");
         assert_eq!(export.methods[1].ret.schema(), "option<Bar>");
+        let types: Vec<String> = export.methods[2]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            ["slice<ref<Bar>>", "vec<ref<Foo>>", "option<vec<ref<Bar>>>"]
+        );
+        assert_eq!(export.methods[2].ret.schema(), "option<vec<Bar>>");
     }
 
     #[test]

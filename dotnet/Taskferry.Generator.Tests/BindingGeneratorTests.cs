@@ -72,7 +72,7 @@ public class BindingGeneratorTests
     ];
 
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":5,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":6,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -785,7 +785,7 @@ public class BindingGeneratorTests
                 M("opt", ps: [("s", "option<Session>")]),
                 M("many", ps: [("s", "slice<Session>")]),
                 M("each", ps: [("cb", "callback<Session>")]),
-                M("maybe_many", ret: "option<vec<Session>>"),
+                M("owned", ps: [("s", "vec<Session>")]),
                 M("add")),
             Record("Holder", fields: [("s", "Session")])));
         Assert.Equal(["TFY008", "TFY008", "TFY008", "TFY008", "TFY008", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id));
@@ -839,6 +839,53 @@ public class BindingGeneratorTests
         Assert.Contains("@s?.DangerousAddRef(ref __p_s_ref);", r.Source);
         Assert.Contains("if (__p_s_ref) @s!.DangerousRelease();", r.Source);
         Assert.DoesNotContain("ThrowIfNull(@s)", r.Source);
+    }
+
+    /// <summary>Object arrays as parameters (also optional) and optional object arrays as returns (manifest version 6).</summary>
+    [Fact]
+    public void Objects_ArrayParametersAndOptionalArrayReturns()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(Engine e, Session s, System.Threading.CancellationToken ct)
+                {
+                    int n = e.Sum([s, s]) + e.Keep(new[] { s }) + e.Peers([e]);
+                    n += await e.SumAsync(new[] { s }, ct) + await e.KeepAsync([], ct);
+                    n += e.Count(null) + e.Count([s]) + await e.CountAsync(null, ct);
+                    await foreach (int i in e.Each(new[] { s }, ct)) { }
+                    Session[]? some = e.Maybe();
+                    some = await e.MaybeAsync(ct);
+                    await foreach (Session[]? items in e.Maybes(ct)) { }
+                    n += DemoFunctions.Total([s]);
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"), Struct("Session"),
+            Impl("Engine", "demo", Ctor,
+                M("sum", ret: "i32", ps: [("all", "slice<ref<Session>>")]),
+                M("keep", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
+                M("peers", ret: "i32", ps: [("all", "slice<ref<Engine>>")]),
+                M("sum_async", "async", ret: "i32", ps: [("all", "slice<ref<Session>>")]),
+                M("keep_async", "async", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
+                M("count", ret: "i32", ps: [("all", "option<vec<ref<Session>>>")]),
+                M("count_async", "async", ret: "i32", ps: [("all", "option<vec<ref<Session>>>")]),
+                M("each", "stream", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
+                M("maybe", ret: "option<vec<Session>>"),
+                M("maybe_async", "async", ret: "option<vec<Session>>"),
+                M("maybes", "stream", ret: "option<vec<Session>>")),
+            Function(M("total", self: false, ret: "i32", ps: [("all", "slice<ref<Session>>")]))), userCode: user);
+        AssertClean(r);
+        // Every element is AddRef'd (and released) by the argument helper; streams take an array.
+        Assert.Contains("global::System.ReadOnlySpan<global::Demo.Session> @all", r.Source);
+        Assert.Contains("using var __p_all = new global::Taskferry.Runtime.ObjectArrayArg<global::Demo.Session>(@all, nameof(@all));", r.Source);
+        Assert.Contains("global::Demo.Session[] @all", r.Source);
+        Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(@all);", r.Source);
+        Assert.Contains("global::Demo.Session[]? @all", r.Source);
+        Assert.Contains("(byte)(@all is null ? 0 : 1)", r.Source);
+        Assert.Contains("RustBatchAsyncEnumerator<global::Taskferry.Runtime.FfiOption<global::Taskferry.Runtime.FfiOwnedSlice>, global::Demo.Session[]?, global::Taskferry.Runtime.OptionalObjectArrayConverter<global::Demo.Session, global::Demo.Session.__TaskferryConverter>>", r.Source);
     }
 
     [Fact]
@@ -905,14 +952,15 @@ public class BindingGeneratorTests
     }
 
     [Theory]
-    [InlineData("""{"version":5,"entries":[""", "truncated")]
-    [InlineData("""{"version":5,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":6,"entries":[""", "truncated")]
+    [InlineData("""{"version":6,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
-    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 5)")]
-    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 5)")]
-    [InlineData("""{"version":5,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":5,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 6)")]
+    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 6)")]
+    [InlineData("""{"version":5,"entries":[]}""", "version 5 is not supported (expected 6)")]
+    [InlineData("""{"version":6,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":6,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

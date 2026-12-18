@@ -18,6 +18,8 @@
 //! * `&[&str]`, `Vec<String>` as `FfiReadOnlySlice<FfiReadOnlySlice<u8>>`;
 //! * `&T` / `Arc<T>` of an exported object as its handle (`*const c_void`); `Option<&T>` /
 //!   `Option<Arc<T>>` likewise, null for `None`;
+//! * `&[Arc<T>]` / `Vec<Arc<T>>` of an exported object as `FfiReadOnlySlice<*const c_void>`
+//!   (handles; the shim takes a strong reference to each before anything else);
 //! * other `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
@@ -311,7 +313,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
     // completion callback has run - which `Bridged` only fires after dropping the future.
     // (`borrow_object` / `clone_object`: an object argument is null or `Arc::into_raw` of a
     // live object, which .NET keeps alive with `DangerousAddRef` for the synchronous call;
-    // async shims clone it before returning, so the future owns its own reference.)
+    // async shims clone it before returning, so the future owns its own reference.
+    // `clone_objects`: likewise for each handle of an object array, which .NET keeps
+    // readable and AddRef'd for the synchronous call.)
     // (String arrays are only kept for the call: async shims copy them before returning.)
     // Borrows are tied to a local `()` scope (`__scope` in the body, `__copy_scope`
     // in the shim), never to a caller-chosen lifetime, so a method that tried to
@@ -429,6 +433,42 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 }
                 if is_async && !*arc {
                     inner.push(quote!(let #n: &#t = &#n;));
+                }
+                continue;
+            }
+            Ty::Objects { ty: t, owned, .. } => {
+                // A strong reference to each object, taken before the shim returns (also for
+                // sync calls: a `&[Arc<T>]` needs `Arc`s to point at).
+                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<*const #void>));
+                let clone = quote_spanned!(t.span()=> #core::memory::clone_objects::<#t>(#n));
+                if is_async {
+                    pre.push(quote!(let #n = unsafe { #clone };));
+                    inner.push(quote!(let #n = #n?;));
+                } else {
+                    inner.push(quote!(let #n = unsafe { #clone }?;));
+                }
+                if !*owned {
+                    inner.push(quote!(let #n: &[::std::sync::Arc<#t>] = &#n;));
+                }
+                continue;
+            }
+            Ty::Option(o) if matches!(**o, Ty::Objects { .. }) => {
+                let Ty::Objects { ty: t, .. } = &**o else {
+                    unreachable!()
+                };
+                // `Option<Vec<Arc<T>>>`: a `u8` flag, then the handles as above.
+                let some = format_ident!("__some_{}", n.unraw());
+                ffi_params.push(quote!(#some: u8));
+                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<*const #void>));
+                let clone = quote_spanned!(t.span()=> #core::memory::clone_objects::<#t>(#n));
+                let clone = quote! {
+                    (#some != 0).then(|| unsafe { #clone }).transpose()
+                };
+                if is_async {
+                    pre.push(quote!(let #n = #clone;));
+                    inner.push(quote!(let #n = #n?;));
+                } else {
+                    inner.push(quote!(let #n = #clone?;));
                 }
                 continue;
             }

@@ -75,7 +75,7 @@ using (var surface = SurfaceOps.Create())
     if (surface.Join(["a", "b"], "+") != "a+b") return Fail("string array");
     if (surface.Reshape(new Pixel(new Point(1, 1), Shape.Circle, 1), Shape.Square).Shape != Shape.Square) return Fail("enum in record");
 }
-// Exported objects: returned, passed (also optional), in vectors and streamed.
+// Exported objects: returned, passed (also optional and in arrays), in vectors and streamed.
 long accounts = ObjectFunctions.LiveAccounts();
 using (Ledger ledger = await Ledger.CreateAsync("aot", 0))
 {
@@ -87,6 +87,9 @@ using (Ledger ledger = await Ledger.CreateAsync("aot", 0))
     }
     Account[] all = ledger.Accounts();
     if (all.Length != 1 || all[0].Id() != 1) return Fail("Vec<Arc<T>>");
+    if (ledger.Total([all[0], all[0]]) != 20 || await ledger.TotalAsync(all, 0) != 10) return Fail("object array parameter");
+    if (ledger.CountOr(null) != -1 || ledger.CountOr([]) != 0) return Fail("optional object array parameter");
+    if (ledger.FindAll([2]) is not null || ledger.FindAll([]) is not { Length: 0 }) return Fail("Option<Vec<Arc<T>>>");
     all[0].Dispose();
     uint ids = 0;
     await foreach (Account account in ledger.OpenAccounts(1, 40, 0, 0))

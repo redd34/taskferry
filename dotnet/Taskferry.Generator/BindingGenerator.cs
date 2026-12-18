@@ -39,7 +39,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private const string FuncCall = "delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
-    private const int ManifestVersion = 5;
+    private const int ManifestVersion = 6;
 
     internal static readonly DiagnosticDescriptor InvalidManifest = new(
         "TFY001", "Invalid taskferry manifest", "Could not generate bindings from '{0}': {1}",
@@ -668,6 +668,36 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"{n}.DangerousGetHandle()");
                 nativeParams.Add("nint");
             }
+            else if (ObjectArray(type) is { } arrayObject)
+            {
+                // `&[Arc<T>]` / `Vec<Arc<T>>`: the wrappers' handles, each AddRef'd until the native call
+                // returns (a null or disposed element throws first); Rust takes its own reference to each.
+                string objectType = ObjectType(arrayObject, types) ?? throw new UnknownTypeException(arrayObject);
+                if (kind == "stream")
+                {
+                    decls.Add($"{objectType}[] {n}");
+                    pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
+                }
+                else
+                {
+                    decls.Add($"global::System.ReadOnlySpan<{objectType}> {n}");
+                }
+                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, nameof({n}));");
+                args.Add($"{local}.Slice");
+                nativeParams.Add($"{Rt}FfiReadOnlySlice");
+            }
+            else if (OptionInner(type) is { } optionalArray && Generic(optionalArray, "vec") is { } optionalElems
+                     && Generic(optionalElems, "ref") is { } optionalArrayObject)
+            {
+                // `Option<Vec<Arc<T>>>`: as above, null for None.
+                string objectType = ObjectType(optionalArrayObject, types) ?? throw new UnknownTypeException(optionalArrayObject);
+                decls.Add($"{objectType}[]? {n}");
+                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, nameof({n}));");
+                args.Add($"(byte)({n} is null ? 0 : 1)");
+                args.Add($"{local}.Slice");
+                nativeParams.Add("byte");
+                nativeParams.Add($"{Rt}FfiReadOnlySlice");
+            }
             else if (OptionInner(type) is { } optional && Generic(optional, "ref") is { } optionalObject)
             {
                 // `Option<&T>` / `Option<Arc<T>>`: as above, null (handle 0) for None.
@@ -882,6 +912,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     private static string? OptionInner(string type) => Generic(type, "option");
 
+    /// <summary><c>T</c> of an object-array parameter <c>slice&lt;ref&lt;T&gt;&gt;</c> / <c>vec&lt;ref&lt;T&gt;&gt;</c>, else null.</summary>
+    private static string? ObjectArray(string type) =>
+        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? Generic(e, "ref") : null;
+
     /// <summary>
     /// C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c> (a primitive, record or enum; Rust validates
     /// enum values in place), else null. <c>slice&lt;str&gt;</c> / <c>vec&lt;string&gt;</c> are handled before this.
@@ -895,7 +929,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         {
             "record" or "enum" => t.FullName,
             "struct" => throw new UnsupportedObjectException(
-                $"'{type}' is an exported object, which is passed as &T / Arc<T> / Option<&T> / Option<Arc<T>> and returned as T / Arc<T> / Option<Arc<T>> / Vec<Arc<T>> (also as stream items), never by value as a parameter, slice element, record field or callback argument"),
+                $"'{type}' is an exported object, which is passed as &T / Arc<T> / Option<&T> / Option<Arc<T>> / &[Arc<T>] / Vec<Arc<T>> / Option<Vec<Arc<T>>> and returned as T / Arc<T> / Option<Arc<T>> / Vec<Arc<T>> / Option<Vec<Arc<T>>> (also as stream items), never by value as a parameter, slice element, record field or callback argument"),
             _ => throw new UnknownTypeException(type),
         } : throw new UnknownTypeException(type));
 
@@ -927,6 +961,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
         // `Vec<Arc<T>>`: one wrapper per handle; handles not taken over are released with the slice.
         if (Generic(ret, "vec") is { } items && ObjectType(items, types) is { } itemObj)
             return ($"{Rt}FfiOwnedSlice", $"{itemObj}[]", $"{Rt}ObjectArrayConverter<{itemObj}, {itemObj}.__TaskferryConverter>");
+        if (OptionInner(ret) is { } optionalVec && Generic(optionalVec, "vec") is { } optItems && ObjectType(optItems, types) is { } optItemObj)
+            return ($"{Rt}FfiOption<{Rt}FfiOwnedSlice>", $"{optItemObj}[]?", $"{Rt}OptionalObjectArrayConverter<{optItemObj}, {optItemObj}.__TaskferryConverter>");
         if (OptionInner(ret) is { } inner)
         {
             string slice = $"{Rt}FfiOption<{Rt}FfiOwnedSlice>";
