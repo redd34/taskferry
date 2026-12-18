@@ -28,8 +28,7 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **F1 — More types.** Done: `Option<T>`, `#[repr(C)]` records, fieldless enums, `Vec<String>`
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
   (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
-  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool` slice /
-  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
+  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). `bool` slice / `Vec` elements (F9). Open: `Option` of borrowed types, `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
   objects in callbacks.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
@@ -63,10 +62,10 @@ Status of the four phases and the deliberate deviations from the original spec a
   `Vec<Arc<T>>` / slice parameters, and `Option<Vec<Arc<T>>>`. Done: stream items (`T`, `Arc<T>`,
   `Option<Arc<T>>`, `Vec<Arc<T>>`), `Option<&T>` / `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns;
   `Taskferry.AotSmoke` exercises objects.
-- **F9 — `bool` elements.** `&[bool]` / `Vec<bool>` (parameters, returns, stream items) are rejected by the
-  parser with a dedicated message (use `u8` or a record; trybuild `bool_elements`). `IntoFfi for Vec<T: FfiField>`
-  covers `Vec<bool>` on the Rust side but there is no C# mapping; supporting it needs one (a `byte` buffer behind
-  a `bool` view, as for record fields).
+- **F9 — `bool` elements.** Done (manifest 6): `&[bool]` / `Vec<bool>` parameters (also in `Option`), returns
+  (also in `Option` / `RustResult`) and stream items, as C# `bool` elements (`ReadOnlySpan<bool>` /
+  `ReadOnlyMemory<bool>` / `IMemoryOwner<bool>`; a C# `bool` is one byte). Rust validates every incoming element
+  (`FfiField for bool`: 0 / 1 only, else `RustFfiException`); gate: `BoolElementTests`.
   - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;
     `__tfy_fn_3u323i32`, return type last), so they no longer collide.
 

@@ -221,13 +221,13 @@ with no extra CLI step: `cargo build`, `dotnet build`, done.
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
-`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive, a record or a
-`#[dotnet_export]` enum (enum values coming from .NET are validated); records may contain enum fields.
+`#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive, `bool`, a record or a
+`#[dotnet_export]` enum (enum and `bool` values coming from .NET are validated); records may contain enum fields.
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
 Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, not `&'static [u8]`); stream
 methods cannot take borrowed parameters. Exported objects cannot be record fields, slice elements, `Vec`
 parameters or callback arguments (TFY008). Not supported yet: `Option` of borrowed types other than objects,
-`Option<Vec<Arc<T>>>`, `bool` slice / `Vec` elements,
+`Option<Vec<Arc<T>>>`,
 `&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks returning `Option` or `Vec`,
 and callbacks inside records, `Option` or return types.
 

@@ -294,9 +294,7 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
     let mut fields = Vec::new();
     for f in &named.named {
         let ty = &f.ty;
-        // `bool` crosses as one byte; .NET values other than 0 / 1 are rejected by `FfiField`.
-        let is_bool = last_segment(ty).is_some_and(|s| s.ident == "bool" && s.arguments.is_none());
-        let elem = if is_bool { Some(Elem::Prim("bool".into())) } else { elem_ty(ty) }.ok_or_else(|| {
+        let elem = elem_ty(ty).ok_or_else(|| {
             Error::new_spanned(ty, "record fields must be integer / float primitives, bool or #[dotnet_export] records / enums")
         })?;
         fields.push(Field {
@@ -647,18 +645,6 @@ fn callback_segment(ty: &Type) -> Option<&PathSegment> {
     })
 }
 
-/// `bool` elements have no C# mapping (a C# `bool[]` is not a Rust `[bool]`), so `&[bool]` /
-/// `Vec<bool>` get a clear error instead of the generic one.
-fn reject_bool_elem(elem: &Type) -> Result<()> {
-    if last_segment(elem).is_some_and(|s| s.ident == "bool" && s.arguments.is_none()) {
-        return Err(Error::new_spanned(
-            elem,
-            "`bool` slice / `Vec` elements are not supported; use `u8` elements (0 / 1) or a `#[dotnet_export]` record",
-        ));
-    }
-    Ok(())
-}
-
 /// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
 fn named(ty: &Type) -> Option<String> {
     let seg = last_segment(ty)?;
@@ -669,10 +655,14 @@ fn named(ty: &Type) -> Option<String> {
     .then(|| syn::ext::IdentExt::unraw(&seg.ident).to_string())
 }
 
-/// Slice / `Vec` / record-field element.
+/// Slice / `Vec` / record-field element. `bool` crosses as one byte; .NET values other than
+/// 0 / 1 are rejected by `FfiField`.
 fn elem_ty(ty: &Type) -> Option<Elem> {
     if let Some(p) = prim(ty) {
         return Some(Elem::Prim(p));
+    }
+    if last_segment(ty).is_some_and(|s| s.ident == "bool" && s.arguments.is_none()) {
+        return Some(Elem::Prim("bool".into()));
     }
     named(ty).map(|n| Elem::Named(n, Box::new(ty.clone())))
 }
@@ -698,12 +688,11 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
             Some(Ty::VecString)
         }
         ("Vec", Some(e)) => {
-            reject_bool_elem(e)?;
             match elem_ty(e) {
                 Some(e) => Some(Ty::Vec(e)),
                 None => return Err(Error::new_spanned(
                     e,
-                    "`Vec` elements must be integer / float primitives or #[dotnet_export] records",
+                    "`Vec` elements must be integer / float primitives, bool or #[dotnet_export] records",
                 )),
             }
         }
@@ -806,10 +795,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
                     }
                     Some(Ty::StrSlice)
                 }
-                elem => {
-                    reject_bool_elem(elem)?;
-                    elem_ty(elem).map(Ty::Slice)
-                }
+                elem => elem_ty(elem).map(Ty::Slice),
             },
             elem => last_segment(elem)
                 .filter(|s| s.ident == "str")

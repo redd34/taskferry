@@ -139,7 +139,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 ## Macro compile-fail and run-pass cases (`trybuild`)
 
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
-`blocking_sync`, `bool_elements` (F9), `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
+`blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_vec_param`,
 `old_blocking_marker`, `option_borrowed`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
@@ -151,7 +151,8 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
 (object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors, `Option<&T>` /
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
-(a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
+(a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27),
+`bool_elements.rs` (`&[bool]` / `Vec<bool>` / `Option<Vec<bool>>` round trips; bytes other than 0 / 1 are an error; F9).
 
 ## .NET tests — `Taskferry.Tests` (129, on net8.0 and net9.0)
 
@@ -317,6 +318,15 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `BoolRecordLayoutParity` | A record with `bool` fields matches Rust (3 pointer sizes; load-time offset check) |
 | `BoolRecordFields_RoundTrip_ByValueAndInSlices` | `bool` record fields by value and in `&[T]`; `bool` properties and `ToString` |
 | `BoolRecordFields_OtherThanZeroOrOne_AreRejected` | A byte other than 0 / 1 is a `RustFfiException`, by value and in a slice |
+
+### BoolElementTests (4)
+
+| Test | Verifies |
+|---|---|
+| `BoolElementsAreOneByte` | A C# `bool` element is one byte, like Rust's |
+| `RoundTrip_SyncAndAsync` | `&[bool]` / `Vec<bool>` / `Option<Vec<bool>>` on sync, async and blocking methods; Rust returns only 0 / 1 bytes |
+| `InvalidBytes_AreRejectedByRust` | An element byte other than 0 / 1 is a `RustFfiException` on every path (sync, async, blocking, `Option`, stream) |
+| `Stream_YieldsBoolChunks` | A stream of `Vec<bool>`; early break frees prefetched chunks |
 
 ### StringAndEnumSurfaceTests (5)
 

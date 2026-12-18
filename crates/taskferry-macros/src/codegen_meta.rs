@@ -45,7 +45,8 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 /// 5: exported objects: `ref<Struct>` parameters (`&T` / `Arc<T>`), struct names as return
 ///    types (also inside `option<..>`), and `async` methods without `self` returning their own
 ///    struct (async constructors); `func<..->..>` parameters (`Func<A, R>`).
-const VERSION: u32 = 5;
+/// 6: `bool` slice / vec elements (`slice<bool>`, `vec<bool>`).
+const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
 #[derive(Debug, PartialEq)]

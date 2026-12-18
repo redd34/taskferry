@@ -5,6 +5,14 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [Unreleased]
+
+### Types
+
+- `&[bool]` / `Vec<bool>` parameters (also `Option<Vec<bool>>`), returns (also in `Option` / `RustResult`) and
+  stream items, as C# `ReadOnlySpan<bool>` / `ReadOnlyMemory<bool>` / `IMemoryOwner<bool>`. Rust rejects element
+  bytes other than 0 / 1 coming from .NET with a `RustFfiException`. Manifest version 6.
+
 ## [0.1.0] - 2026-12-11
 
 First public release. Put `#[dotnet_export]` on Rust structs, impl blocks and functions; the
