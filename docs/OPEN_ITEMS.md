@@ -11,9 +11,9 @@ Status of the four phases and the deliberate deviations from the original spec a
   is green on GitHub (PR #2). `samples/QuickStart` targets `net8.0;net9.0` too: `verify.sh` runs it on both, the
   CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
   `-f net9.0`.
-- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 45
-  `trybuild` compile-fail cases (`tests/ui/`) and 8 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (68 tests over hand-written manifests).
+- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 53
+  `trybuild` compile-fail cases (`tests/ui/`) and 9 run-pass cases (`tests/run/`).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (73 tests over hand-written manifests).
 - **W5 — Tests without regression coverage.** Done: every fix in BUGS.md ("Fixed" table) names its test;
   the last three (methods shadowed by `Arc`, panicking `Drop` in teardown, pinning a disposed
   `RustMemoryManager`) got tests that fail with their fix reverted.
