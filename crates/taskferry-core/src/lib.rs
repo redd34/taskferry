@@ -4,6 +4,7 @@
 pub mod callback;
 pub mod elements;
 pub mod memory;
+pub mod object;
 pub mod panic;
 pub mod runtime;
 pub mod stream_bridge;

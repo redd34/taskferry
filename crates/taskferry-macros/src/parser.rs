@@ -30,6 +30,8 @@ pub struct ExportArgs {
     pub namespace: Option<LitStr>,
     /// C# static class holding a free function.
     pub class: Option<LitStr>,
+    /// `mutable` (opaque structs): the object lives behind a lock, so methods may take `&mut self`.
+    pub mutable: Option<Span>,
 }
 
 /// Slice / `Vec` element: a primitive or a `#[dotnet_export]` record.
@@ -149,6 +151,8 @@ pub struct Method {
     pub has_self: bool,
     /// `self: Arc<Self>`: the method receives its own strong reference.
     pub arc_self: bool,
+    /// `&mut self` (its span): needs a `#[dotnet_export(mutable)]` struct.
+    pub mut_self: Option<Span>,
     pub params: Vec<Param>,
     pub ret: Ty,
     /// The success type as written (inner `T` of `RustResult<T>` / stream item).
@@ -449,6 +453,7 @@ fn parse_sig(
 
     let mut has_self = false;
     let mut arc_self = false;
+    let mut mut_self = None;
     let mut params = Vec::new();
     for arg in &sig.inputs {
         match arg {
@@ -459,12 +464,13 @@ fn parse_sig(
                 if r.colon_token.is_some() && r.reference.is_none() && is_arc_self(&r.ty, self_name)
                 {
                     arc_self = true;
-                } else if r.colon_token.is_some() || r.reference.is_none() || r.mutability.is_some()
-                {
+                } else if r.colon_token.is_some() || r.reference.is_none() {
                     return Err(Error::new_spanned(
                         r,
-                        "exported methods must take `&self` or `self: Arc<Self>` (state is shared through an Arc; use interior mutability)",
+                        "exported methods must take `&self`, `&mut self` (on a `#[dotnet_export(mutable)]` struct) or `self: Arc<Self>`",
                     ));
+                } else if r.mutability.is_some() {
+                    mut_self = Some(r.span());
                 }
                 if let Some((_, Some(lt))) = &r.reference {
                     return Err(Error::new_spanned(
@@ -591,6 +597,7 @@ fn parse_sig(
         kind,
         has_self,
         arc_self,
+        mut_self,
         params,
         ret,
         ret_syn,

@@ -8,6 +8,7 @@ mod error_ops;
 mod func_callback_ops;
 mod hardening_ops;
 mod hf_tokenizer;
+mod mutable_ops;
 mod object_ops;
 mod perf_ops;
 mod stress_ops;

@@ -222,7 +222,9 @@ with no extra CLI step: `cargo build`, `dotnet build`, done.
 | `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
-receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
+receiver; `&mut self` needs `#[dotnet_export(mutable)]` on the struct, which keeps the object behind a lock that
+every exported method holds for its whole call (async ones across their awaits; such objects cannot be `&T` /
+`Arc<T>` parameters or `Arc<T>` returns); free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
 `#[dotnet_export(class = "..")]`). `T` in slices and vectors is a numeric primitive, `bool`, a record or a
 `#[dotnet_export]` enum (enum and `bool` values coming from .NET are validated); records may contain enum fields.
 `#[taskferry(skip)]` leaves a `pub` method out; `#[taskferry(blocking)]` runs an `async fn` on
@@ -230,7 +232,7 @@ Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, n
 methods cannot take borrowed parameters. Exported objects cannot be record fields, by-value slice / `Vec` elements
 (take `&[Arc<T>]` / `Vec<Arc<T>>`) or callback arguments (TFY008). Not supported yet: `Option` of borrowed types
 other than objects, `&[&T]`,
-`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), `Func` returning objects,
+overloads (TFY002), async callbacks (`Func<A, ValueTask>`), `Func` returning objects,
 `Option<Vec<String>>` or nested `Option`s, and callbacks inside records, `Option` or return types.
 
 ## Callbacks

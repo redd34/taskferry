@@ -59,7 +59,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (72)
+## Rust unit tests (77)
 
 | Test | Verifies |
 |---|---|
@@ -127,6 +127,11 @@ The key tests were checked to fail when the property they protect is removed (do
 | `hf_tokenizer::tests::batch_matches_single_encodes` | `encode_batch` gives the same ids as per-text encodes |
 | `hf_tokenizer::tests::batch_of_nothing_is_empty` | Empty batch |
 | `hf_tokenizer::tests::batch_rejects_bad_ends_and_utf8` | Bad end offsets and invalid UTF-8 are errors |
+| `object::tests::plain_handles_borrow_clone_and_release_without_a_lock` | The `Shared` receiver path: `&T` straight from the handle, async clone, release |
+| `object::tests::sync_calls_lock_and_mutate` | `mutable` handles: sync `&mut self` / `&self` through the lock |
+| `object::tests::a_reentrant_sync_call_fails_instead_of_deadlocking` | A sync call into an object locked further up the same thread's stack is an error; another object is not |
+| `object::tests::async_holders_are_running_only_while_polled` | An async holder blocks re-entry only while it is polled; between polls another thread waits for the lock |
+| `object::tests::async_calls_queue_for_the_lock` | An async call queues behind a sync holder and gets the lock when it is released |
 
 ## Rust integration tests (3)
 
@@ -149,7 +154,9 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`,
-`func_unsupported_ret`.
+`func_unsupported_ret`, `mut_self` (`&mut self` without `mutable`, sync and async), `mutable_shared_access`
+(`&T` / `Arc<T>` params, `self: Arc<Self>` and `Arc<T>` returns of a `mutable` struct), `mutable_misplaced`
+(`mutable` on a record, enum, impl block, function), `mutable_not_send`, `typed_mut_self` (`self: &mut Self`).
 
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
 (object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors, `Option<&T>` /
@@ -159,9 +166,11 @@ returns, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27),
 `bool_elements.rs` (`&[bool]` / `Vec<bool>` / `Option<Vec<bool>>` round trips; bytes other than 0 / 1 are an error; F9), `shadowed_names.rs`
 (async methods named `clone`, `to_owned`, `as_ref`, `to_string` call the user's method, not `Arc`'s; freeing an object
-whose `Drop` panics does not abort).
+whose `Drop` panics does not abort), `mutable.rs`
+(`#[dotnet_export(mutable)]` with a `Send` but not `Sync` field: sync / async / blocking / stream `&mut self`, a
+sync call waiting behind an async holder, a by-value return, release mid-flight).
 
-## .NET tests — `Taskferry.Tests` (133, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (139, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -387,6 +396,21 @@ Every test checks that live callbacks, handles and buffers return to their basel
 |---|---|
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
+
+### MutableObjectTests (10)
+
+| Test | Verifies |
+|---|---|
+| `SyncMutation_IsVisibleToLaterCalls` | Sync `&mut self` mutations of plain fields |
+| `AsyncMutation_AndAsyncSharedAccess` | Async `&mut self` and async `&self` on a `mutable` object |
+| `ConcurrentSyncAndAsyncCallers_NeverLoseAnUpdate` | 2,000 async read-yield-write calls and 8 threads of sync calls: exact total and count, every async call saw a distinct total |
+| `DisposeMidFlight_KeepsTheObjectAliveUntilPendingCallsFinish` | Pending async calls complete after `Dispose`; the object is then freed |
+| `Cancellation_WhileQueuedForTheLock_NeverRunsTheMethod` | A call cancelled while it waits for the lock is cancelled promptly and never runs |
+| `Cancellation_WhileHoldingTheLock_ReleasesIt` | Cancelling the holder releases the lock |
+| `SyncCall_WaitsForAnAsyncCallHoldingTheLock` | A sync call blocks until an async holder finishes, then sees its update |
+| `Reentrancy_FromACallback_IsAnErrorNotADeadlock` | Sync re-entry from a callback (sync method, `&self` method, async method) throws "re-entrant"; an async call from the callback queues and runs afterwards |
+| `BlockingMethod_GetsExclusiveAccess` | A `#[taskferry(blocking)]` `&mut self` method takes the lock in call order |
+| `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
 ## Generator tests — `Taskferry.Generator.Tests` (60)
 

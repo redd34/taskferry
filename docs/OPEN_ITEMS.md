@@ -30,8 +30,10 @@ Status of the four phases and the deliberate deviations from the original spec a
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
   (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`) and as `&T` /
   `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` / `&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` parameters, objects as
-  stream items, async constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`), `bool` slice / `Vec` elements (F9). Open: `Option` of borrowed
-  types, `&mut self` (via a lock), `&[&T]` of
+  stream items, async constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`), `&mut self` methods (sync, async, blocking and
+  stream) on `#[dotnet_export(mutable)]` structs, which keep the object behind a Tokio mutex every method takes (issue
+  #10; sharp edges in BUGS B29), `bool` slice / `Vec` elements (F9). Open: `Option` of borrowed
+  types, `&[&T]` of
   objects, objects in records and callbacks.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows

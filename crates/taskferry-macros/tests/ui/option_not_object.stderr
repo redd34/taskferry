@@ -2,14 +2,14 @@ error[E0277]: `Plain` is not an exported object
   --> tests/ui/option_not_object.rs:11:34
    |
 11 |     pub fn has(&self, p: Option<&Plain>) -> bool {
-   |                                  ^^^^^ not a #[dotnet_export] struct (without #[repr(C)])
+   |                                  ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
    |
 help: the trait `FfiObject` is not implemented for `Plain`
   --> tests/ui/option_not_object.rs:3:1
    |
  3 | pub struct Plain;
    | ^^^^^^^^^^^^^^^^
-   = note: `&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
 help: the trait `FfiObject` is implemented for `Calc`
   --> tests/ui/option_not_object.rs:5:1
    |

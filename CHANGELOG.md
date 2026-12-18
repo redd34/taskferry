@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Added
 
+- `&mut self` methods: `#[dotnet_export(mutable)]` on a struct keeps the object behind a Tokio mutex that every
+  exported method (`&self` or `&mut self`, sync, async, `#[taskferry(blocking)]` or stream-returning) holds for its
+  whole call; async calls hold it across their awaits and queue for it in call order. Such a struct needs only
+  `Send`, not `Sync` (unless it has async `&self` methods). A sync call waits for the lock (also while an async call holds it); a sync call back into
+  the same object from a callback the object's own method invoked fails with an error instead of deadlocking.
+  `mutable` objects cannot be `&T` / `Arc<T>` / `&[Arc<T>]` parameters, `self: Arc<Self>` receivers or `Arc<T>` / `Vec<Arc<T>>`
+  returns (return them by value); the C# surface is unchanged. `&mut self` on a struct without `mutable` is a
+  compile error naming the fix.
 - `Func<A, R>` callbacks may return `Option<R>` (C# `T?` / `string?`) for every `R` already supported except `()`,
   `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (C# `ReadOnlyMemory<T>` / `ReadOnlyMemory<T>?`) and
   `Vec<String>` (`string[]`) (#8). Returned memory is copied into a Rust `Vec` (enum elements validated) through the
