@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- taskferry package icon: a ferry carries a task from the Rust shore (orange) to the .NET shore (purple). -->
+  <!-- NuGet package icon (PackageIcon). icon.png is this file rendered at 128x128 on a transparent
+       background by headless Chrome (options: headless=new, default-background-color=00000000,
+       window-size=128,128, screenshot=icon.png). -->
+
+  <path d="M0 72 H18 Q26 72 26 80 V128 H0 Z" fill="#E4582B"/>
+  <path d="M128 72 H110 Q102 72 102 80 V128 H128 Z" fill="#5B32D6"/>
+  <g fill="#2389E8" stroke="#2389E8" stroke-linejoin="round">
+    <path d="M16 52 Q62 0 100 44" fill="none" stroke-width="10" stroke-linecap="round"/>
+    <path d="M88 52 L114 58 L109 30 Z" stroke-width="4"/>
+    <rect x="49" y="56" width="30" height="18" rx="3" stroke="none"/>
+    <path d="M32 78 H96 L87 98 H41 Z" stroke-width="4"/>
+    <path d="M32 113 q8 -7 16 0 t16 0 t16 0 t16 0" fill="none" stroke-width="7" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -150,7 +150,7 @@ crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macro
 | Cancelled stream ended silently instead of throwing | Cursor reports cancellation when the stream was dropped by `cancel` | `StreamCancellation_DuringPendingPull_ThrowsAndDropsRustStream` |
 | Parameter names `ctx` / `out` / `cancellation_token` clashed with generated locals | Generator locals are prefixed `__tfy_`; the token parameter is renamed on clash | `CancellableCall_ThatCompletes_ReturnsNormally` (`EchoAsync`) |
 | Rust parameters named `__out`, `__state`, ... clashed with shim locals | Parser rejects parameter names starting with `__` | trybuild `reserved_param_name` |
-| Methods named `clone`, `to_string`, ... resolved to `Arc`'s method in async shims | Shims call `Type::method(&*this, ..)` | — |
-| A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | — |
+| Methods named `clone`, `to_string`, ... resolved to `Arc`'s method in async shims | Shims call `Type::method(&*this, ..)` | trybuild `run/shadowed_names.rs` (async `clone`, `to_owned`, `as_ref`, `to_string`) |
+| A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | `freeing_or_cancelling_a_stream_whose_drop_panics_does_not_abort`, trybuild `run/shadowed_names.rs`, `PanickingDrop_OnDispose_DoesNotAbort`, `PanickingStreamDrop_OnEarlyBreak_DoesNotAbort`, `PanickingStreamDrop_OnCancel_DoesNotAbort` |
 | A managed exception could escape the `[UnmanagedCallersOnly]` callback | `Complete` implementations catch and route to the task/enumerator; `OnComplete` fails fast with a message only on a runtime bug | `ThrowingUnpin_FailsTaskWithoutLeakingResult` |
-| A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | — |
+| A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | `DisposedOwner_CannotBePinned` |
