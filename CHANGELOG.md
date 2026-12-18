@@ -7,11 +7,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [Unreleased]
 
-### Types
+### Added
 
+- Exported objects in collections as parameters: `&[Arc<T>]` / `Vec<Arc<T>>` become `ReadOnlySpan<T>` (`T[]` on
+  stream methods, where `&[Arc<T>]` is rejected), `Option<Vec<Arc<T>>>` becomes `T[]?`. Every element is kept
+  alive for the call (a null element throws `ArgumentNullException`, a disposed one `ObjectDisposedException`,
+  before Rust is called), and Rust takes its own reference to each before the call returns, so async calls are
+  safe when .NET disposes the objects right after starting them.
+- `Option<Vec<Arc<T>>>` returns (sync, async, in `RustResult`, as stream items) as `T[]?`.
 - `&[bool]` / `Vec<bool>` parameters (also `Option<Vec<bool>>`), returns (also in `Option` / `RustResult`) and
   stream items, as C# `ReadOnlySpan<bool>` / `ReadOnlyMemory<bool>` / `IMemoryOwner<bool>`. Rust rejects element
   bytes other than 0 / 1 coming from .NET with a `RustFfiException`. Manifest version 6.
+
+### Changed
+
+- Manifest version 6: rebuild the Rust crate and the .NET project together (`Taskferry.Generator` rejects other
+  versions).
+- `&[&T]` of an exported object is rejected with a dedicated message (take `&[Arc<T>]`).
 
 ## [0.1.0] - 2026-12-11
 

@@ -27,9 +27,11 @@ Status of the four phases and the deliberate deviations from the original spec a
 
 - **F1 — More types.** Done: `Option<T>`, `#[repr(C)]` records, fieldless enums, `Vec<String>`
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
-  (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
-  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). `bool` slice / `Vec` elements (F9). Open: `Option` of borrowed types, `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
-  objects in callbacks.
+  (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`) and as `&T` /
+  `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` / `&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` parameters, objects as
+  stream items, async constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`), `bool` slice / `Vec` elements (F9). Open: `Option` of borrowed
+  types, `&mut self` (via a lock), `&[&T]` of
+  objects, objects in records and callbacks.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
@@ -58,10 +60,13 @@ Status of the four phases and the deliberate deviations from the original spec a
   - Resolved: `CallbackShape` and `FuncShape` share one argument-lowering helper (`LowerCallbackArgs`) that adds
     argument structs to the shape table keyed by name, so each is emitted once per library (no CS0102 risk).
   - Resolved (B23): after `AppDomain.ProcessExit` trampolines no longer call delegates (`Func` gets an error).
-- **F8 — Objects, remaining.** Exported objects in records, in callbacks (arguments and `Func` returns), as
-  `Vec<Arc<T>>` / slice parameters, and `Option<Vec<Arc<T>>>`. Done: stream items (`T`, `Arc<T>`,
-  `Option<Arc<T>>`, `Vec<Arc<T>>`), `Option<&T>` / `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns;
-  `Taskferry.AotSmoke` exercises objects.
+- **F8 — Objects, remaining.** Exported objects in records and in callbacks (arguments and `Func` returns);
+  `&[&T]` parameters (rejected by the parser: take `&[Arc<T>]`, since the shim must own a reference to each).
+  Done: stream items (`T`, `Arc<T>`, `Option<Arc<T>>`, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`), `Option<&T>` /
+  `Option<Arc<T>>` parameters, `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` returns, `&[Arc<T>]` / `Vec<Arc<T>>` /
+  `Option<Vec<Arc<T>>>` parameters (manifest 6: `ReadOnlySpan<T>`, `T[]` on streams, `T[]?`; every element is
+  AddRef'd for the call and Rust clones each `Arc` before the shim returns, so async calls survive .NET disposing
+  the objects mid-flight); `Taskferry.AotSmoke` exercises objects.
 - **F9 — `bool` elements.** Done (manifest 6): `&[bool]` / `Vec<bool>` parameters (also in `Option`), returns
   (also in `Option` / `RustResult`) and stream items, as C# `bool` elements (`ReadOnlySpan<bool>` /
   `ReadOnlyMemory<bool>` / `IMemoryOwner<bool>`; a C# `bool` is one byte). Rust validates every incoming element

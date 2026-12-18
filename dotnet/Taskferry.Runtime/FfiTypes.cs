@@ -102,6 +102,66 @@ public readonly unsafe struct ObjectArrayConverter<T, TConv> : IFfiConverter<Ffi
     }
 }
 
+/// <summary><c>Option&lt;Vec&lt;Arc&lt;T&gt;&gt;&gt;</c> of exported objects -> <typeparamref name="T"/>[]? (see <see cref="ObjectArrayConverter{T, TConv}"/>).</summary>
+public readonly struct OptionalObjectArrayConverter<T, TConv> : IFfiConverter<FfiOption<FfiOwnedSlice>, T[]?>
+    where T : RustSafeHandle
+    where TConv : IFfiConverter<nint, T>
+{
+    public static T[]? Convert(FfiOption<FfiOwnedSlice> value) =>
+        value.HasValue != 0 ? ObjectArrayConverter<T, TConv>.Convert(value.Value) : null;
+}
+
+/// <summary>
+/// Handles of an object-array argument (Rust <c>&amp;[Arc&lt;T&gt;]</c> / <c>Vec&lt;Arc&lt;T&gt;&gt;</c>), each
+/// AddRef'd until <see cref="Dispose"/> so no object can be freed during the native call (Rust takes its
+/// own reference to each before the call returns). A null or disposed element throws before any native
+/// call, releasing the references already taken.
+/// </summary>
+public unsafe ref struct ObjectArrayArg<T> where T : RustSafeHandle
+{
+    private readonly ReadOnlySpan<T> _objects;
+    private nint* _handles;
+    private int _added;
+
+    public ObjectArrayArg(ReadOnlySpan<T> objects, string paramName)
+    {
+        for (int i = 0; i < objects.Length; i++)
+        {
+            if (objects[i] is null) throw new ArgumentNullException(paramName, $"Element {i} is null.");
+        }
+        _objects = objects;
+        if (objects.Length == 0) return;
+        _handles = (nint*)NativeMemory.Alloc((nuint)objects.Length, (nuint)sizeof(nint));
+        try
+        {
+            for (; _added < objects.Length; _added++)
+            {
+                bool added = false;
+                // Throws ObjectDisposedException for a closed handle (then `added` stays false).
+                objects[_added].DangerousAddRef(ref added);
+                // SAFETY: `_added < Length`, the number of slots allocated above.
+                _handles[_added] = objects[_added].DangerousGetHandle();
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The handles as Rust receives them.</summary>
+    public readonly FfiReadOnlySlice Slice => new(_handles, _objects.Length);
+
+    public void Dispose()
+    {
+        for (int i = 0; i < _added; i++) _objects[i].DangerousRelease();
+        _added = 0;
+        if (_handles != null) NativeMemory.Free(_handles);
+        _handles = null;
+    }
+}
+
 /// <summary>Layout check of generated <c>#[repr(C)]</c> record mirrors against the Rust structs.</summary>
 public static unsafe class RecordLayout
 {

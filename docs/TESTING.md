@@ -70,6 +70,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `memory::slice_tests::borrow_accepts_empty_and_aligned_and_rejects_misaligned_or_null` | `FfiReadOnlySlice::borrow` (S3) |
 | `memory::slice_tests::borrow_str_validates_utf8` | `borrow_str` rejects invalid UTF-8 |
 | `memory::slice_tests::object_handles_borrow_clone_and_return` | `borrow_object` / `clone_object` reject null and take strong references correctly; `Arc<T>` returns |
+| `memory::slice_tests::clone_objects_takes_a_reference_to_each_and_rejects_null` | Object-array arguments: one strong reference per handle, empty / null slices, a null handle releases the references already taken |
 | `memory::slice_tests::object_vec_releases_the_handles_left_in_it` | `Vec<Arc<T>>` returns: freeing the slice releases the handles .NET did not take over (zeroed slots) |
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
@@ -116,7 +117,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
-| `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
+| `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items, `slice<ref<T>>` / `vec<ref<T>>` / `option<vec<ref<T>>>` parameters, `option<vec<T>>` returns |
 | `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
 | `callback_ops::tests::callback_arg_layouts` | Callback argument struct layouts (mirrored by `CallbackTests.LayoutParity`) |
@@ -141,7 +142,8 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `crates/taskferry-macros/tests/ui/` (each must fail with the recorded message): `async_static_slice_param`,
 `blocking_sync`, `callback_borrowed_arg`, `callback_by_ref`, `callback_not_exported_arg`,
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
-`misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_vec_param`,
+`misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_ref_slice_param`,
+`object_vec_of_record`, `stream_object_slice_param`,
 `old_blocking_marker`, `option_borrowed`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
 `reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
@@ -150,7 +152,9 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 
 `crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
 (object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors, `Option<&T>` /
-`Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
+`Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, object-array arguments
+(`&[Arc<Self>]` with a null handle, async `Vec<Arc<T>>` released mid-flight, `Option<Vec<Arc<T>>>`), `Option<Vec<Arc<Self>>>`
+returns, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27),
 `bool_elements.rs` (`&[bool]` / `Vec<bool>` / `Option<Vec<bool>>` round trips; bytes other than 0 / 1 are an error; F9).
 
@@ -263,6 +267,11 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `StreamOfObjects_ErrorMidStream_AfterTheItemsBeforeIt` | An error after ready objects surfaces after them; nothing leaks |
 | `StreamsOfSharedOptionalAndVecObjects` | Streams of `Arc<T>`, `Option<Arc<T>>` (with early break) and `Vec<Arc<T>>` items; prefetched items released, no buffer leaks |
 | `VecOfObjects_SyncAndAsync` | `Vec<Arc<T>>` returns as `T[]` of wrappers sharing the Rust objects |
+| `ObjectArrayParameters_RoundTrip_SyncAsyncAndStream` | `&[Arc<T>]` / `Vec<Arc<T>>` / `&[Arc<Self>]` parameters (empty, repeated elements), sync, async and on a stream method |
+| `ObjectArrayParameters_TenThousandHandles` | 10,000 objects in one array argument, sync and async; the callee keeps its own references |
+| `ObjectArrayParameters_NullOrDisposedElement_ThrowsAndLeaksNoReference` | A null / disposed element throws before the native call and releases the AddRefs already taken (the live elements free their Rust objects on `Dispose`) |
+| `ObjectArrayParameters_DisposedRightAfterAsyncStart_StayAliveInRust` | Async object-array arguments disposed right after the call starts stay alive until it finishes |
+| `OptionalObjectArrays_NoneVersusEmpty_ParametersAndReturns` | `Option<Vec<Arc<T>>>` parameters and returns (sync, async, stream items with early break): `null` vs empty array |
 | `OptionalObjectParameters_NullSomeAndDisposed` | `Option<&T>` / `Option<Arc<T>>` parameters, sync and async: null is `None`, a disposed argument throws `ObjectDisposedException` |
 | `OptionalObjectParameters_AsyncKeepsTheArgumentAlive` | An async `Option<&T>` argument disposed mid-flight stays alive until the call finishes |
 
@@ -407,7 +416,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `TypesNamedFuncOrCallback_AreOrdinaryParameters` | A record `Func` and an enum `Callback` bind as value types next to `callback<..>` / `func<..>` (B27) |
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
-| `Objects_ByValue_AreReportedAsTfy008` | Objects by value, in `Option<T>` / slice parameters, callbacks, records and `Option<Vec<..>>` returns (TFY008) |
+| `Objects_ByValue_AreReportedAsTfy008` | Objects by value, in `Option<T>` / slice / `Vec` parameters, callbacks and records (TFY008) |
+| `Objects_ArrayParametersAndOptionalArrayReturns` | `slice<ref<T>>` / `vec<ref<T>>` parameters (`ReadOnlySpan<T>`, `T[]` on streams), `option<vec<ref<T>>>` parameters (`T[]?`), `option<vec<T>>` returns and stream items |
 | `Objects_StreamItemsOptionalParametersAndVecs` | Object stream items (plain, optional, `Vec`), `option<ref<T>>` parameters (null = handle 0, no AddRef), `vec<T>` object returns |
 | `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` | `func<..->..>` to `Func<.., R>`; one value-returning trampoline per shape; argument structs not shared with callbacks; an error instead of a delegate call after `ProcessExit` (B23) |
 | `FuncOfUnknownType_ReportsTfy006` (theory) | TFY006 for a `Func` argument or return type that is not exported |

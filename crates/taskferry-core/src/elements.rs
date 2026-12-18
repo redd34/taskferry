@@ -164,7 +164,7 @@ fn check_null<T>(ptr: *const T, len: usize) -> RustResult<()> {
     Ok(())
 }
 
-fn check_pointer<T>(ptr: *const T, len: usize) -> RustResult<()> {
+pub(crate) fn check_pointer<T>(ptr: *const T, len: usize) -> RustResult<()> {
     if ptr.is_null() {
         return Err(RustError::new(format!(
             "null slice pointer with length {len}"
