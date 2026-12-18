@@ -283,7 +283,8 @@ without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` â†
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver, and `&mut self`
-on a `#[dotnet_export(mutable)]` struct (sync, async, blocking, stream; `mutable` objects need only `Send`, are
+on a `#[dotnet_export(mutable)]` struct (sync, async, blocking, stream; `mutable` objects need only `Send` (`Sync` too
+for async `&self` methods, whose future holds `&T`), are
 locked by every method for the whole call, and cannot be `&T` / `Arc<T>` params, `self: Arc<Self>` receivers or
 `Arc<T>` / `Vec<Arc<T>>` returns: return them by value; BUGS B29); module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
