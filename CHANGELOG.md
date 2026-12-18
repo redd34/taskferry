@@ -30,7 +30,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - `&[bool]` / `Vec<bool>` parameters (also `Option<Vec<bool>>`), returns (also in `Option` / `RustResult`) and
   stream items, as C# `ReadOnlySpan<bool>` / `ReadOnlyMemory<bool>` / `IMemoryOwner<bool>`. Rust rejects element
   bytes other than 0 / 1 coming from .NET with a `RustFfiException`. Manifest version 6.
-
 - Package icon for `Taskferry.Runtime` and `Taskferry.Generator` (#7).
 
 ### Changed
