@@ -60,6 +60,16 @@ public class AsyncCallbackTests
             Assert.Equal(12u, await TaskferryExampleFunctions.ApplyTwiceAsync(3, (v, ct) => ValueTask.FromResult(v * 2)));
             // Nothing is handed to Rust for a delegate that finished synchronously.
             Assert.Equal(0, RustCallbacks.LiveCancellationSources);
+
+            // ... and nothing is allocated on the .NET side once this thread has a spare cancellation source.
+            Func<uint, CancellationToken, ValueTask<int>> twice = static (v, ct) => ValueTask.FromResult((int)v * 2);
+            Assert.Equal(2, ops.MapInlineAsync(1, twice).GetAwaiter().GetResult());
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++)
+            {
+                if (ops.MapInlineAsync(1, twice).GetAwaiter().GetResult() != 2) Assert.Fail("wrong result");
+            }
+            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - allocated);
         }
         await AssertNoLeaks(callbacks, buffers);
     }

@@ -1,16 +1,16 @@
 # Test report
 
 Last full run: **2026-12-18**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave5`. Result: all checks passed.
+`./scripts/verify.sh`, on branch `wave5-async-callbacks`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 59, `taskferry-macros` 11, `taskferry-example` 11) | 81 | 80 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 66, `taskferry-macros` 12, `taskferry-example` 11) | 89 | 88 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 45 compile-fail + 8 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 156 | 156 |
-| `Taskferry.Tests` on net9.0 | 156 | 156 |
-| `Taskferry.Generator.Tests` | 68 | 68 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 53 compile-fail + 9 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 168 | 168 |
+| `Taskferry.Tests` on net9.0 | 168 | 168 |
+| `Taskferry.Generator.Tests` | 73 | 73 |
 | Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
@@ -59,7 +59,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (77)
+## Rust unit tests (85)
 
 | Test | Verifies |
 |---|---|
@@ -116,6 +116,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `task_bridge::tests::pending_calls_take_the_spare_and_resolve_on_a_worker` | A pending call takes the spare to Tokio; resolves (or panics) on a worker |
 | `task_bridge::tests::a_panicking_future_drop_inline_resolves_aborted_and_recycles_the_allocation` | A future whose `Drop` panics during the inline poll: aborted outcome, allocation still recycled |
 | `task_bridge::tests::size_classes_cover_their_layouts` | Size classes of the spare cache; a future larger than every class is allocated exactly |
+| `codegen_meta::tests::async_func_schemas` | `AsyncFunc<A, R>` parameters are `asyncfunc<..->..>` in the manifest, distinct from `func<..>` |
 | `codegen_meta::tests::cargo_build_writes_next_to_artifact` | Manifest path `<target>/[<triple>/]<profile>/taskferry-bindings.json` |
 | `codegen_meta::tests::non_shipping_invocations_write_nothing` | `check`, `clippy`, `test`, rustdoc and rust-analyzer invocations write no manifest (B1) |
 | `codegen_meta::tests::core_path_follows_direct_dependencies` | `::taskferry_core` vs `::taskferry::__core` (facade-only crates) |
@@ -181,7 +182,7 @@ sync call waiting behind an async holder, a by-value return, release mid-flight)
 on an async method, a free function and a sync method, completed inside `start` and from another thread; the
 dropped call's token is cancelled).
 
-## .NET tests — `Taskferry.Tests` (156, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (168, on net8.0 and net9.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -352,7 +353,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | Test | Verifies |
 |---|---|
 | `LayoutParity` | `FfiCancelToken` matches Rust, any pointer size |
-| `SynchronousCompletion_InlineAndOnTokio` | A delegate that finishes synchronously: inline on the calling thread (the exported call completes before returning) and from a Tokio worker; nothing handed to Rust |
+| `SynchronousCompletion_InlineAndOnTokio` | A delegate that finishes synchronously: inline on the calling thread (the exported call completes before returning) and from a Tokio worker; nothing handed to Rust; 0 bytes allocated per inline call after warm-up |
 | `AsynchronousCompletion_AfterYieldDelayAndPooledSources` | Completion after `Task.Yield` / `Task.Delay` and from a pooled `IValueTaskSource` (`Channel.ReadAsync`) |
 | `ReturnsEveryCategory` | Unit, `bool`, `string` (borrowed `&str` argument), record, enum, record with enum, `Option` of a primitive / string, `Vec<u32>`, `Vec<String>` |
 | `Exceptions_SyncThrowFaultedTaskAndCancelledTask_AreErrsInRust` | Synchronous throw and faulted task are `Exception`, cancelled tasks `Cancelled`; a null string is an error; nothing on `UnhandledException` |
@@ -442,7 +443,7 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `BlockingMethod_GetsExclusiveAccess` | A `#[taskferry(blocking)]` `&mut self` method takes the lock in call order |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
-## Generator tests — `Taskferry.Generator.Tests` (60)
+## Generator tests — `Taskferry.Generator.Tests` (65)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -514,6 +515,7 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 (`wave4-hotpath`) | Pass (core: 46 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
+| `./scripts/miri.sh`, all three passes (adds the `callback::async_func` completion tests) | local, 2026-12-18 (`wave5-async-callbacks`) | Pass (core, Tree Borrows: 63 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 60 passed, 3 ignored, 3 skipped) |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
 | CI `asan` job (Linux x64, net8.0 and net9.0) | `.github/workflows/assurance.yml` | Not run yet |
 | CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Not run yet |
