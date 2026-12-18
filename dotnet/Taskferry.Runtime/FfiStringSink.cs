@@ -4,8 +4,8 @@ namespace Taskferry.Runtime;
 
 /// <summary>
 /// Mirror of Rust <c>FfiStringSink</c>: a Rust <c>String</c> that a .NET string is copied into, used by the
-/// generated trampolines of Rust <c>Func&lt;A, R&gt;</c> parameters (the <c>string</c> a delegate returns and
-/// the text of an exception it throws). <see cref="Write"/> copies the UTF-16 characters into memory Rust
+/// generated trampolines of Rust <c>Func&lt;A, R&gt;</c> parameters (the <c>string</c> / <c>string?</c> /
+/// <c>string[]</c> a delegate returns and the text of an exception it throws). <see cref="Write"/> copies the UTF-16 characters into memory Rust
 /// owns and later frees, so no buffer crosses allocators. Valid only during the trampoline call.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -28,6 +28,23 @@ public readonly unsafe struct FfiStringSink
             // SAFETY: `sink` is the live sink Rust passed for this call; `chars` is pinned for the
             // write, which copies it before returning.
             sink->Write(sink->Target, chars, (nuint)value.Length);
+        }
+    }
+
+    /// <summary>
+    /// Writes every string of <paramref name="values"/>, in order, into a Rust <c>Vec&lt;String&gt;</c> sink (the
+    /// value of a <c>Func&lt;.., string[]&gt;</c>; that sink's <see cref="Write"/> appends).
+    /// </summary>
+    /// <exception cref="InvalidOperationException"><paramref name="values"/> or one of its strings is null.</exception>
+    public static void SetAll(FfiStringSink* sink, string[]? values)
+    {
+        if (values is null)
+            throw new InvalidOperationException("a delegate passed to Rust as Func<.., string[]> returned null");
+        foreach (string? value in values)
+        {
+            if (value is null)
+                throw new InvalidOperationException("a delegate passed to Rust as Func<.., string[]> returned an array holding null");
+            Set(sink, value);
         }
     }
 

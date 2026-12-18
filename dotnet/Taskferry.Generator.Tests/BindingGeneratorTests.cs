@@ -568,7 +568,7 @@ public class BindingGeneratorTests
         Assert.Contains(" Add()", r.Source);
     }
 
-    /// <summary><c>Func&lt;A, R&gt;</c> parameters (manifest version 5).</summary>
+    /// <summary><c>Func&lt;A, R&gt;</c> parameters (manifest version 5; option / vec returns: 6).</summary>
     private static string[] FuncShapes() =>
     [
         Record("Point", fields: [("x", "f64"), ("y", "f64")]),
@@ -634,6 +634,91 @@ public class BindingGeneratorTests
         Assert.Contains("__TaskferryNative.tfy_demo__X__sum_0123abcd(this.handle, @n, __p_f, &__TaskferryNative.__tfy_fn_3u323i32, global::Taskferry.Runtime.RustCallbacks.Release, &__tfy_out);", r.Source);
         Assert.Contains("delegate* unmanaged[Cdecl]<nint, uint, nint, delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>, delegate* unmanaged[Cdecl]<nint, void>,", r.Source);
         Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Fact]
+    public void FuncReturns_OptionsAndVectors_WriteThroughOptionsAndSinks()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static void Go()
+                {
+                    using var e = Engine.Create();
+                    e.Maybe(v => v > 1 ? v : null);
+                    e.MaybeBool(() => null);
+                    e.MaybeName(() => null);
+                    e.MaybeShape(s => Shape.Square);
+                    e.MaybePoint(() => new Point(1, 2));
+                    e.Values(n => new uint[n]);
+                    e.Points(() => new System.ReadOnlyMemory<Point>(new Point[] { new(1, 2), new(3, 4) }, 0, 1));
+                    e.Shapes(() => System.Array.Empty<Shape>());
+                    e.MaybeBytes(() => null);
+                    e.MaybeBytes(() => new byte[] { 1 });
+                    e.Words(() => new[] { "a" });
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+            Enum("Shape", "u8", variants: [("Circle", "1"), ("Square", "4")]),
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("maybe", ps: [("f", "func<u32->option<u32>>")]),
+                M("maybe_bool", ps: [("f", "func<unit->option<bool>>")]),
+                M("maybe_name", ps: [("f", "func<unit->option<string>>")]),
+                M("maybe_shape", ps: [("f", "func<Shape->option<Shape>>")]),
+                M("maybe_point", ps: [("f", "func<unit->option<Point>>")]),
+                M("values", ps: [("f", "func<u32->vec<u32>>")]),
+                M("values_again", ps: [("f", "func<u32->vec<u32>>")]),
+                M("plain", ps: [("f", "func<u32->u32>")]),
+                M("points", ps: [("f", "func<unit->vec<Point>>")]),
+                M("shapes", ps: [("f", "func<unit->vec<Shape>>")]),
+                M("maybe_bytes", ps: [("f", "func<unit->option<vec<u8>>>")]),
+                M("words", ps: [("f", "func<unit->vec<string>>")]))), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe int Maybe(global::System.Func<uint, uint?> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybeBool(global::System.Func<bool?> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybeName(global::System.Func<string?> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybePoint(global::System.Func<global::Demo.Point?> @f)", r.Source);
+        Assert.Contains("public unsafe int Values(global::System.Func<uint, global::System.ReadOnlyMemory<uint>> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybeBytes(global::System.Func<global::System.ReadOnlyMemory<byte>?> @f)", r.Source);
+        Assert.Contains("public unsafe int Words(global::System.Func<string[]> @f)", r.Source);
+
+        // Return wrappers are letters in the shape name, so `option<u32>` is not `u32` and never collides
+        // with an argument list (every argument name starts with its length).
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static byte __tfy_fn_3u32V3u32\("));
+        Assert.Contains("internal static byte __tfy_fn_3u32O3u32(", r.Source);
+        Assert.Contains("internal static byte __tfy_fn_3u323u32(", r.Source);
+        Assert.Contains("internal static byte __tfy_fn_OV2u8(", r.Source);
+        Assert.Contains("internal static byte __tfy_fn_V6string(", r.Source);
+
+        const string rt = "global::Taskferry.Runtime.";
+        Assert.Contains($"*({rt}FfiOption<uint>*)ret = {rt}RustCallbacks.Target<global::System.Func<uint, uint?>>(state)(*(uint*)args) is {{ }} __v ? new {rt}FfiOption<uint> {{ HasValue = 1, Value = __v }} : default;", r.Source);
+        Assert.Contains($"*({rt}FfiOption<byte>*)ret = {rt}RustCallbacks.Target<global::System.Func<bool?>>(state)() is {{ }} __v ? new {rt}FfiOption<byte> {{ HasValue = 1, Value = __v ? (byte)1 : (byte)0 }} : default;", r.Source);
+        Assert.Contains($"*({rt}FfiOption<global::Demo.Point>*)ret = ", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.Target<global::System.Func<string?>>(state)() is {{ }} __v) {rt}FfiStringSink.Set(({rt}FfiStringSink*)ret, __v);", r.Source);
+        Assert.Contains($"{rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, {rt}RustCallbacks.Target<global::System.Func<uint, global::System.ReadOnlyMemory<uint>>>(state)(*(uint*)args));", r.Source);
+        Assert.Contains($"{rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, {rt}RustCallbacks.Target<global::System.Func<global::System.ReadOnlyMemory<global::Demo.Shape>>>(state)());", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.Target<global::System.Func<global::System.ReadOnlyMemory<byte>?>>(state)() is {{ }} __v) {rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, __v);", r.Source);
+        Assert.Contains($"{rt}FfiStringSink.SetAll(({rt}FfiStringSink*)ret, {rt}RustCallbacks.Target<global::System.Func<string[]>>(state)());", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("func<u32->option<Ghost>>", "TFY006")]
+    [InlineData("func<u32->vec<Ghost>>", "TFY006")]
+    [InlineData("func<u32->option<Engine>>", "TFY008")]
+    [InlineData("func<u32->vec<Engine>>", "TFY008")]
+    public void FuncReturningUnsupportedWrappedTypes_IsReported(string type, string id)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", type)]), M("add"))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain(" Each(", r.Source);
+        Assert.Contains(" Add()", r.Source);
     }
 
     [Theory]

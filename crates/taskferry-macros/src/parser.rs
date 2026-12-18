@@ -975,15 +975,24 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
     })
 }
 
-const FUNC_RET: &str = "callback return values must be (), a primitive, bool, String, or a #[dotnet_export] record / enum";
+const FUNC_RET: &str = "callback return values must be (), a primitive, bool, String, a #[dotnet_export] record / enum, an Option of one of those, Vec<T> / Option<Vec<T>> (T a primitive, bool or #[dotnet_export] record / enum), or Vec<String>";
 
-/// `R` of `Func<A, R>`.
+/// `R` of `Func<A, R>`. `owned_ty` already rejects the `Option` payloads no `Func` returns either
+/// (borrowed types, `Option<Option<..>>`, `Option<Vec<String>>`) with its own message.
 fn func_ret(ty: &Type) -> Result<Ty> {
     if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
         return Ok(Ty::Unit);
     }
-    match owned_ty(ty) {
-        Ok(Some(t @ (Ty::Prim(_) | Ty::Bool | Ty::String | Ty::Named(..)))) => Ok(t),
+    match owned_ty(ty)? {
+        Some(
+            t @ (Ty::Prim(_)
+            | Ty::Bool
+            | Ty::String
+            | Ty::Named(..)
+            | Ty::Vec(_)
+            | Ty::VecString
+            | Ty::Option(_)),
+        ) => Ok(t),
         _ => Err(Error::new_spanned(ty, FUNC_RET)),
     }
 }

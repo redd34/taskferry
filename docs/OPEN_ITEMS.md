@@ -52,10 +52,13 @@ Status of the four phases and the deliberate deviations from the original spec a
   item that it must dispose; nothing enforces this. Opt-in leak tracking (`RustDiagnostics.TrackLeaks`) now reports
   undisposed owners, stream items included, with their creation stack.
 - **F7 — Callbacks.** Done for synchronous delegates: `Callback<A>` parameters as `Action<..>`, and
-  `Func<A, R>` parameters as `Func<.., R>` (R: `()`, primitive, `bool`, `String`, record, `Copy` enum; delegate
-  exceptions and invalid enum values come back to Rust as `Err(CallbackError)`). Open:
+  `Func<A, R>` parameters as `Func<.., R>` (R: `()`, primitive, `bool`, `String`, record, `Copy` enum, `Option` of
+  those, `Vec<T>` / `Option<Vec<T>>` as `ReadOnlyMemory<T>` / `ReadOnlyMemory<T>?`, `Vec<String>` as `string[]`;
+  delegate exceptions and invalid enum values come back to Rust as `Err(CallbackError)`). Open:
   - **Async callbacks**: `Func<A, ValueTask>` awaited from a Rust future. Skipped as risky so far.
-  - `Func` returning `Option<R>` or `Vec<T>`.
+  - `Func` returning `Option<Vec<String>>`, objects (F8) or nested `Option`s.
+  - Resolved (#8): `Func` returning `Option<R>` and `Vec<T>` (manifest 6). Vectors are copied into Rust through an
+    `FfiSliceSink` while .NET pins its memory for the `write` call only.
   - Callbacks inside records or `Option`, and as return types.
   - A `Func` exception reaches Rust as `"type: message"` only; its stack trace is not passed.
   - Resolved: `CallbackShape` and `FuncShape` share one argument-lowering helper (`LowerCallbackArgs`) that adds

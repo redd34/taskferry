@@ -230,8 +230,8 @@ Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, n
 methods cannot take borrowed parameters. Exported objects cannot be record fields, by-value slice / `Vec` elements
 (take `&[Arc<T>]` / `Vec<Arc<T>>`) or callback arguments (TFY008). Not supported yet: `Option` of borrowed types
 other than objects, `&[&T]`,
-`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), callbacks returning `Option` or `Vec`,
-and callbacks inside records, `Option` or return types.
+`&mut self`, overloads (TFY002), async callbacks (`Func<A, ValueTask>`), `Func` returning objects,
+`Option<Vec<String>>` or nested `Option`s, and callbacks inside records, `Option` or return types.
 
 ## Callbacks
 
@@ -278,15 +278,18 @@ impl Ops {
 long sum = ops.SumMapped(10, i => (int)i * 2);
 ```
 
-`R` is `()`, a primitive, `bool`, `String`, or a `#[dotnet_export]` record or `Copy` enum; arguments, threads,
-cloning and release are as for `Callback<A>`. `call` returns `Result<R, CallbackError>`:
+`R` is `()`, a primitive, `bool`, `String`, or a `#[dotnet_export]` record or `Copy` enum, an `Option` of one of
+those (C# `T?` / `string?`), `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (C# `ReadOnlyMemory<T>` /
+`ReadOnlyMemory<T>?`, so an array, a slice of one or pooled memory all work), or `Vec<String>` (`string[]`);
+arguments, threads, cloning and release are as for `Callback<A>`. `call` returns `Result<R, CallbackError>`:
 
 - If the delegate throws, Rust gets `Err` with `kind: Exception` and the message `"<exception type>: <message>"`.
   The exception is *not* raised on `RustCallbacks.UnhandledException` (Rust handles it).
 - An enum value with no Rust variant (also inside a record) is `Err` with `kind: InvalidReturn`. A `null`
   string is reported as an exception.
 - A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD); no buffer
-  crosses allocators.
+  crosses allocators. Returned memory is likewise copied into a Rust `Vec` during the call (enum elements
+  validated), so the delegate may reuse it afterwards. A `null` `string[]` (or element) is an exception.
 
 ## Errors and panics
 

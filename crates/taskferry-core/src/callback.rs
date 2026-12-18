@@ -31,7 +31,9 @@ use crate::elements::FfiField;
 use crate::memory::FfiReadOnlySlice;
 
 mod func;
-pub use func::{CallbackError, CallbackErrorKind, CallbackReturn, FfiStringSink, Func, FuncCallFn};
+pub use func::{
+    CallbackError, CallbackErrorKind, CallbackReturn, FfiSliceSink, FfiStringSink, Func, FuncCallFn,
+};
 
 /// `call(state, args)`: invokes the delegate behind `state` with a pointer to the arguments.
 pub type CallbackFn = unsafe extern "C" fn(state: *mut c_void, args: *const c_void);

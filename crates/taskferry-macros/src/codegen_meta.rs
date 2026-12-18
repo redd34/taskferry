@@ -48,7 +48,8 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 /// 6: `bool` slice / vec elements (`slice<bool>`, `vec<bool>`);
 ///    object arrays: `slice<ref<Struct>>` / `vec<ref<Struct>>` / `option<vec<ref<Struct>>>`
 ///    parameters (`&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`), `option<vec<Struct>>`
-///    returns.
+///    returns;
+///    `func<..->option<..>>`, `func<..->vec<..>>` and `func<..->option<vec<..>>>` returns.
 const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
@@ -723,6 +724,11 @@ mod tests {
                     c: Func<(Point, bool), Shape>,
                     d: Func<u8, ()>,
                     e: Func<(), bool>,
+                    f: Func<u32, Option<Shape>>,
+                    g: Func<(), Option<String>>,
+                    h: Func<(), Vec<Point>>,
+                    i: Func<(), Option<Vec<u8>>>,
+                    j: Func<(), Vec<String>>,
                 ) {}
             }
         };
@@ -739,7 +745,12 @@ mod tests {
                 "func<string->string>",
                 "func<Point,bool->Shape>",
                 "func<u8->unit>",
-                "func<unit->bool>"
+                "func<unit->bool>",
+                "func<u32->option<Shape>>",
+                "func<unit->option<string>>",
+                "func<unit->vec<Point>>",
+                "func<unit->option<vec<u8>>>",
+                "func<unit->vec<string>>"
             ]
         );
     }

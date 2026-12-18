@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Added
 
+- `Func<A, R>` callbacks may return `Option<R>` (C# `T?` / `string?`) for every `R` already supported except `()`,
+  `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (C# `ReadOnlyMemory<T>` / `ReadOnlyMemory<T>?`) and
+  `Vec<String>` (`string[]`) (#8). Returned memory is copied into a Rust `Vec` (enum elements validated) through the
+  new `FfiSliceSink` while .NET pins it for that call only.
 - Exported objects in collections as parameters: `&[Arc<T>]` / `Vec<Arc<T>>` become `ReadOnlySpan<T>` (`T[]` on
   stream methods, where `&[Arc<T>]` is rejected), `Option<Vec<Arc<T>>>` becomes `T[]?`. Every element is kept
   alive for the call (a null element throws `ArgumentNullException`, a disposed one `ObjectDisposedException`,
