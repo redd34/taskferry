@@ -135,12 +135,12 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 ## Status
 
 Last full `./scripts/verify.sh` pass: 2026-12-18, branch `wave5` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (81 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 45 compile-fail and 8 run-pass cases), `Taskferry.Tests` 156/156 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 68/68, quick-start sample on net8.0 and net9.0, NativeAOT publish +
+.NET 8 runtime): Rust workspace tests (89 unit tests, 1 of them an ignored child-process helper; 3 runtime
+integration tests; 1 trybuild harness with 53 compile-fail and 9 run-pass cases), `Taskferry.Tests` 168/168 on
+net8.0 and on net9.0, `Taskferry.Generator.Tests` 73/73, quick-start sample on net8.0 and net9.0, NativeAOT publish +
 run on net8.0 and net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run`
 (the dry run last passed on `wave4`, 2026-12-11). Same day on `wave5`: `./scripts/miri.sh` passes (Tree Borrows on
-aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 56 passed, 3 ignored; Stacked Borrows on
+aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 63 passed, 3 ignored; Stacked Borrows on
 the host with three `futures::stream::unfold` false positives skipped). `./scripts/asan.sh` last passed on `wave4`, 2026-12-11 (129/129 under
 ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 

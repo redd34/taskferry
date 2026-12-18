@@ -393,12 +393,12 @@ every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 59, macros 11, example 11; 1 is a child-process helper, ignored) | 81 | 80 | 0 |
+| Rust unit tests (core 66, macros 12, example 11; 1 is a child-process helper, ignored) | 89 | 88 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (45 compile-fail + 8 run-pass cases) | 1 | 1 | 0 |
-| .NET `Taskferry.Tests` on net8.0 | 156 | 156 | 0 |
-| .NET `Taskferry.Tests` on net9.0 | 156 | 156 | 0 |
-| .NET `Taskferry.Generator.Tests` | 68 | 68 | 0 |
+| Macro `trybuild` harness (53 compile-fail + 9 run-pass cases) | 1 | 1 | 0 |
+| .NET `Taskferry.Tests` on net8.0 | 168 | 168 | 0 |
+| .NET `Taskferry.Tests` on net9.0 | 168 | 168 | 0 |
+| .NET `Taskferry.Generator.Tests` | 73 | 73 | 0 |
 | Quick-start sample (net8.0 and net9.0) | 2 | 2 | 0 |
 | NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
 
