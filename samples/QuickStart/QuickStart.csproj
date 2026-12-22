@@ -16,6 +16,7 @@
     <!-- Only with an SDK that knows net11.0, so the README quick start also works with the .NET 10 SDK. -->
     <TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">$(TargetFrameworks);net11.0</TargetFrameworks>
     <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TaskferryCargoTargetDir>../../target</TaskferryCargoTargetDir>

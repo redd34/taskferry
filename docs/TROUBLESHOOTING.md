@@ -60,8 +60,8 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 ### E0700 or E0716 on an exported stream
 
 An exported stream must own its data: .NET may still be reading it after the object is disposed. Clone or copy what it
-needs out of `self` before building the stream. Do not follow the compiler's hint to add `'_`; a stream that borrows
-`self` cannot be exported.
+needs out of `self` before building the stream. Do not apply the compiler's hint to add `'_` (also not through
+`cargo fix` or an editor quick fix, which would write `imp'_l`): a stream that borrows `self` cannot be exported.
 
 If the exported method returns the stream of a helper method that owns its data, the helper needs `+ use<>` on edition
 2024, where `impl Stream` otherwise borrows `&self`:

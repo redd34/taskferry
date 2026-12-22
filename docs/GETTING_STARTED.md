@@ -43,7 +43,7 @@ impl Scaler {
         Scaler { factor }
     }
 
-    /// Becomes `ValueTask<IMemoryOwner<uint>> ScaleAsync(ReadOnlyMemory<uint> input, CancellationToken ct = default)`.
+    /// Becomes `ValueTask<IMemoryOwner<uint>> ScaleAsync(ReadOnlyMemory<uint> input, CancellationToken cancellationToken = default)`.
     /// `input` is pinned .NET memory (not copied); the returned Vec is handed over without a copy.
     /// This body never awaits, so it completes inline on the calling thread; a body that awaits pending work
     /// continues on Tokio, and a CPU-heavy one should be marked `#[taskferry(blocking)]`.
@@ -51,7 +51,7 @@ impl Scaler {
         Ok(input.iter().map(|x| x * self.factor).collect())
     }
 
-    /// Becomes `IAsyncEnumerable<uint> Multiples(uint count, CancellationToken ct = default)`.
+    /// Becomes `IAsyncEnumerable<uint> Multiples(uint count, CancellationToken cancellationToken = default)`.
     pub fn multiples(&self, count: u32) -> impl Stream<Item = RustResult<u32>> {
         let factor = self.factor;
         stream::iter((1..=count).map(move |i| Ok(i * factor)))

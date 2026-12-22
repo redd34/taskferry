@@ -115,12 +115,7 @@ fn expand(item: &mut Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenS
                 }
             }
         }
-        Item::Fn(f) => {
-            if result.is_ok() {
-                parser::pin_stream_captures(&mut f.sig);
-            }
-            parser::strip_helpers(&mut f.attrs);
-        }
+        Item::Fn(f) => parser::strip_helpers(&mut f.attrs),
         _ => {}
     }
     result
