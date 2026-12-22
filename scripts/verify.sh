@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 echo "==> cargo build + test"
 cargo build --release --workspace   # also emits target/release/taskferry-bindings.json
 cargo test --release --workspace
+# The macro's output must also compile on edition 2024, the `cargo new` default.
+cargo check --locked --manifest-path tests/edition2024/Cargo.toml --bins
 
 echo "==> dotnet build + test"
 dotnet build dotnet/Taskferry.slnx -c Release --nologo -v quiet

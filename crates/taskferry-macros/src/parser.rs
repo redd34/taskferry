@@ -9,9 +9,10 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg, GenericArgument, Ident, ImplItem,
-    ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit, LitStr, Meta, Pat, PathArguments, PathSegment,
-    Result, ReturnType, Signature, Token, Type, TypeParamBound, UnOp, Visibility,
+    parse_quote_spanned, Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg,
+    GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit,
+    LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
+    TypeParamBound, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] = &[
@@ -389,6 +390,13 @@ fn int_literal(expr: &Expr) -> Option<i128> {
     }
 }
 
+/// The helper attributes of a method that is exported: `pub` without `#[taskferry(skip)]`.
+/// `None` for the other methods of the impl block.
+pub fn exported(f: &ImplItemFn) -> Result<Option<Helpers>> {
+    let h = helpers(&f.attrs)?;
+    Ok((matches!(f.vis, Visibility::Public(_)) && !h.skip).then_some(h))
+}
+
 pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     if item.trait_.is_some() || !item.generics.params.is_empty() {
         return Err(Error::new_spanned(
@@ -403,8 +411,7 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     let mut methods = Vec::new();
     for it in &item.items {
         if let ImplItem::Fn(f) = it {
-            let h = helpers(&f.attrs)?;
-            if matches!(f.vis, Visibility::Public(_)) && !h.skip {
+            if let Some(h) = exported(f)? {
                 methods.push(parse_sig(&f.sig, &f.attrs, h, Some(&name))?);
             }
         }
@@ -1029,6 +1036,32 @@ fn stream_item(ty: &Type) -> Option<&Type> {
     })
 }
 
+/// Adds `+ use<>` to a returned `impl Stream<..>` that says nothing about lifetimes, so that it
+/// does not capture `&self`. The shim boxes the stream as `'static`, but on edition 2024 an
+/// `impl Trait` return type captures every lifetime in scope unless told otherwise. A stream
+/// that really borrows `self` is then an error (E0700) on the user's own method. A lifetime or
+/// `use<..>` bound the user wrote is left alone.
+pub fn pin_stream_captures(sig: &mut Signature) {
+    let ReturnType::Type(_, ty) = &mut sig.output else {
+        return;
+    };
+    if stream_item(ty).is_none() {
+        return;
+    }
+    // Points compiler errors and suggestions at the return type instead of the attribute.
+    let span = ty.span();
+    let Type::ImplTrait(it) = &mut **ty else {
+        return;
+    };
+    if it
+        .bounds
+        .iter()
+        .all(|b| matches!(b, TypeParamBound::Trait(_)))
+    {
+        it.bounds.push(parse_quote_spanned!(span=> use<>));
+    }
+}
+
 fn doc(attrs: &[Attribute]) -> String {
     attrs
         .iter()
@@ -1044,4 +1077,44 @@ fn doc(attrs: &[Attribute]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::ToTokens;
+
+    #[test]
+    fn pin_stream_captures_only_where_needed() {
+        // (return type, whether `+ use<>` is added)
+        let cases = [
+            ("-> impl Stream<Item = RustResult<u32>>", true),
+            ("-> impl Stream<Item = RustResult<u32>> + Send", true),
+            (
+                "-> impl Stream<Item = RustResult<u32>> + Send + 'static",
+                false,
+            ),
+            ("-> impl Stream<Item = RustResult<u32>> + '_", false),
+            ("-> impl Stream<Item = RustResult<u32>> + use<>", false),
+            ("-> RustResult<u32>", false),
+            ("", false),
+        ];
+        for (output, pinned) in cases {
+            let sig = |out: &str| -> Signature {
+                syn::parse_str(&format!("fn f(&self) {out}")).expect(out)
+            };
+            let mut actual = sig(output);
+            pin_stream_captures(&mut actual);
+            let expected = if pinned {
+                sig(&format!("{output} + use<>"))
+            } else {
+                sig(output)
+            };
+            assert_eq!(
+                actual.to_token_stream().to_string(),
+                expected.to_token_stream().to_string(),
+                "{output:?}"
+            );
+        }
+    }
 }

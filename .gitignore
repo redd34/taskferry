@@ -1,6 +1,8 @@
 target/
 artifacts/
 bin/
+# Rust sources, not build output.
+!/tests/edition2024/src/bin/
 obj/
 BenchmarkDotNet.Artifacts/
 .DS_Store

@@ -1,0 +1,37 @@
+# `cargo new` creates edition 2024 crates, while this workspace stays on edition 2021. This crate checks that
+# `#[dotnet_export]` expands to code that compiles on edition 2024. Checked by scripts/verify.sh.
+[package]
+name = "taskferry-edition2024"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the edition and lock file are independent of the repository's.
+[workspace]
+
+[dependencies]
+taskferry-core = { path = "../../crates/taskferry-core" }
+taskferry-macros = { path = "../../crates/taskferry-macros" }
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+# The macro's run-pass tests, compiled a second time (src/bin/streams.rs is found automatically).
+[[bin]]
+name = "callbacks"
+path = "../../crates/taskferry-macros/tests/run/callbacks.rs"
+
+[[bin]]
+name = "named_like_callbacks"
+path = "../../crates/taskferry-macros/tests/run/named_like_callbacks.rs"
+
+[[bin]]
+name = "objects"
+path = "../../crates/taskferry-macros/tests/run/objects.rs"
+
+[[bin]]
+name = "shims"
+path = "../../crates/taskferry-macros/tests/run/shims.rs"
+
+[[bin]]
+name = "types"
+path = "../../crates/taskferry-macros/tests/run/types.rs"
