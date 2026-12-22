@@ -15,10 +15,10 @@ Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
-macOS arm64 and x64 and Windows x64, on .NET 8 and .NET 9, plus package-consumer, MSRV, rustfmt and clippy
+macOS arm64 and x64 and Windows x64, on .NET 8, 9, 10 and 11, plus package-consumer, MSRV, rustfmt and clippy
 jobs. It was green on GitHub for the 0.1.0 release commit (`a5c4cc4`, 2026-12-15). Miri and ASan: see [Assurance](#assurance) and
 [ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-11). 32-bit: the Rust layouts are verified under Miri for
-i686; the win-x86 CI job has not run yet.
+i686; the win-x86 CI job is green on GitHub (net8.0 and net9.0, 2026-12-21).
 
 ## What each area protects
 
@@ -153,7 +153,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
 
-## .NET tests — `Taskferry.Tests` (129, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (129, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -404,12 +404,12 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
-## NativeAOT smoke test (2)
+## NativeAOT smoke test (4)
 
-**Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0 and net9.0 and the
-native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
+**Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0, net9.0,
+net10.0 and net11.0 and the native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
 stream, a caught panic, callbacks (inline, from Tokio workers, with a string argument; all released afterwards),
-a string array parameter and an enum inside a record. Result: both published and printed `AOT OK`.
+a string array parameter and an enum inside a record. Result: all four published and printed `AOT OK`.
 
 ## Other checks
 
@@ -430,8 +430,8 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
-| CI `asan` job (Linux x64, net8.0 and net9.0) | `.github/workflows/assurance.yml` | Not run yet |
-| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Not run yet |
+| CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; the net11.0 leg is new and has not run yet |
+| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 are new and have not run yet |
 
 Miri runs with `-Zmiri-ignore-leaks` and so reports no leaks ([BUGS.md](BUGS.md), B20).
 

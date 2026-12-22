@@ -36,18 +36,18 @@ dotnet add package Taskferry.Runtime    # .NET side
 - **Built to be trusted.** 10,000 calls pending through compacting GCs, Miri (Tree and Stacked Borrows),
   AddressSanitizer, 32-bit targets and NativeAOT publish, all in CI.
 
-> **0.1.0 is out.** CI runs the full suite on .NET 8 and .NET 9 across Linux x64 and arm64, macOS arm64 and
-> x64, and Windows x64, and builds the sample from the packed NuGet packages. The assurance workflow adds
+> **0.1.0 is out.** CI runs the full suite on .NET 8, 9, 10 and 11 across Linux x64 and arm64, macOS arm64
+> and x64, and Windows x64, and builds the sample from the packed NuGet packages. The assurance workflow adds
 > Miri, Linux ASan and win-x86.
 
 ## Quick start
 
-Requires Rust 1.85 or newer and the .NET 9 SDK (the libraries also support .NET 8).
+Requires Rust 1.85 or newer and the .NET 10 SDK or newer (the libraries also run on .NET 8 and 9).
 
 ```sh
 git clone https://github.com/redd34/taskferry && cd taskferry
 cargo build --release
-dotnet run --project samples/QuickStart -f net9.0   # or -f net8.0 with the .NET 8 runtime
+dotnet run --project samples/QuickStart -f net10.0   # or -f net11.0 with the .NET 11 SDK
 ```
 
 ```text
@@ -367,8 +367,8 @@ flowchart LR
     A["cargo build --release<br/>(emits bindings manifest)"] --> B["cargo test<br/>(unit + trybuild)"]
     B --> C["dotnet build<br/>(runs the generator)"]
     C --> D["copy cdylib<br/>next to tests"]
-    D --> E["dotnet test<br/>runtime net8.0 + net9.0,<br/>generator tests"]
-    E --> F["dotnet publish<br/>PublishAot=true<br/>net8.0 + net9.0"]
+    D --> E["dotnet test<br/>on net8.0 to net11.0,<br/>generator tests"]
+    E --> F["dotnet publish<br/>PublishAot=true<br/>net8.0 to net11.0"]
     F --> G["run AOT smoke binary"]
 ```
 

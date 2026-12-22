@@ -6,14 +6,14 @@ Thanks for helping. Bug reports with a minimal reproduction are as valuable as c
 ## Prerequisites
 
 - Rust stable (the published crates must keep building on the MSRV in `Cargo.toml`, `rust-version`).
-- .NET 9 SDK and the .NET 8 runtime (the tests run on both).
+- .NET 11 SDK and the .NET 8, 9 and 10 runtimes (the tests run on all four).
 - For NativeAOT: the platform's native toolchain (Xcode command-line tools, `clang` on Linux, or the MSVC C++
   build tools on Windows).
 
 ## Build and test
 
 ```sh
-./scripts/verify.sh            # cargo build + test, dotnet build + test (net8.0, net9.0), sample, NativeAOT (net8.0, net9.0)
+./scripts/verify.sh            # cargo build + test, dotnet build + test, sample, NativeAOT (net8.0 to net11.0)
 SKIP_AOT=1 ./scripts/verify.sh # skip the slow NativeAOT publish
 ./scripts/check-docs.sh        # builds and runs the README / GETTING_STARTED example from scratch
 ./scripts/bench.sh             # BenchmarkDotNet suite (Release); extra args go to BenchmarkDotNet

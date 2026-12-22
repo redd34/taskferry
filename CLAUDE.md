@@ -70,7 +70,7 @@ await foreach (uint token in engine.StreamTokens("Hello world", cancellationToke
 │           └── hf_tokenizer.rs              # Real-world wrapper around Hugging Face `tokenizers` crate
 ├── dotnet/
 │   ├── Taskferry.slnx                     # .NET solution file
-│   ├── Taskferry.Runtime/                 # Core runtime library (net8.0;net9.0, AllowUnsafeBlocks=true)
+│   ├── Taskferry.Runtime/                 # Core runtime library (net8.0;net9.0;net10.0, AllowUnsafeBlocks=true)
 │   │   ├── RustSafeHandle.cs                # SafeHandleZeroOrMinusOneIsInvalid base class
 │   │   ├── RustMemoryManager.cs             # MemoryManager<T> wrapping Rust-owned FfiSlice<T>
 │   │   ├── RustTaskBridge.cs                # pooled IValueTaskSource contexts + GCHandle + [UnmanagedCallersOnly]

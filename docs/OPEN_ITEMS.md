@@ -5,12 +5,12 @@ Status of the four phases and the deliberate deviations from the original spec a
 
 ## Verification gaps
 
-- **W2 — Test on .NET 8.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target `net8.0;net9.0`;
-  `verify.sh` runs the suite and the NativeAOT publish on both (84/84 on each, macOS arm64, 2026-12-11).
+- **W2 — Test on every .NET version the packages run on.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target
+  `net8.0;net9.0;net10.0;net11.0`; `verify.sh` runs the suite and the NativeAOT publish on all four.
   CI is configured for Linux x64/arm64, macOS arm64/x64 and Windows x64; the workflow as it stands on this branch
-  is green on GitHub (PR #2). `samples/QuickStart` targets `net8.0;net9.0` too: `verify.sh` runs it on both, the
+  is green on GitHub (PR #2). `samples/QuickStart` targets the same four: `verify.sh` runs it on each, the
   CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
-  `-f net9.0`.
+  `-f net10.0`.
 - **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 35
   `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
 - **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (59 tests over hand-written manifests).

@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - Exported stream methods taking `&self` now compile in edition 2024 crates.
 
+### Changed
+
+- .NET 10 and 11 are tested; `Taskferry.Runtime` adds a `net10.0` build.
+
 ### Documentation
 
 - README and getting-started example now use the `taskferry` crate alone and are built in CI.

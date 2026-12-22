@@ -178,11 +178,13 @@ Raise `RustTaskBridge.MaxPooledContexts` or set `TASKFERRY_MAX_POOLED_CONTEXTS` 
 
 ## Platform and toolchain
 
-### .NET 8 vs .NET 9
+### .NET versions
 
-`Taskferry.Runtime` targets `net8.0` and `net9.0`, and the test suite and the NativeAOT smoke test run on both.
-Use the .NET 8 SDK or newer; the generated code needs C# 11 or later, which both SDKs use by default. NativeAOT on
-.NET 8 needs the NativeAOT prerequisites for your platform (a C toolchain / linker, as for any NativeAOT app).
+`Taskferry.Runtime` targets `net8.0`, `net9.0` and `net10.0`; .NET 11 apps use the `net10.0` build. The test suite
+and the NativeAOT smoke test run on .NET 8, 9, 10 and 11. Microsoft's support for .NET 8 and 9 ended on 2026-11-10,
+so prefer .NET 10 or 11 for new apps. Use the .NET 8 SDK or newer; the generated code needs C# 11 or later, which
+these SDKs use by default. NativeAOT needs the prerequisites for your platform (a C toolchain / linker, as for any
+NativeAOT app).
 
 ### Rust version
 
