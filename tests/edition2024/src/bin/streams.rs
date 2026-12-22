@@ -42,6 +42,10 @@ impl Source {
         stream::iter(self.items.clone()).map(Ok)
     }
 
+    pub fn tagged_elided(&self) -> impl Stream<Item = RustResult<u32>> + Send + Tagged {
+        stream::iter(self.items.clone()).map(Ok)
+    }
+
     fn private_borrow(&self) -> impl Stream<Item = RustResult<u32>> {
         stream::iter(self.items.iter().map(|x| Ok(*x)))
     }

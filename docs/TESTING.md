@@ -432,8 +432,8 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
-| CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; the net11.0 leg is new and has not run yet |
-| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 are new and have not run yet |
+| CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
+| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 
 Miri runs with `-Zmiri-ignore-leaks` and so reports no leaks ([BUGS.md](BUGS.md), B20).
 

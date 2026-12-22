@@ -8,12 +8,11 @@ use proc_macro2::Span;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::visit::{self, Visit};
 use syn::{
     parse_quote_spanned, Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg,
-    GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lifetime,
-    Lit, LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
-    TypeParamBound, TypeReference, UnOp, Visibility,
+    GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit,
+    LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
+    TypeParamBound, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] = &[
@@ -1040,8 +1039,11 @@ fn stream_item(ty: &Type) -> Option<&Type> {
 /// Adds `+ use<>` to the `impl Stream<..>` a `&self` method returns, so that it does not capture
 /// `&self`. The shim boxes the stream as `'static`, but on edition 2024 an `impl Trait` return
 /// type captures every lifetime in scope unless told otherwise. A stream that really borrows
-/// `self` is then an error (E0700) on the user's own method. A return type in which the user
-/// already names a lifetime or writes `use<..>` is left alone: `use<>` would contradict it.
+/// `self` is then an error (E0700) on the user's own method.
+///
+/// `use<>` is an error next to a bound that mentions a lifetime, and the macro cannot see whether
+/// another trait has an elided lifetime parameter. So a return type with any bound other than
+/// `Stream` and the auto traits (a lifetime, `use<..>`, `Tagged`) is left as the user wrote it.
 pub fn pin_stream_captures(sig: &mut Signature) {
     let borrows_self = matches!(
         sig.inputs.first(),
@@ -1058,29 +1060,16 @@ pub fn pin_stream_captures(sig: &mut Signature) {
     let Type::ImplTrait(it) = &mut **ty else {
         return;
     };
-    let mut named = NamesLifetime(false);
-    named.visit_type_impl_trait(it);
-    if !named.0
-        && it
-            .bounds
-            .iter()
-            .all(|b| matches!(b, TypeParamBound::Trait(_)))
-    {
+    let no_lifetimes = |bound: &TypeParamBound| match bound {
+        TypeParamBound::Trait(t) => t.path.segments.last().is_some_and(|s| {
+            ["Stream", "Send", "Sync", "Unpin"]
+                .iter()
+                .any(|n| s.ident == n)
+        }),
+        _ => false,
+    };
+    if it.bounds.iter().all(no_lifetimes) {
         it.bounds.push(parse_quote_spanned!(span=> use<>));
-    }
-}
-
-/// Whether a type mentions a lifetime other than `'static`, written out or elided (`&T`).
-struct NamesLifetime(bool);
-
-impl Visit<'_> for NamesLifetime {
-    fn visit_lifetime(&mut self, l: &Lifetime) {
-        self.0 |= l.ident != "static";
-    }
-
-    fn visit_type_reference(&mut self, r: &TypeReference) {
-        self.0 |= r.lifetime.is_none();
-        visit::visit_type_reference(self, r);
     }
 }
 
@@ -1123,8 +1112,14 @@ mod tests {
             ),
             (
                 "&self",
-                "-> impl Stream<Item = RustResult<u32>> + Tagged<'static>",
+                "-> impl futures::Stream<Item = RustResult<u32>> + Unpin + Send + Sync",
                 true,
+            ),
+            // `Tagged` may have an elided lifetime parameter, which `use<>` would contradict.
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + Tagged",
+                false,
             ),
             // The user already says something about lifetimes.
             (
@@ -1145,11 +1140,6 @@ mod tests {
             (
                 "&self",
                 "-> impl Stream<Item = RustResult<u32>> + Tagged<'_>",
-                false,
-            ),
-            (
-                "&self",
-                "-> impl Stream<Item = RustResult<u32>> + Tagged<&u8>",
                 false,
             ),
             ("&self", "-> RustResult<u32>", false),

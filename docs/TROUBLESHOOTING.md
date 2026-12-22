@@ -63,6 +63,10 @@ An exported stream must own its data: .NET may still be reading it after the obj
 needs out of `self` before building the stream. Do not apply the compiler's hint to add `'_` (also not through
 `cargo fix` or an editor quick fix, which would write `imp'_l`): a stream that borrows `self` cannot be exported.
 
+The macro adds `+ use<>` (borrow nothing) to exported `&self` methods returning `impl Stream`, alone or with `Send`,
+`Sync` or `Unpin`. With any other bound it leaves the signature alone; on edition 2024, add `+ use<>` yourself
+(`impl Stream<..> + MyTrait + use<>`), or `+ 'static` if `MyTrait` has a lifetime parameter.
+
 If the exported method returns the stream of a helper method that owns its data, the helper needs `+ use<>` on edition
 2024, where `impl Stream` otherwise borrows `&self`:
 

@@ -94,7 +94,7 @@ it. `./scripts/asan.sh --filter Output_IsTheRustBuffer` then aborted with an ASa
 | Platform | Result |
 |---|---|
 | macOS arm64 (local, 2026-12-11, branch `next-wave`) | `Taskferry.Tests` 84/84, no ASan reports. (Before the callback, error-reporting and runtime tests were merged: 53/53 on net9.0 and on net8.0.) |
-| Linux x64 (CI `asan` job) | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0. The net11.0 leg is new and has not run yet. |
+| Linux x64 (CI `asan` job) | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12). |
 
 ## 32-bit (B6)
 
@@ -129,7 +129,7 @@ The CI `x86` job (windows-latest) does the following:
 
 **What has run:** the Rust 32-bit layout expectations pass under Miri for `i686-unknown-linux-gnu` and
 `i686-pc-windows-msvc` (locally, above). The C# expectations pass on 64-bit (`verify.sh`, every target framework). The
-`x86` job is green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 are new
-there and have not run yet.
+`x86` job is green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and
+net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12).
 
 Not covered: NativeAOT for win-x86, and .NET on 32-bit Linux or ARM (no supported .NET runtime there).

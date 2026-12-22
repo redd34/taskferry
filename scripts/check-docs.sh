@@ -13,14 +13,19 @@ die() { echo "check-docs: $*" >&2; exit 1; }
 
 # Outside the repository: inside it, `cargo new` would add the crate to this workspace, and MSBuild would pick up
 # Directory.Build.props.
-WORK=$(cd "$(mktemp -d)" && pwd -P)
+NEW_DIR=$(mktemp -d) || die "mktemp failed"
+[ -n "$NEW_DIR" ] && [ -d "$NEW_DIR" ] || die "mktemp returned no folder"
+WORK=$(cd "$NEW_DIR" && pwd -P)
+case $WORK/ in
+  "$(pwd -P)"/*) rmdir "$NEW_DIR"; die "the temporary folder is inside the repository (TMPDIR?); the example must be built outside it" ;;
+esac
+# Only from here on is WORK known to be a new folder of ours that may be deleted.
 CARGO_PID=
 cleanup() {
   if [ -n "$CARGO_PID" ]; then kill "$CARGO_PID" 2>/dev/null || true; wait "$CARGO_PID" 2>/dev/null || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-case $WORK/ in "$(pwd -P)"/*) die "TMPDIR is inside the repository; the example must be built outside it" ;; esac
 # The example expects my-engine/target.
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 

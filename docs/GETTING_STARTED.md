@@ -10,6 +10,9 @@ MyApp/            .NET console app that calls it
 
 ## 1. The Rust crate
 
+Start in an empty folder, outside the taskferry repository and any other Cargo workspace: inside one, `cargo new` adds
+the crate to that workspace and builds into its `target` folder.
+
 ```sh
 cargo new --lib my-engine && cd my-engine
 cargo add taskferry futures
