@@ -62,8 +62,9 @@ The version lives in two places that must agree: `[workspace.package] version` (
 `[workspace.dependencies]` versions) in `Cargo.toml`, and `<Version>` in `Directory.Build.props`.
 
 1. Bump both, and the `Taskferry.Runtime` version in `docs/GETTING_STARTED.md`, `docs/PACKAGING.md` and
-   `dotnet/PACKAGE_README.md`. Move the CHANGELOG "Unreleased" entries under a `## [x.y.z] - date` heading, merge to `main`. The
-   release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
+   `dotnet/PACKAGE_README.md`. Refresh both lock files, `Cargo.lock` and `tests/edition2024/Cargo.lock`
+   (`cargo check`, and again with `--manifest-path tests/edition2024/Cargo.toml`). Move the CHANGELOG "Unreleased"
+   entries under a `## [x.y.z] - date` heading, merge to `main`. The release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
 2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. `.github/workflows/release.yml` checks the tag against both versions, runs `verify.sh`, packs, publishes
    `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`, `Taskferry.Runtime`

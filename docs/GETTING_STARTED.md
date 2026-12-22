@@ -65,6 +65,7 @@ impl Scaler {
 ```
 
 A stream must own its data: copy or clone what it needs out of `self`, as `multiples` does with `factor`.
+If the compiler reports E0700, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#e0700-or-e0716-on-an-exported-stream).
 Exported structs must be `Send + Sync + 'static`. The supported parameter and return types are listed in the
 [README](../README.md#supported-types).
 
@@ -81,7 +82,8 @@ This writes the native library and the bindings manifest next to it, in `my-engi
 cd .. && dotnet new console -o MyApp
 ```
 
-`MyApp/MyApp.csproj`:
+`MyApp/MyApp.csproj` (with the .NET 11 SDK, write `net11.0` instead of `net10.0`, unless you also have the .NET 10
+runtime):
 
 <!-- docs-check: MyApp/MyApp.csproj -->
 ```xml

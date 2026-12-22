@@ -57,7 +57,25 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | TFY008 | error | An exported object (`#[dotnet_export]` struct) is used by value where only records / enums / primitives work: a by-value or `Option<T>` parameter, a slice / `Vec` parameter element, a record field, a callback argument, `Option<Vec<Arc<T>>>`. Objects are passed as `&T` / `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` and returned (also as stream items) as `T` / `Arc<T>` / `Option<Arc<T>>` / `Vec<Arc<T>>`. Only that member (or record) is skipped. Most of these also fail to compile in Rust first |
 | TFY009 | error | Two records / enums / structs of one native library share a name, even in different crates or namespaces (the message names each). Signatures name types by their bare Rust name, so neither type and no member using it is generated; rename all but one in Rust. Within one crate the macro already rejects this: "another #[dotnet_export] item in this crate is already named .." ([BUGS.md](BUGS.md), B21) |
 
+### E0700 or E0716 on an exported stream
+
+An exported stream must own its data: .NET may still be reading it after the object is disposed. Clone or copy what it
+needs out of `self` before building the stream. Do not follow the compiler's hint to add `'_`; a stream that borrows
+`self` cannot be exported.
+
+If the exported method returns the stream of a helper method that owns its data, the helper needs `+ use<>` on edition
+2024, where `impl Stream` otherwise borrows `&self`:
+
+```rust
+fn helper(&self) -> impl Stream<Item = RustResult<u32>> + use<> { /* ... */ }
+```
+
 ## Run-time errors
+
+### You must install or update .NET to run this application
+
+The app targets an older .NET than the one installed, for example `net10.0` with only the .NET 11 SDK. Set
+`<TargetFramework>` to the version you have (`dotnet --list-runtimes`), or install the missing runtime.
 
 ### DllNotFoundException
 
@@ -140,7 +158,7 @@ does not work on Linux and macOS: the native side reads the process environment 
 Panics caught inside exported calls are not printed: taskferry's panic hook records them silently. Set
 `TASKFERRY_PANIC_STDERR=1` to print them as well. If they print anyway and `RustLocation` is null, the application
 installed its own panic hook after taskferry's first call, which replaced taskferry's; call
-`taskferry_core::panic::install_panic_hook()` after installing yours ([BUGS.md](BUGS.md), B16). Panics outside
+`taskferry::panic::install_panic_hook()` after installing yours ([BUGS.md](BUGS.md), B16). Panics outside
 exported calls go to the previous hook as before.
 
 ### RustFfiException with Code == Aborted
