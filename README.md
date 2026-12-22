@@ -16,7 +16,7 @@ Annotate Rust with `#[dotnet_export]`; a Roslyn source generator emits the C# bi
 compile time. No hand-written P/Invoke, no serialization, no runtime reflection.
 
 ```sh
-cargo add taskferry                     # Rust side
+cargo add taskferry futures             # Rust side
 dotnet add package Taskferry.Runtime    # .NET side
 ```
 
@@ -58,41 +58,68 @@ Rust error (expected, invalid tokenizer JSON): expected ident at line 1 column 2
 
 ## Example
 
-Rust:
+Rust (`src/lib.rs` of a `cdylib` crate named `my-engine`):
 
+<!-- docs-check: my-engine/src/lib.rs -->
 ```rust
-use futures::Stream;
-use taskferry_core::RustResult;
-use taskferry_macros::dotnet_export;
+use futures::{stream, Stream};
+use taskferry::{dotnet_export, RustResult};
 
 #[dotnet_export]
-pub struct TokenizerEngine { /* state owned on the Rust heap */ }
+pub struct Scaler {
+    factor: u32,
+}
 
 #[dotnet_export]
-impl TokenizerEngine {
-    pub fn new(vocab_json: &[u8]) -> RustResult<Self> { /* ... */ }
+impl Scaler {
+    /// Becomes the static factory `Scaler.Create(uint factor)`.
+    pub fn new(factor: u32) -> Self {
+        Scaler { factor }
+    }
 
-    /// Tokenizing is CPU-bound, so it runs on Tokio's blocking pool (and `text` is copied once).
-    /// Without `blocking`, `text` would be pinned .NET memory, not copied. The Vec is handed over without a copy.
-    #[taskferry(blocking)]
-    pub async fn encode_async(&self, text: &[u8]) -> RustResult<Vec<u32>> { /* ... */ }
+    /// Becomes `ValueTask<IMemoryOwner<uint>> ScaleAsync(ReadOnlyMemory<uint> input, CancellationToken ct = default)`.
+    /// `input` is pinned .NET memory (not copied); the returned Vec is handed over without a copy.
+    /// This body never awaits, so it completes inline on the calling thread; a body that awaits pending work
+    /// continues on Tokio, and a CPU-heavy one should be marked `#[taskferry(blocking)]`.
+    pub async fn scale_async(&self, input: &[u32]) -> RustResult<Vec<u32>> {
+        Ok(input.iter().map(|x| x * self.factor).collect())
+    }
 
-    /// Pulled one item at a time by `await foreach`. (`prompt` is copied: owned parameters always are.)
-    pub fn stream_tokens(&self, prompt: String) -> impl Stream<Item = RustResult<u32>> { /* ... */ }
+    /// Becomes `IAsyncEnumerable<uint> Multiples(uint count, CancellationToken ct = default)`.
+    pub fn multiples(&self, count: u32) -> impl Stream<Item = RustResult<u32>> {
+        let factor = self.factor;
+        stream::iter((1..=count).map(move |i| Ok(i * factor)))
+    }
+
+    /// Becomes `string Describe()`. The string is copied into a .NET string.
+    pub fn describe(&self) -> String {
+        format!("multiplies by {}", self.factor)
+    }
 }
 ```
 
-Generated C# API:
+C# (`Program.cs`), calling the generated `Scaler` class:
 
+<!-- docs-check: MyApp/Program.cs -->
 ```csharp
-using var engine = TokenizerEngine.Create(vocabBytes);
+using System.Buffers;
+using MyEngine;   // the cdylib name, in PascalCase
 
-using IMemoryOwner<uint> tokens = await engine.EncodeAsync(inputMemory, cancellationToken);
-ReadOnlySpan<uint> ids = tokens.Memory.Span;       // Rust's buffer, not a copy
+using var scaler = Scaler.Create(3);
+Console.WriteLine(scaler.Describe());
 
-await foreach (uint token in engine.StreamTokens("Hello world", cancellationToken))
-    Console.WriteLine(token);                       // breaking out drops the Rust stream
+uint[] input = [1, 2, 3];
+using (IMemoryOwner<uint> result = await scaler.ScaleAsync(input))
+{
+    Console.WriteLine(string.Join(", ", result.Memory.ToArray()));   // 3, 6, 9
+}
+
+await foreach (uint m in scaler.Multiples(3))
+    Console.WriteLine(m);
 ```
+
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) builds this example from scratch in five minutes: the
+commands, the two lines for `Cargo.toml` and the project file. CI follows it too (`scripts/check-docs.sh`).
 
 ## How it works
 
@@ -234,7 +261,7 @@ and callbacks inside records, `Option` or return types.
 ## Callbacks
 
 ```rust
-use taskferry_core::{Callback, RustResult};
+use taskferry::{dotnet_export, Callback, RustResult};
 
 #[dotnet_export]
 impl Ops {
@@ -261,7 +288,7 @@ a `Callback` from any thread; the .NET delegate is released when the last clone 
 ### Callbacks that return a value: `Func<A, R>`
 
 ```rust
-use taskferry_core::{Func, RustResult};
+use taskferry::{dotnet_export, Func, RustResult};
 
 #[dotnet_export]
 impl Ops {
@@ -308,7 +335,7 @@ How outcomes reach .NET:
 
 `RustLocation` is the panic's `file:line:col`. `RustBacktrace` is set only when capture is on:
 `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
-`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry_core::panic::set_backtrace_capture`).
+`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry::panic::set_backtrace_capture`).
 `ToString()` appends both. Caught panics are not printed to stderr; `TASKFERRY_PANIC_STDERR=1` prints them as
 well. The environment variables must be set before the process starts: .NET's
 `Environment.SetEnvironmentVariable` does not reach the native environment on Linux and macOS.
@@ -317,7 +344,7 @@ well. The environment variables must be set before the process starts: .NET's
 
 The Tokio runtime can be sized before the first call, from .NET with
 `NativeMethods.Library.ConfigureRuntime(new RustRuntimeOptions { WorkerThreads = 4 })`, from Rust with
-`taskferry_core::runtime::configure(|builder| ..)`, or with `TASKFERRY_WORKER_THREADS` /
+`taskferry::runtime::configure(|builder| ..)`, or with `TASKFERRY_WORKER_THREADS` /
 `TASKFERRY_MAX_BLOCKING_THREADS`. `RustDiagnostics` reports live handles, buffers and cancel cells, the call
 context pool (`PoolStats`, sized by `RustTaskBridge.MaxPooledContexts` or `TASKFERRY_MAX_POOLED_CONTEXTS`), and,
 when `TrackLeaks` (or `TASKFERRY_TRACK_LEAKS=1`) is on, raises `LeakDetected` with the creation stack trace of

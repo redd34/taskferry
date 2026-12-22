@@ -112,6 +112,7 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+            10.0.x
       - name: cargo build (bindings manifest + native library)
         run: cargo build --release --locked -p taskferry-example
       - name: Pack Taskferry.Generator and Taskferry.Runtime
@@ -122,6 +123,9 @@ jobs:
       - name: Check Taskferry.Runtime depends on Taskferry.Generator
         if: runner.os == 'Linux'
         run: unzip -p "$FEED"/Taskferry.Runtime.*.nupkg Taskferry.Runtime.nuspec | grep -q 'dependency id="Taskferry.Generator"'
+      - name: Build and run the README / getting-started example from scratch
+        if: runner.os == 'Linux'
+        run: ./scripts/check-docs.sh
       - name: Build and run samples/QuickStart from the packages
         run: |
           props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")

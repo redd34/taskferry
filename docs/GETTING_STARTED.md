@@ -1,7 +1,7 @@
 # Getting started: your own crate in five minutes
 
 This walks through a new Rust crate exported to a new .NET console app. You need Rust (stable, 1.85 or
-newer) and the .NET 8 or 9 SDK. For the sample that ships with the repository, see the README's quick start.
+newer) and the .NET 10 SDK or newer. For the sample that ships with the repository, see the README's quick start.
 
 ```text
 my-engine/        Rust cdylib with #[dotnet_export]
@@ -11,36 +11,25 @@ MyApp/            .NET console app that calls it
 ## 1. The Rust crate
 
 ```sh
-cargo new --lib my-engine
+cargo new --lib my-engine && cd my-engine
+cargo add taskferry futures
 ```
 
-`my-engine/Cargo.toml`:
+Add this to `my-engine/Cargo.toml`, so that cargo builds a C-ABI dynamic library (`.so` / `.dylib` / `.dll`)
+that .NET can load:
 
+<!-- docs-check: my-engine/Cargo.toml -->
 ```toml
-[package]
-name = "my-engine"
-version = "0.1.0"
-edition = "2021"
-
 [lib]
-# A C-ABI dynamic library (.so / .dylib / .dll) that .NET loads.
 crate-type = ["cdylib"]
-
-[dependencies]
-taskferry-core = "0.1"
-taskferry-macros = "0.1"
 ```
 
-Alternatively depend only on the facade crate `taskferry = "0.1"` and write `use taskferry::{dotnet_export,
-RustResult};` (the macro detects which crate you depend on). Before the crates are on crates.io, use git
-dependencies instead: `taskferry-core = { git = "https://github.com/redd34/taskferry" }` (same for
-`taskferry-macros`).
+Replace `my-engine/src/lib.rs` with:
 
-`my-engine/src/lib.rs`:
-
+<!-- docs-check: my-engine/src/lib.rs -->
 ```rust
-use taskferry_core::RustResult;
-use taskferry_macros::dotnet_export;
+use futures::{stream, Stream};
+use taskferry::{dotnet_export, RustResult};
 
 #[dotnet_export]
 pub struct Scaler {
@@ -62,6 +51,12 @@ impl Scaler {
         Ok(input.iter().map(|x| x * self.factor).collect())
     }
 
+    /// Becomes `IAsyncEnumerable<uint> Multiples(uint count, CancellationToken ct = default)`.
+    pub fn multiples(&self, count: u32) -> impl Stream<Item = RustResult<u32>> {
+        let factor = self.factor;
+        stream::iter((1..=count).map(move |i| Ok(i * factor)))
+    }
+
     /// Becomes `string Describe()`. The string is copied into a .NET string.
     pub fn describe(&self) -> String {
         format!("multiplies by {}", self.factor)
@@ -69,11 +64,12 @@ impl Scaler {
 }
 ```
 
+A stream must own its data: copy or clone what it needs out of `self`, as `multiples` does with `factor`.
 Exported structs must be `Send + Sync + 'static`. The supported parameter and return types are listed in the
 [README](../README.md#supported-types).
 
 ```sh
-cd my-engine && cargo build --release
+cargo build --release
 ```
 
 This writes the native library and the bindings manifest next to it, in `my-engine/target/release/`
@@ -82,16 +78,17 @@ This writes the native library and the bindings manifest next to it, in `my-engi
 ## 2. The .NET app
 
 ```sh
-dotnet new console -o MyApp
+cd .. && dotnet new console -o MyApp
 ```
 
 `MyApp/MyApp.csproj`:
 
+<!-- docs-check: MyApp/MyApp.csproj -->
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- The cargo target directory of my-engine. This one property wires everything up. -->
@@ -119,6 +116,7 @@ MSBuild properties you can set:
 
 `MyApp/Program.cs`:
 
+<!-- docs-check: MyApp/Program.cs -->
 ```csharp
 using System.Buffers;
 using MyEngine;   // the cdylib name, in PascalCase
@@ -131,10 +129,24 @@ using (IMemoryOwner<uint> result = await scaler.ScaleAsync(input))
 {
     Console.WriteLine(string.Join(", ", result.Memory.ToArray()));   // 3, 6, 9
 }
+
+await foreach (uint m in scaler.Multiples(3))
+    Console.WriteLine(m);
 ```
 
 ```sh
 cd MyApp && dotnet run
+```
+
+It prints:
+
+<!-- docs-check: expected-output -->
+```text
+multiplies by 3
+3, 6, 9
+3
+6
+9
 ```
 
 The build copies the native library next to the app; `dotnet publish -p:PublishAot=true -r <rid>` works too.

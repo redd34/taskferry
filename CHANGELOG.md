@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - Exported stream methods taking `&self` now compile in edition 2024 crates.
 
+### Documentation
+
+- README and getting-started example now use the `taskferry` crate alone and are built in CI.
+
 ## [0.1.0] - 2026-12-11
 
 First public release. Put `#[dotnet_export]` on Rust structs, impl blocks and functions; the

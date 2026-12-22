@@ -15,6 +15,7 @@ Thanks for helping. Bug reports with a minimal reproduction are as valuable as c
 ```sh
 ./scripts/verify.sh            # cargo build + test, dotnet build + test (net8.0, net9.0), sample, NativeAOT (net8.0, net9.0)
 SKIP_AOT=1 ./scripts/verify.sh # skip the slow NativeAOT publish
+./scripts/check-docs.sh        # builds and runs the README / GETTING_STARTED example from scratch
 ./scripts/bench.sh             # BenchmarkDotNet suite (Release); extra args go to BenchmarkDotNet
 ./scripts/miri.sh              # Miri over taskferry-core (needs: rustup toolchain install nightly --component miri)
 ./scripts/asan.sh              # .NET suite against an AddressSanitizer build (nightly; Linux / macOS)
@@ -46,6 +47,8 @@ delete `samples/QuickStart/obj` before switching back to project references.)
 
 ## Guidelines
 
+- The example in `README.md` and `docs/GETTING_STARTED.md` is the same code in both files, and `check-docs.sh`
+  runs it. Keep the `<!-- docs-check: .. -->` comment directly above each tested block.
 - Every `unsafe` block, in Rust and C#, has a `// SAFETY:` comment that argues pointer validity, alignment and
   lifetime.
 - A struct crossing the boundary is `#[repr(C)]` in Rust and `[StructLayout(LayoutKind.Sequential)]` in C#, with
