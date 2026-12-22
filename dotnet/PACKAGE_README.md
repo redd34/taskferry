@@ -41,7 +41,7 @@ returned `ValueTask` must be awaited once.
 - Getting started (your own crate in five minutes): https://github.com/redd34/taskferry/blob/main/docs/GETTING_STARTED.md
 - Shipping the native library in your own NuGet package: https://github.com/redd34/taskferry/blob/main/docs/PACKAGING.md
 - Runtime configuration, diagnostics and leak tracking: https://github.com/redd34/taskferry/blob/main/docs/CONFIGURATION.md
-- Troubleshooting (TASKFERRY001/002/003, TFY001–TFY007, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
+- Troubleshooting (TASKFERRY001/002/003, TFY001–TFY009, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
 - Supported types and design: https://github.com/redd34/taskferry#readme
 - Changelog: https://github.com/redd34/taskferry/blob/main/CHANGELOG.md
 - Known issues: https://github.com/redd34/taskferry/blob/main/docs/BUGS.md

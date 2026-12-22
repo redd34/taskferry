@@ -14,7 +14,8 @@ Start in an empty folder, outside the taskferry repository and any other Cargo w
 the crate to that workspace and builds into its `target` folder.
 
 ```sh
-cargo new --lib my-engine && cd my-engine
+cargo new --lib my-engine
+cd my-engine
 cargo add taskferry futures
 ```
 
@@ -82,7 +83,8 @@ This writes the native library and the bindings manifest next to it, in `my-engi
 ## 2. The .NET app
 
 ```sh
-cd .. && dotnet new console -o MyApp
+cd ..
+dotnet new console -o MyApp
 ```
 
 `MyApp/MyApp.csproj` (with the .NET 11 SDK, write `net11.0` instead of `net10.0`, unless you also have the .NET 10
@@ -140,7 +142,8 @@ await foreach (uint m in scaler.Multiples(3))
 ```
 
 ```sh
-cd MyApp && dotnet run
+cd MyApp
+dotnet run
 ```
 
 It prints:

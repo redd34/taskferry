@@ -64,11 +64,11 @@ The compiler reports "lifetime may not live long enough" (or E0700, E0716, E0597
 the macro adds `+ 'static` to the return type to say so. Clone or copy what the stream needs out of `self` before
 building it. Do not apply the compiler's suggestions to add `'_` or a `'static` reference.
 
-If the method returns the stream of a helper that owns its data, the helper needs `+ use<>` (borrow nothing) on edition
-2024, where `impl Stream` otherwise borrows `&self`:
+If the method returns the stream of a helper that owns its data, the helper needs `+ 'static` on edition 2024, where
+`impl Stream` otherwise borrows `&self`:
 
 ```rust
-fn helper(&self) -> impl Stream<Item = RustResult<u32>> + use<> { /* ... */ }
+fn helper(&self) -> impl Stream<Item = RustResult<u32>> + 'static { /* ... */ }
 ```
 
 ## Run-time errors
@@ -158,8 +158,9 @@ does not work on Linux and macOS: the native side reads the process environment 
 
 Panics caught inside exported calls are not printed: taskferry's panic hook records them silently. Set
 `TASKFERRY_PANIC_STDERR=1` to print them as well. If they print anyway and `RustLocation` is null, the application
-installed its own panic hook after taskferry's first call, which replaced taskferry's. Install yours before the first
-exported call (taskferry chains to it), or keep the hook that `std::panic::take_hook()` returns and call it from yours
+installed its own panic hook after taskferry's first call, which replaced taskferry's. Keep the hook that
+`std::panic::take_hook()` returns and call it from yours. Installing yours first also works (taskferry chains to it),
+but not from a `#[dotnet_export]` function: taskferry's hook is installed before its body runs
 ([BUGS.md](BUGS.md), B16). Panics outside exported calls go to the previous hook as before.
 
 ### RustFfiException with Code == Aborted

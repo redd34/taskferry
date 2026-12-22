@@ -26,7 +26,7 @@ by you, not automatically. The full steps are in [CONTRIBUTING.md](../CONTRIBUTI
    crates.io only allows trusted publishing once a crate exists, so the very first release uses the token
    fallback (`CRATES_IO_TRUSTED_PUBLISHING=false` plus an environment secret `CARGO_REGISTRY_TOKEN`, removed
    afterwards).
-2. Bump the version in `Cargo.toml` and `Directory.Build.props`, move the CHANGELOG entries, merge to `main`.
+2. Bump the versions and refresh the lock files as listed there, move the CHANGELOG entries, merge to `main`.
 3. Push a tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 The release workflow checks that the tag matches both versions, runs the full verification, then
@@ -110,7 +110,8 @@ Availability checked against the live registries on 2026-11-26:
 | Tether (considered) | taken | taken; also a cryptocurrency brand |
 | Causeway (considered) | reserved by another project | free |
 
-Names are not reserved until something is published under them (step 1.5).
+Names are not reserved until something is published under them (step 1.5). Since 0.1.0 all of the Taskferry names
+above are, except the bare NuGet id `Taskferry`.
 
 ## 6. Engineering deliverables for this plan
 

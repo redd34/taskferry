@@ -31,7 +31,7 @@ use crate::elements::FfiField;
 use crate::memory::FfiReadOnlySlice;
 
 /// `call(state, args, ret, error) -> status`: invokes the `Func` delegate behind `state`
-/// (see the [module docs](self)).
+/// (protocol: the comment at the top of `callback/func.rs`).
 pub type FuncCallFn = unsafe extern "C" fn(
     state: *mut c_void,
     args: *const c_void,

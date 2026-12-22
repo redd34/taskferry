@@ -70,7 +70,7 @@ impl Source {
     }
 
     /// As docs/TROUBLESHOOTING.md says to write it.
-    fn owning_helper(&self) -> impl Stream<Item = RustResult<u32>> + use<> {
+    fn owning_helper(&self) -> impl Stream<Item = RustResult<u32>> + 'static {
         stream::iter(self.items.clone()).map(Ok)
     }
 

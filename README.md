@@ -45,7 +45,8 @@ dotnet add package Taskferry.Runtime    # .NET side
 Requires Rust 1.85 or newer and the .NET 10 SDK or newer (the libraries also run on .NET 8 and 9).
 
 ```sh
-git clone https://github.com/redd34/taskferry && cd taskferry
+git clone https://github.com/redd34/taskferry
+cd taskferry
 cargo build --release
 dotnet run --project samples/QuickStart -f net10.0   # or -f net11.0 with the .NET 11 SDK
 ```
@@ -119,7 +120,8 @@ await foreach (uint m in scaler.Multiples(3))
 ```
 
 [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) builds this example from scratch in five minutes: the
-commands, the two lines for `Cargo.toml` and the project file. CI follows it too (`scripts/check-docs.sh`).
+commands, the two lines for `Cargo.toml` and the project file. CI builds and runs the same code
+(`scripts/check-docs.sh`).
 
 ## How it works
 
@@ -358,6 +360,8 @@ every `IMemoryOwner<T>` that was garbage collected without `Dispose`. Details:
 ./scripts/bench.sh             # BenchmarkDotNet suite
 ```
 
+These need the .NET 11 SDK and older runtimes: see [CONTRIBUTING.md](CONTRIBUTING.md#prerequisites).
+
 Deeper checks, run in CI by `.github/workflows/assurance.yml` and locally by `./scripts/miri.sh` and
 `./scripts/asan.sh`: Miri over `taskferry-core`'s tests (also as 32-bit targets), the .NET suite against an
 AddressSanitizer build of the example library, and a win-x86 job. See [docs/ASSURANCE.md](docs/ASSURANCE.md).
@@ -485,7 +489,7 @@ results and the method are in [docs/SHOWCASE.md](docs/SHOWCASE.md); run it with 
   each platform, so its users need no Rust toolchain.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): Tokio runtime settings, the call context pool, diagnostics
   and leak tracking.
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): build warnings (TASKFERRY001/002/003, TFY001–TFY007),
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): build warnings (TASKFERRY001/002/003, TFY001–TFY009),
   `DllNotFoundException`, `EntryPointNotFoundException`, ABI mismatches, stale bindings.
 
 Versions: the crates and the NuGet packages share one version number; use the same version of each.

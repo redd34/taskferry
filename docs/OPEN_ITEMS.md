@@ -17,7 +17,7 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
   still have no automated test.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
-  provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with two
+  provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with three
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
   `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 84/84, no reports). CI: `.github/workflows/assurance.yml` (pull
   requests, weekly, on demand). Open: Miri ignores
@@ -29,8 +29,7 @@ Status of the four phases and the deliberate deviations from the original spec a
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
   (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
   constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool` slice /
-  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
-  objects in callbacks.
+  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects in the places F8 lists.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
@@ -110,7 +109,6 @@ Done in `wave4-dotnet`:
 
 - **P1 — Publish the NuGet packages.** Done: 0.1.0 released on 2026-12-15 through
   `.github/workflows/release.yml` (`Taskferry.Runtime`, `Taskferry.Generator`; nuget.org trusted publishing).
-  Remaining: a package icon (issue #7).
 - **P2 — Publish to crates.io.** Done: `taskferry`, `taskferry-core`, `taskferry-macros` 0.1.0 published by the
   same run, with a token (`CRATES_IO_TRUSTED_PUBLISHING=false`). Remaining: add a trusted publisher for each
   crate, then remove that variable and the `CARGO_REGISTRY_TOKEN` secret.

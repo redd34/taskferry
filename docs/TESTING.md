@@ -61,7 +61,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (72)
+## Rust unit tests (73)
 
 | Test | Verifies |
 |---|---|
@@ -75,12 +75,18 @@ The key tests were checked to fail when the property they protect is removed (do
 | `memory::slice_tests::object_vec_releases_the_handles_left_in_it` | `Vec<Arc<T>>` returns: freeing the slice releases the handles .NET did not take over (zeroed slots) |
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
+| `elements::tests::bool_accepts_only_zero_and_one` | Bytes other than 0 / 1 are rejected as `bool` elements |
+| `elements::tests::misaligned_slices_are_copied_aligned_and_still_validated` | Misaligned slices, as 32-bit .NET can pass them, are copied to aligned memory and validated |
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
 | `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
 | `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
+| `callback::func::tests::values_errors_and_strings` | `Func` calls: values, strings, a .NET exception, an invalid `bool` |
+| `callback::func::tests::lone_surrogates_become_replacement_characters` | Lone UTF-16 surrogates in a string from .NET become U+FFFD |
+| `callback::func::tests::string_sink_layout` | `FfiStringSink` layout (mirrored by `FuncCallbackTests.LayoutParity`) |
 | `panic::tests::catch_sync_runs_inside_the_tokio_context` | Sync methods can use `tokio::spawn` (R1) |
 | `panic::tests::catch_sync_converts_panics` | A sync panic becomes a panic error |
 | `panic::tests::caught_panics_carry_their_location` | The panic location reaches the error (B4) |
+| `panic::tests::backtrace_capture_can_be_reset_to_the_environment_default` | Backtrace capture turned on, off and back to the environment default |
 | `panic::tests::a_panic_the_body_catches_itself_leaves_nothing_behind` | A panic the body catches itself leaves no captured location behind |
 | `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics` | Child process: shim panics are silent, other panics reach the previous hook (B4) |
 | `panic::tests::hook_prints_shim_panics_when_asked_and_captures_backtraces` | Child process: `TASKFERRY_PANIC_STDERR=1`, `TASKFERRY_BACKTRACE` |
@@ -119,14 +125,22 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
 | `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
+| `codegen_meta::tests::func_schemas` | Manifest type strings of `Func<A, R>` parameters |
+| `parser::tests::make_stream_static_only_where_needed` | `+ 'static` is added only to `&self` streams with no lifetime or `use<..>` bound (B29) |
 | `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
 | `callback_ops::tests::callback_arg_layouts` | Callback argument struct layouts (mirrored by `CallbackTests.LayoutParity`) |
 | `callback_ops::tests::pixel_layout` | A record holding an enum (mirrored by `PixelLayoutParity`) |
 | `callback_ops::tests::pixels_with_invalid_shapes_are_rejected` | Enum fields inside records are validated |
+| `func_callback_ops::tests::func_layouts` | Layouts of the tuples passed to `Func` |
+| `edge_ops::tests::switch_layout` | Layout of a record with `bool` fields |
+| `edge_ops::tests::bool_fields_other_than_zero_or_one_are_rejected` | Bytes other than 0 / 1 are rejected as `bool` fields |
 | `hf_tokenizer::tests::batch_matches_single_encodes` | `encode_batch` gives the same ids as per-text encodes |
 | `hf_tokenizer::tests::batch_of_nothing_is_empty` | Empty batch |
 | `hf_tokenizer::tests::batch_rejects_bad_ends_and_utf8` | Bad end offsets and invalid UTF-8 are errors |
+
+`verify.sh` also compiles the edition 2024 fixture, `tests/edition2024`: exported streams (B29) and the macro's run-pass
+tests.
 
 ## Rust integration tests (3)
 
@@ -429,7 +443,7 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | Check | Where | Result |
 |---|---|---|
 | `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 (`wave4-hotpath`) | Pass (core: 46 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
-| Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
+| Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the three `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
 | CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |

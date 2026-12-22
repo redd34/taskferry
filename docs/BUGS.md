@@ -70,8 +70,9 @@ callback.
 ### B16 — A panic hook installed after taskferry's replaces it
 taskferry installs its panic hook (chained to the previous one) on the first exported call. A hook the
 application installs later replaces it: panics inside exported calls print to stderr again and carry no
-`RustLocation` / `RustBacktrace`. **Workaround:** install your hook before the first
-exported call (taskferry chains to it), or keep the hook that `std::panic::take_hook()` returns and call it from yours. Related details:
+`RustLocation` / `RustBacktrace`. **Workaround:** keep the hook that `std::panic::take_hook()` returns and call it
+from yours. Installing yours first also works (taskferry chains to it), but not from a `#[dotnet_export]` function:
+taskferry's hook is installed before its body runs. Related details:
 - A panic that user code catches itself (its own `catch_unwind`) inside an exported call is also kept off
   stderr.
 - If the very first exported call ever happens while the thread is already panicking (during an unwind),

@@ -30,7 +30,8 @@ Windows (x64). CI also runs:
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo +1.85 check -p taskferry-core -p taskferry-macros -p taskferry --all-targets   # MSRV
+cargo +1.85 check --locked -p taskferry-core -p taskferry-macros -p taskferry   # MSRV, libraries only
+cargo +1.85 test --locked -p taskferry-core
 ```
 
 and builds `samples/QuickStart` from the packed NuGet packages:
@@ -61,8 +62,8 @@ delete `samples/QuickStart/obj` before switching back to project references.)
 The version lives in two places that must agree: `[workspace.package] version` (and the internal
 `[workspace.dependencies]` versions) in `Cargo.toml`, and `<Version>` in `Directory.Build.props`.
 
-1. Bump both, and the `Taskferry.Runtime` version in `docs/GETTING_STARTED.md`, `docs/PACKAGING.md` and
-   `dotnet/PACKAGE_README.md`. Refresh both lock files, `Cargo.lock` and `tests/edition2024/Cargo.lock`
+1. Bump both, the `Taskferry.Runtime` version in `docs/GETTING_STARTED.md`, `docs/PACKAGING.md` and
+   `dotnet/PACKAGE_README.md`, and the "x.y.z is out" line in `README.md`. Refresh both lock files, `Cargo.lock` and `tests/edition2024/Cargo.lock`
    (`cargo check`, and again with `--manifest-path tests/edition2024/Cargo.toml`). Move the CHANGELOG "Unreleased"
    entries under a `## [x.y.z] - date` heading, merge to `main`. The release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
 2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.

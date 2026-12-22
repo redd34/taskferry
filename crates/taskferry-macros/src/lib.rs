@@ -8,6 +8,9 @@
 //! * A fieldless enum with an explicit integer `#[repr]` becomes a C# `enum`.
 //! * A free `fn` becomes a static method of a C# static class.
 //!
+//! An exported stream must own its data. A `&self` method returning `impl Stream<..>` gets a
+//! `+ 'static` bound, unless its return type already has a lifetime or `use<..>` bound.
+//!
 //! Arguments:
 //!
 //! * `library = "name"` (structs, records, enums, functions): the native library .NET loads
