@@ -11,14 +11,19 @@ GUIDE=docs/GETTING_STARTED.md
 
 die() { echo "check-docs: $*" >&2; exit 1; }
 
-# Outside the repository: inside it, `cargo new` would add the crate to this workspace, and MSBuild would pick up
-# Directory.Build.props.
+# Outside this repository and any other Cargo workspace: inside one, `cargo new` would add the crate to it, and here
+# MSBuild would pick up Directory.Build.props.
 NEW_DIR=$(mktemp -d) || die "mktemp failed"
 [ -n "$NEW_DIR" ] && [ -d "$NEW_DIR" ] || die "mktemp returned no folder"
 WORK=$(cd "$NEW_DIR" && pwd -P)
-case $WORK/ in
-  "$(pwd -P)"/*) rmdir "$NEW_DIR"; die "the temporary folder is inside the repository (TMPDIR?); the example must be built outside it" ;;
-esac
+dir=$WORK
+while dir=$(dirname "$dir"); do
+  if [ -e "$dir/Cargo.toml" ]; then
+    rmdir "$NEW_DIR"
+    die "the temporary folder $NEW_DIR is inside the Cargo package or workspace $dir; point TMPDIR elsewhere"
+  fi
+  case $dir in / | . | ?:) break ;; esac
+done
 # Only from here on is WORK known to be a new folder of ours that may be deleted.
 CARGO_PID=
 cleanup() {

@@ -1,14 +1,18 @@
-error[E0700]: hidden type for `impl Stream<Item = Result<u32, RustError>>` captures lifetime that does not appear in bounds
+error: lifetime may not live long enough
   --> tests/ui/self_borrowing_stream_inferred.rs:13:9
    |
 12 |     pub fn items(&self) -> impl Stream<Item = RustResult<u32>> {
-   |                  -----     ---- opaque type defined here
-   |                  |
-   |                  hidden type `futures::stream::Iter<std::iter::Map<std::slice::Iter<'_, u32>, {closure@$DIR/tests/ui/self_borrowing_stream_inferred.rs:13:44: 13:47}>>` captures the anonymous lifetime defined here
+   |                  - let's call the lifetime of this reference `'1`
 13 |         stream::iter(self.items.iter().map(|x| Ok(*x)))
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'static`
    |
-help: add `'_` to the `use<...>` bound to explicitly capture it
+help: consider changing `impl Stream<Item = Result<u32, RustError>> + 'static`'s explicit `'static` bound to the lifetime of argument `self`
    |
-12 |     pub fn items(&self) -> imp'_l Stream<Item = RustResult<u32>> {
-   |                               ++
+12 -     pub fn items(&self) -> impl Stream<Item = RustResult<u32>> {
+12 +     pub fn items(&self) -> '_ Stream<Item = RustResult<u32>> {
+   |
+help: alternatively, add an explicit `'static` bound to this reference
+   |
+12 -     pub fn items(&self) -> impl Stream<Item = RustResult<u32>> {
+12 +     pub fn items(&'static Source) -> impl Stream<Item = RustResult<u32>> {
+   |

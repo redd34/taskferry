@@ -1,8 +1,10 @@
 //! On edition 2024 a returned `impl Stream` captures the `&self` lifetime unless it says otherwise.
 //! Exported streams must not borrow `self`; methods that are not exported may.
 
-// The macro must not add `use<>` where there is no lifetime to exclude.
+// The macro must not add captures the user could not see.
 #![deny(impl_trait_redundant_captures)]
+// Some signatures below leave a trait's lifetime parameter out on purpose.
+#![allow(mismatched_lifetime_syntaxes)]
 
 use std::sync::Arc;
 
@@ -13,6 +15,14 @@ use taskferry_macros::dotnet_export;
 /// A bound that names a lifetime but does not borrow from it.
 pub trait Tagged<'a>: 'static {}
 impl<T: 'static> Tagged<'_> for T {}
+
+pub trait Loose<'a> {}
+impl<T> Loose<'_> for T {}
+
+pub mod own {
+    pub trait Stream<'a>: futures::Stream + Send + 'static {}
+    impl<T: futures::Stream + Send + 'static> Stream<'_> for T {}
+}
 
 #[dotnet_export]
 pub fn free(n: u32) -> impl Stream<Item = RustResult<u32>> {
@@ -43,6 +53,24 @@ impl Source {
     }
 
     pub fn tagged_elided(&self) -> impl Stream<Item = RustResult<u32>> + Send + Tagged {
+        stream::iter(self.items.clone()).map(Ok)
+    }
+
+    pub fn higher_ranked(&self) -> impl Stream<Item = RustResult<u32>> + for<'a> Loose<'a> {
+        stream::iter(self.items.clone()).map(Ok)
+    }
+
+    /// The caller's own trait, which happens to be called `Stream`.
+    pub fn own_trait(&self) -> impl own::Stream<Item = RustResult<u32>> {
+        stream::iter(self.items.clone()).map(Ok)
+    }
+
+    pub fn from_helper(&self) -> impl Stream<Item = RustResult<u32>> {
+        self.owning_helper()
+    }
+
+    /// As docs/TROUBLESHOOTING.md says to write it.
+    fn owning_helper(&self) -> impl Stream<Item = RustResult<u32>> + use<> {
         stream::iter(self.items.clone()).map(Ok)
     }
 

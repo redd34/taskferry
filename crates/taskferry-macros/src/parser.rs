@@ -1036,15 +1036,14 @@ fn stream_item(ty: &Type) -> Option<&Type> {
     })
 }
 
-/// Adds `+ use<>` to the `impl Stream<..>` a `&self` method returns, so that it does not capture
-/// `&self`. The shim boxes the stream as `'static`, but on edition 2024 an `impl Trait` return
-/// type captures every lifetime in scope unless told otherwise. A stream that really borrows
-/// `self` is then an error (E0700) on the user's own method.
+/// Adds `+ 'static` to the `impl Stream<..>` a `&self` method returns. The shim boxes the stream
+/// as `'static`, but on edition 2024 an `impl Trait` return type captures the lifetime of
+/// `&self`, and only its bounds can say that the stream does not borrow from it. A stream that
+/// does is then an error on the user's own method.
 ///
-/// `use<>` is an error next to a bound that mentions a lifetime, and the macro cannot see whether
-/// another trait has an elided lifetime parameter. So a return type with any bound other than
-/// `Stream` and the auto traits (a lifetime, `use<..>`, `Tagged`) is left as the user wrote it.
-pub fn pin_stream_captures(sig: &mut Signature) {
+/// Not `use<>`: that is an error next to a bound that mentions a lifetime, and the macro cannot
+/// see whether a trait has an elided lifetime parameter.
+pub fn make_stream_static(sig: &mut Signature) {
     let borrows_self = matches!(
         sig.inputs.first(),
         Some(FnArg::Receiver(r)) if matches!(*r.ty, Type::Reference(_))
@@ -1060,16 +1059,13 @@ pub fn pin_stream_captures(sig: &mut Signature) {
     let Type::ImplTrait(it) = &mut **ty else {
         return;
     };
-    let no_lifetimes = |bound: &TypeParamBound| match bound {
-        TypeParamBound::Trait(t) => t.path.segments.last().is_some_and(|s| {
-            ["Stream", "Send", "Sync", "Unpin"]
-                .iter()
-                .any(|n| s.ident == n)
-        }),
-        _ => false,
-    };
-    if it.bounds.iter().all(no_lifetimes) {
-        it.bounds.push(parse_quote_spanned!(span=> use<>));
+    // A lifetime or `use<..>` bound the user wrote is left alone.
+    if it
+        .bounds
+        .iter()
+        .all(|b| matches!(b, TypeParamBound::Trait(_)))
+    {
+        it.bounds.push(parse_quote_spanned!(span=> 'static));
     }
 }
 
@@ -1096,11 +1092,11 @@ mod tests {
     use quote::ToTokens;
 
     #[test]
-    fn pin_stream_captures_only_where_needed() {
+    fn make_stream_static_only_where_needed() {
         let plain = "-> impl Stream<Item = RustResult<u32>>";
-        // (parameters, return type, whether `+ use<>` is added)
+        // (parameters, return type, whether `+ 'static` is added)
         let cases = [
-            // Nothing to exclude without a borrowed receiver.
+            // No lifetime to capture without a borrowed receiver.
             ("self: Arc<Self>", plain, false),
             ("n: u32", plain, false),
             ("self: &Self", plain, true),
@@ -1115,13 +1111,13 @@ mod tests {
                 "-> impl futures::Stream<Item = RustResult<u32>> + Unpin + Send + Sync",
                 true,
             ),
-            // `Tagged` may have an elided lifetime parameter, which `use<>` would contradict.
+            // Traits with a lifetime parameter, elided or not.
             (
                 "&self",
                 "-> impl Stream<Item = RustResult<u32>> + Tagged",
-                false,
+                true,
             ),
-            // The user already says something about lifetimes.
+            // The user already wrote a lifetime or `use<..>` bound.
             (
                 "&self",
                 "-> impl Stream<Item = RustResult<u32>> + Send + 'static",
@@ -1140,7 +1136,7 @@ mod tests {
             (
                 "&self",
                 "-> impl Stream<Item = RustResult<u32>> + Tagged<'_>",
-                false,
+                true,
             ),
             ("&self", "-> RustResult<u32>", false),
             ("&self", "", false),
@@ -1150,9 +1146,9 @@ mod tests {
                 syn::parse_str(&format!("fn f({params}) {out}")).expect(out)
             };
             let mut actual = sig(output);
-            pin_stream_captures(&mut actual);
+            make_stream_static(&mut actual);
             let expected = if pinned {
-                sig(&format!("{output} + use<>"))
+                sig(&format!("{output} + 'static"))
             } else {
                 sig(output)
             };

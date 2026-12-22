@@ -100,7 +100,7 @@ fn misplaced(lit: &Option<LitStr>, message: &str) -> syn::Result<()> {
 }
 
 /// Parses `item`, strips helper attributes from it (so it can be re-emitted even on
-/// error) and returns the generated shims. Exported streams are kept from capturing `&self`.
+/// error) and returns the generated shims. Exported streams get a `'static` bound.
 fn expand(item: &mut Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream> {
     let result = shims(item, args);
     match item {
@@ -109,7 +109,7 @@ fn expand(item: &mut Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenS
                 if let ImplItem::Fn(f) = it {
                     // Before `strip_helpers` removes `#[taskferry(skip)]`.
                     if result.is_ok() && matches!(parser::exported(f), Ok(Some(_))) {
-                        parser::pin_stream_captures(&mut f.sig);
+                        parser::make_stream_static(&mut f.sig);
                     }
                     parser::strip_helpers(&mut f.attrs);
                 }

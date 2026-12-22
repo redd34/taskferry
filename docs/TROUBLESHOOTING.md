@@ -57,17 +57,14 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | TFY008 | error | An exported object (`#[dotnet_export]` struct) is used by value where only records / enums / primitives work: a by-value or `Option<T>` parameter, a slice / `Vec` parameter element, a record field, a callback argument, `Option<Vec<Arc<T>>>`. Objects are passed as `&T` / `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` and returned (also as stream items) as `T` / `Arc<T>` / `Option<Arc<T>>` / `Vec<Arc<T>>`. Only that member (or record) is skipped. Most of these also fail to compile in Rust first |
 | TFY009 | error | Two records / enums / structs of one native library share a name, even in different crates or namespaces (the message names each). Signatures name types by their bare Rust name, so neither type and no member using it is generated; rename all but one in Rust. Within one crate the macro already rejects this: "another #[dotnet_export] item in this crate is already named .." ([BUGS.md](BUGS.md), B21) |
 
-### E0700 or E0716 on an exported stream
+### An exported stream borrows `self`
 
-An exported stream must own its data: .NET may still be reading it after the object is disposed. Clone or copy what it
-needs out of `self` before building the stream. Do not apply the compiler's hint to add `'_` (also not through
-`cargo fix` or an editor quick fix, which would write `imp'_l`): a stream that borrows `self` cannot be exported.
+The compiler reports "lifetime may not live long enough" (or E0700, E0716, E0597) on a method that returns
+`impl Stream`. An exported stream must own its data, because .NET may still be reading it after the object is disposed;
+the macro adds `+ 'static` to the return type to say so. Clone or copy what the stream needs out of `self` before
+building it. Do not apply the compiler's suggestions to add `'_` or a `'static` reference.
 
-The macro adds `+ use<>` (borrow nothing) to exported `&self` methods returning `impl Stream`, alone or with `Send`,
-`Sync` or `Unpin`. With any other bound it leaves the signature alone; on edition 2024, add `+ use<>` yourself
-(`impl Stream<..> + MyTrait + use<>`), or `+ 'static` if `MyTrait` has a lifetime parameter.
-
-If the exported method returns the stream of a helper method that owns its data, the helper needs `+ use<>` on edition
+If the method returns the stream of a helper that owns its data, the helper needs `+ use<>` (borrow nothing) on edition
 2024, where `impl Stream` otherwise borrows `&self`:
 
 ```rust
@@ -161,9 +158,9 @@ does not work on Linux and macOS: the native side reads the process environment 
 
 Panics caught inside exported calls are not printed: taskferry's panic hook records them silently. Set
 `TASKFERRY_PANIC_STDERR=1` to print them as well. If they print anyway and `RustLocation` is null, the application
-installed its own panic hook after taskferry's first call, which replaced taskferry's; call
-`taskferry::panic::install_panic_hook()` after installing yours ([BUGS.md](BUGS.md), B16). Panics outside
-exported calls go to the previous hook as before.
+installed its own panic hook after taskferry's first call, which replaced taskferry's. Install yours before the first
+exported call (taskferry chains to it), or keep the hook that `std::panic::take_hook()` returns and call it from yours
+([BUGS.md](BUGS.md), B16). Panics outside exported calls go to the previous hook as before.
 
 ### RustFfiException with Code == Aborted
 

@@ -68,7 +68,7 @@ impl Scaler {
 ```
 
 A stream must own its data: copy or clone what it needs out of `self`, as `multiples` does with `factor`.
-If the compiler reports E0700, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#e0700-or-e0716-on-an-exported-stream).
+If the compiler reports a lifetime error, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#an-exported-stream-borrows-self).
 Exported structs must be `Send + Sync + 'static`. The supported parameter and return types are listed in the
 [README](../README.md#supported-types).
 
