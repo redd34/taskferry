@@ -12,6 +12,8 @@
     <RepositoryUrl>https://github.com/redd34/taskferry</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/redd34/taskferry</PackageProjectUrl>
+    <!-- Each packable project packs ../icon.png under this name. -->
+    <PackageIcon>icon.png</PackageIcon>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

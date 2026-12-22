@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 ### Changed
 
 - .NET 10 and 11 are tested; `Taskferry.Runtime` adds a `net10.0` build.
+- Both NuGet packages have an icon.
 
 ### Documentation
 
