@@ -60,13 +60,18 @@ jobs:
             | python3 -c "import json,sys; print(' '.join(sorted({p['version'] for p in json.load(sys.stdin)['packages'] if p['name'] in '$CRATES'.split()})))")
           nuget=$(dotnet msbuild dotnet/Taskferry.Runtime -getProperty:Version)
           echo "tag=$tag crate=$crate nuget=$nuget"
-          test "$tag" = "$crate" && test "$tag" = "$nuget"
+          # Two commands: `set -e` ignores a failure on the left of `&&`.
+          test "$tag" = "$crate"
+          test "$tag" = "$nuget"
           # The GitHub Release notes come from this section; fail before anything is published.
           grep -q "^## \[$tag\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$tag]' section"; exit 1; }
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify (tests, sample, NativeAOT)
         run: ./scripts/verify.sh
+
+      - name: Build and run the documented example
+        run: ./scripts/check-docs.sh
 
       - name: cargo publish --dry-run
         run: |

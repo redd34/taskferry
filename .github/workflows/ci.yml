@@ -49,6 +49,7 @@ jobs:
       # Libraries only: dev-dependencies (e.g. trybuild) are not part of the MSRV promise.
       - run: cargo check --locked -p taskferry-core -p taskferry-macros -p taskferry
       - run: cargo test --locked -p taskferry-core
+      - run: cargo check --locked --manifest-path tests/edition2024/Cargo.toml --bins
 
   verify:
     name: verify (${{ matrix.os }})

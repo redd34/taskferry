@@ -31,8 +31,9 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-# The example expects my-engine/target.
-unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
+# The example expects my-engine/target/release, so override any other target, build folder or build target.
+unset CARGO_BUILD_TARGET
+export CARGO_TARGET_DIR=my-engine/target CARGO_BUILD_BUILD_DIR=my-engine/target   # relative to $WORK/app
 
 # block <file> <name>: the fenced block after the marker line.
 block() {
