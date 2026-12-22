@@ -1,18 +1,20 @@
 # Test report
 
-Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave4`. Result: all checks passed.
+Last full run: **2026-12-22**, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 with the .NET 8.0.34, 9.0.23 and
+10.0.16 runtimes, via `./scripts/verify.sh`, on branch `release/0.1.1`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 11, `taskferry-example` 11) | 72 | 71 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 12, `taskferry-example` 11) | 73 | 72 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 39 compile-fail + 5 run-pass cases) | 1 | 1 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 40 compile-fail + 5 run-pass cases) | 1 | 1 |
 | `Taskferry.Tests` on net8.0 | 129 | 129 |
 | `Taskferry.Tests` on net9.0 | 129 | 129 |
+| `Taskferry.Tests` on net10.0 | 129 | 129 |
+| `Taskferry.Tests` on net11.0 | 129 | 129 |
 | `Taskferry.Generator.Tests` | 60 | 60 |
-| Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
-| NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
+| Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
+| NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
 macOS arm64 and x64 and Windows x64, on .NET 8, 9, 10 and 11, plus package-consumer, MSRV, rustfmt and clippy
@@ -143,7 +145,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_vec_param`,
 `old_blocking_marker`, `option_borrowed`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
-`reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
+`reserved_param_name`, `self_borrowing_stream`, `self_borrowing_stream_inferred` (B29), `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`,
 `func_unsupported_ret`.

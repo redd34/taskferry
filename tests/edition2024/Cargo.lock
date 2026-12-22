@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "taskferry-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures",
  "pin-project-lite",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "taskferry-macros"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proc-macro2",
  "quote",

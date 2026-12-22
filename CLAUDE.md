@@ -134,12 +134,13 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave4` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (72 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 39 compile-fail and 5 run-pass cases), `Taskferry.Tests` 129/129 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 60/60, quick-start sample on net8.0 and net9.0, NativeAOT publish +
-run on net8.0 and net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run`
-passes for the three crates. Same day on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
+Last full `./scripts/verify.sh` pass: 2026-12-22, branch `release/0.1.1` (macOS arm64, rustc 1.100.1, .NET SDK
+11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (73 unit tests, 1 of them an ignored child-process
+helper; 3 runtime integration tests; 1 trybuild harness with 40 compile-fail and 5 run-pass cases), the edition 2024
+fixture (`tests/edition2024`), `Taskferry.Tests` 129/129 on each of net8.0, net9.0, net10.0 and net11.0,
+`Taskferry.Generator.Tests` 60/60, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
+`cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run` passes for the three crates.
+On 2026-12-11 on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
 aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
 the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
 ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
@@ -180,6 +181,9 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   full benchmark suite re-run, a cancelled stream stops serving buffered items
 - [x] 0.1.0 released 2026-12-15 (tag `v0.1.0` on `main`): crates.io (`taskferry`, `taskferry-core`,
   `taskferry-macros`), nuget.org (`Taskferry.Runtime`, `Taskferry.Generator`), GitHub Release
+- [x] 0.1.1 prepared (branch `release/0.1.1`, not published yet): exported streams compile on edition 2024 (B29), one
+  tested README / getting-started example (`scripts/check-docs.sh`), .NET 10 and 11 in the test matrix, `net10.0`
+  build of `Taskferry.Runtime`
 
 ### Deviations from this spec (deliberate)
 

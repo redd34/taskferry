@@ -36,7 +36,7 @@ dotnet add package Taskferry.Runtime    # .NET side
 - **Built to be trusted.** 10,000 calls pending through compacting GCs, Miri (Tree and Stacked Borrows),
   AddressSanitizer, 32-bit targets and NativeAOT publish, all in CI.
 
-> **0.1.0 is out.** CI runs the full suite on .NET 8, 9, 10 and 11 across Linux x64 and arm64, macOS arm64
+> **0.1.1 is out.** CI runs the full suite on .NET 8, 9, 10 and 11 across Linux x64 and arm64, macOS arm64
 > and x64, and Windows x64, and builds the sample from the packed NuGet packages. The assurance workflow adds
 > Miri, Linux ASan and win-x86.
 
@@ -374,21 +374,23 @@ flowchart LR
 
 ## Test results
 
-Last full run: 2026-12-11, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
-every test are in [docs/TESTING.md](docs/TESTING.md).
+Last full run: 2026-12-22, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 with the .NET 8.0.34, 9.0.23 and 10.0.16
+runtimes. Details for every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 50, macros 11, example 11; 1 is a child-process helper, ignored) | 72 | 71 | 0 |
+| Rust unit tests (core 50, macros 12, example 11; 1 is a child-process helper, ignored) | 73 | 72 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (39 compile-fail + 5 run-pass cases) | 1 | 1 | 0 |
+| Macro `trybuild` harness (40 compile-fail + 5 run-pass cases) | 1 | 1 | 0 |
 | .NET `Taskferry.Tests` on net8.0 | 129 | 129 | 0 |
 | .NET `Taskferry.Tests` on net9.0 | 129 | 129 | 0 |
+| .NET `Taskferry.Tests` on net10.0 | 129 | 129 | 0 |
+| .NET `Taskferry.Tests` on net11.0 | 129 | 129 | 0 |
 | .NET `Taskferry.Generator.Tests` | 60 | 60 | 0 |
-| Quick-start sample (net8.0 and net9.0) | 2 | 2 | 0 |
-| NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
+| Quick-start sample (net8.0 to net11.0) | 4 | 4 | 0 |
+| NativeAOT smoke test (publish + run, net8.0 to net11.0) | 4 | 4 | 0 |
 
-Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
+On 2026-12-11 (0.1.0), locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
 (`Taskferry.Tests` 129/129 under AddressSanitizer). All of these, plus the win-x86 job, run in CI (`.github/workflows/assurance.yml`).
 
 ### Benchmarks

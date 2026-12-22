@@ -11,9 +11,9 @@ Status of the four phases and the deliberate deviations from the original spec a
   is green on GitHub (PR #2). `samples/QuickStart` targets the same four: `verify.sh` runs it on each, the
   CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
   `-f net10.0`.
-- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 35
+- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 40
   `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (59 tests over hand-written manifests).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (60 tests over hand-written manifests).
 - **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
   still have no automated test.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
