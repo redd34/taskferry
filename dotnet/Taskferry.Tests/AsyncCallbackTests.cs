@@ -63,6 +63,7 @@ public class AsyncCallbackTests
 
             // ... and nothing is allocated on the .NET side once this thread has a spare cancellation source.
             Func<uint, CancellationToken, ValueTask<int>> twice = static (v, ct) => ValueTask.FromResult((int)v * 2);
+#pragma warning disable xUnit1031 // deliberate: allocations are counted per thread, so the test must stay on this one
             Assert.Equal(2, ops.MapInlineAsync(1, twice).GetAwaiter().GetResult());
             long allocated = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < 100; i++)
@@ -70,6 +71,7 @@ public class AsyncCallbackTests
                 if (ops.MapInlineAsync(1, twice).GetAwaiter().GetResult() != 2) Assert.Fail("wrong result");
             }
             Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - allocated);
+#pragma warning restore xUnit1031
         }
         await AssertNoLeaks(callbacks, buffers);
     }
