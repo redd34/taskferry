@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - Shorter README; types, callbacks and errors moved to docs/REFERENCE.md, with a pattern for Apache Arrow.
 
-## [0.1.1] - 2026-12-22
+## [0.1.1] - 2026-12-23
 
 ### Fixed
 
