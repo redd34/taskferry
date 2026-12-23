@@ -139,14 +139,14 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 ## Status
 
 Last full `./scripts/verify.sh` pass: 2026-12-24, branch `feature/0.2.0-wave5` (macOS arm64, rustc 1.100.0, .NET SDK
-11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (94 unit tests, 1 of them an ignored child-process helper;
-3 runtime integration tests; 1 trybuild harness with 56 compile-fail and 9 run-pass cases), the edition 2024
-fixture (`tests/edition2024`), `Taskferry.Tests` 185/185 on each of net8.0, net9.0, net10.0 and net11.0,
-`Taskferry.Generator.Tests` 88/88, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
+11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (98 unit tests, 1 of them an ignored child-process helper;
+3 runtime integration tests; 1 trybuild harness with 59 compile-fail and 11 run-pass cases), the edition 2024
+fixture (`tests/edition2024`), `Taskferry.Tests` 206/206 on each of net8.0, net9.0, net10.0 and net11.0,
+`Taskferry.Generator.Tests` 93/93, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
 `./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day:
 `./scripts/miri.sh` passes (Tree Borrows on
-aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 66 passed, 3 ignored; Stacked Borrows on
-the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (net10.0, 185/185
+aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 69 passed, 3 ignored; Stacked Borrows on
+the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (net10.0, 206/206
 under ASan). Miri and ASan passed in CI on PR #27, with data structs but without wave 5.
 The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
@@ -206,6 +206,11 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
   `Func<.., CancellationToken, ValueTask<R>>` (`taskferry_core::callback::async_func`,
   `RustCallbacks.CompleteAsyncCall`); gate: `AsyncCallbackTests`, `callback::async_func` tests under Miri, trybuild
   `async_funcs.rs`
+- [x] After wave 5, also in 0.2.0 (on `feature/0.2.0-wave5`; manifest 6, ABI 3): `Option<&str>` / `Option<&[T]>`
+  parameters (issue #17; gate: `OptionBorrowedTests`), `Option` of `Callback` / `Func` / `AsyncFunc` parameters (first
+  step of issue #19) and `CallbackError::stack_trace` (issue #20), tests of the 0.2.0 features together
+  (`CrossFeatureTests`; two process aborts with data structs fixed, see `docs/BUGS.md`). Open: the win-x86 NativeAOT step
+  in `assurance.yml` (issue #25) has never run.
 
 ### Deviations from this spec (deliberate)
 
@@ -310,7 +315,9 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
 Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive, `bool`, record or enum;
 `bool` elements are C# `bool`, one byte, and bytes other than 0 / 1 from .NET are rejected),
 `&[&str]` / `Vec<String>` (`ReadOnlySpan<string>`; `string[]` on streams, where `&[&str]` is rejected), `Option<T>`
-(T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `#[dotnet_export]` records and enums by value,
+(T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `Option<&str>` / `Option<&[T]>` (`string?` /
+`ReadOnlyMemory<T>?`; T primitive, `bool`, record, enum; a `u8` flag, then the slice, read in place; not on streams),
+`#[dotnet_export]` records and enums by value,
 `Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those),
 `&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
 one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
@@ -344,8 +351,8 @@ locked by every method for the whole call, and cannot be `&T` / `Arc<T>` params,
 `Arc<T>` / `Vec<Arc<T>>` returns: return them by value; BUGS B31); module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
-params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types other than objects, objects by value / in records / callbacks / as by-value slice or `Vec`
+params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of
+`&[&str]` / `&[Arc<T>]` / a slice of data structs, objects by value / in records / callbacks / as by-value slice or `Vec`
 elements (TFY008), `&[&T]` (take `&[Arc<T>]`), `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` / `AsyncFunc` returning borrowed types,
 objects, data structs, `Option<Option<..>>` or `Option<Vec<String>>`, callbacks inside records / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable

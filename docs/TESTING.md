@@ -5,14 +5,14 @@ Last full run: **2026-12-24**, macOS arm64, rustc 1.100.0, .NET SDK 11.0.101 wit
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 69, `taskferry-macros` 14, `taskferry-example` 11) | 94 | 93 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 72, `taskferry-macros` 15, `taskferry-example` 11) | 98 | 97 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 56 compile-fail + 9 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 185 | 185 |
-| `Taskferry.Tests` on net9.0 | 185 | 185 |
-| `Taskferry.Tests` on net10.0 | 185 | 185 |
-| `Taskferry.Tests` on net11.0 | 185 | 185 |
-| `Taskferry.Generator.Tests` | 88 | 88 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 59 compile-fail + 11 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 206 | 206 |
+| `Taskferry.Tests` on net9.0 | 206 | 206 |
+| `Taskferry.Tests` on net10.0 | 206 | 206 |
+| `Taskferry.Tests` on net11.0 | 206 | 206 |
+| `Taskferry.Generator.Tests` | 93 | 93 |
 | Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
 
@@ -61,7 +61,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (94)
+## Rust unit tests (98)
 
 | Test | Verifies |
 |---|---|
@@ -213,7 +213,7 @@ never calls the trampoline or the release function, a delegate is released once,
 `callback_stack_traces.rs` (`CallbackError::stack_trace` of a throwing `Func` and a cancelled `AsyncFunc`, capture off, on
 and off again; kind, message and `Display` do not change).
 
-## .NET tests — `Taskferry.Tests` (185, on net8.0, net9.0, net10.0 and net11.0)
+## .NET tests — `Taskferry.Tests` (206, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -367,7 +367,7 @@ and off again; kind, message and `Display` do not change).
 | `AbortedTask_IsNotACancellation` | An aborted Rust task throws `RustFfiException { IsAborted }` (B3) |
 | `Aborted_MapsToCancellationOnlyWhenTheTokenWasCancelled` | Aborted plus a cancelled token is a cancellation |
 
-### CallbackTests (11)
+### CallbackTests (13)
 
 | Test | Verifies |
 |---|---|
@@ -385,7 +385,7 @@ and off again; kind, message and `Display` do not change).
 | `ReleaseAfterProcessExit_IsANoOp` | After `ProcessExit` a release from Rust leaves the handle alone (B17; flag set directly) |
 | `DelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` the generated `Action` trampoline returns without calling the delegate and the `Func` trampoline returns 1 with `ProcessExitingMessage` (B23; trampolines called directly, flag set directly) |
 
-### FuncCallbackTests (15)
+### FuncCallbackTests (17)
 
 | Test | Verifies |
 |---|---|
@@ -407,7 +407,7 @@ and off again; kind, message and `Display` do not change).
 
 Every test checks that live callbacks, handles and buffers return to their baseline.
 
-### AsyncCallbackTests (12)
+### AsyncCallbackTests (15)
 
 | Test | Verifies |
 |---|---|
@@ -516,7 +516,7 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `DataStructAndAsyncDelegate_WhileHoldingTheLock` | An async `&mut self` method takes and returns a data struct and awaits an `AsyncFunc`; a queued call waits for it; a failing delegate releases the lock |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
-### CrossFeatureTests (7: 6 methods, one theory with 2 cases)
+### CrossFeatureTests (8: 7 methods, one theory with 2 cases)
 
 Data structs with `bool` lists (`Sample`) together with `mutable` objects (`Recorder`), delegates and object arrays.
 
@@ -527,9 +527,10 @@ Data structs with `bool` lists (`Sample`) together with `mutable` objects (`Reco
 | `AsyncMethods_BorrowDataStructs_WhileTheyWaitForTheLock` | 50 calls queued for the lock keep their `&[Sample]` through a GC, and run in order; one cancelled in the queue never runs |
 | `StreamMethods_YieldDataStructs` (2 cases) | Data structs and `Option<Vec<T>>` of them as items; also when the loop stops early |
 | `DataStructs_WithDelegatesAndObjectArrays` | A data struct with a `Func`, `AsyncFunc` or `Callback` and an object array: sync, async, stream and free function |
+| `OptionalArguments_OfEveryKind_InOneCall` | `Option<Sample>`, `Option<&str>`, `Option<&[bool]>` and two optional delegates on one sync and one async method: all null, all set, empty, pending across a compacting GC, failed and never started |
 | `FailedCalls_ReleaseEveryArgument` | Throwing delegates and disposed objects leave no delegate, object or buffer behind |
 
-## Generator tests — `Taskferry.Generator.Tests` (88)
+## Generator tests — `Taskferry.Generator.Tests` (93)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -592,7 +593,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 net10.0 and net11.0 and the native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
 stream, a caught panic, callbacks (inline, from Tokio workers, with a string argument; all released afterwards),
 async callbacks (completing synchronously and after an await; cancelling the call cancels the delegate's token),
-a string array parameter and an enum inside a record. Result: all four published and printed `AOT OK`.
+optional callbacks, a .NET stack trace in Rust, `Option<&str>` / `Option<&[T]>`, a string array parameter and an enum
+inside a record. Result: all four published and printed `AOT OK`.
 
 ## Other checks
 
@@ -613,9 +615,9 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the three `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
 | `./scripts/miri.sh`, all three passes (adds the `callback::async_func` completion tests) | local, 2026-12-18 (`wave5-async-callbacks`) | Pass (core, Tree Borrows: 63 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 60 passed, 3 ignored, 3 skipped) |
-| Same, with data structs and wave 5 together | local, 2026-12-24 (`feature/0.2.0-wave5`) | Pass (core, Tree Borrows: 66 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 63 passed, 3 ignored, 3 skipped) |
+| Same, everything in 0.2.0 together | local, 2026-12-24 (`feature/0.2.0-wave5`) | Pass (core, Tree Borrows: 69 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 66 passed, 3 ignored, 3 skipped) |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
-| Same, net10.0, with data structs and wave 5 | local macOS arm64, 2026-12-24 (`feature/0.2.0-wave5`) | 185/185, no reports |
+| Same, net10.0, everything in 0.2.0 together | local macOS arm64, 2026-12-24 (`feature/0.2.0-wave5`) | 206/206, no reports |
 | CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 | CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 
