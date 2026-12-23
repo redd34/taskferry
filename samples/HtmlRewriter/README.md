@@ -53,48 +53,68 @@ dotnet run -c Release --project bench -- bench         # several minutes
 
 ## Benchmark
 
-Apple M4 Max (16 cores), macOS, .NET 10, Rust 1.100.1, one thread, 2026-12-23. The machine was shared and
-busy (load average 6 to 11), so treat small differences as noise. All three read the page from a stream in
-16 KB reads and write to a stream; the DOM libraries parse, apply the same change, and serialize. Each row is
-its own process. Cells are **Taskferry / AngleSharp 1.11.3 / HtmlAgilityPack 1.13.2**.
+Apple M4 Max (16 cores, 64 GB), macOS, .NET 10 (SDK 11.0.101, runtime 10.0.16), Rust 1.100.1, lol_html 3.0.3,
+AngleSharp 1.11.3, HtmlAgilityPack 1.13.2, one thread, Workstation GC, 2026-12-23. Load average 7 to 10 from
+other programs, so treat differences of 10-20% as noise. All three read the page from a stream in reads of at
+most 16 KB and write to a stream; the DOM libraries parse, apply the same change, and serialize. Each row is its
+own process. Cells are **Taskferry / AngleSharp / HtmlAgilityPack**.
 
 - `static`: add `loading="lazy"` to every `img` and `rel="nofollow"` to every `a[href]`
 - `func`: pass every `a[href]` and `img[src]` through a .NET `Func<string, string>`
-- `script`: append a `<script>` to `head`
+- `script`: add a `<script>` to `head`
 
 | Page | Task | ms per document | Managed KB per document | First output byte, µs | Peak RSS, MB |
 |---|---|---|---|---|---|
-| 19 KB | static | 0.060 / 0.296 / 0.294 | 0.3 / 294 / 703 | 47 / 224 / 218 | 41 / 68 / 64 |
-| 19 KB | func | 0.071 / 0.298 / 0.299 | 8 / 297 / 701 | 54 / 222 / 222 | 41 / 68 / 64 |
-| 19 KB | script | 0.040 / 0.288 / 0.273 | 0.3 / 292 / 688 | 34 / 212 / 188 | 41 / 68 / 64 |
-| 181 KB | static | 0.58 / 2.07 / 3.37 | 0.9 / 1,694 / 4,661 | 26 / 1,402 / 2,147 | 41 / 73 / 74 |
-| 181 KB | func | 0.73 / 2.06 / 3.27 | 174 / 1,716 / 4,681 | 27 / 1,430 / 1,904 | 43 / 74 / 74 |
-| 181 KB | script | 0.23 / 1.87 / 3.00 | 0.9 / 1,596 / 4,516 | 15 / 1,292 / 1,390 | 41 / 74 / 74 |
-| 1.8 MB | static | 4.7 / 39 / 66 | 7 / 16,320 / 46,795 | 24 / 36,755 / 59,831 | 43 / 139 / 169 |
-| 1.8 MB | func | 6.9 / 32 / 66 | 1,763 / 16,738 / 47,244 | 30 / 27,493 / 59,133 | 52 / 136 / 162 |
-| 1.8 MB | script | 2.6 / 33 / 63 | 7 / 15,563 / 45,704 | 15 / 26,950 / 55,920 | 43 / 124 / 167 |
-| 12.6 MB | static | 49 / 455 / 873 | 50 / 146,556 / 428,389 | 41 / 437,158 / 694,899 | 55 / 469 / 803 |
-| 12.6 MB | func | 65 / 452 / 741 | 15,862 / 147,806 / 423,073 | 52 / 388,817 / 625,844 | 65 / 470 / 736 |
-| 12.6 MB | script | 17 / 316 / 688 | 49 / 135,927 / 407,574 | 17 / 288,368 / 582,826 | 54 / 458 / 712 |
+| 101 B | static | 0.0023 / 0.0047 / 0.0030 | 0.3 / 24 / 19 | 2 / 4 / 3 | 41 / 59 / 53 |
+| 101 B | func | 0.0027 / 0.0047 / 0.0031 | 0.5 / 24 / 19 | 2 / 4 / 3 | 41 / 59 / 53 |
+| 101 B | script | 0.0018 / 0.0051 / 0.0026 | 0.3 / 24 / 17 | 1 / 5 / 2 | 40 / 59 / 53 |
+| 19 KB | static | 0.052 / 0.270 / 0.236 | 0.3 / 296 / 703 | 39 / 186 / 171 | 41 / 68 / 64 |
+| 19 KB | func | 0.059 / 0.269 / 0.243 | 8 / 296 / 701 | 44 / 188 / 176 | 41 / 68 / 64 |
+| 19 KB | script | 0.033 / 0.242 / 0.222 | 0.3 / 292 / 688 | 28 / 174 / 152 | 41 / 68 / 64 |
+| 181 KB | static | 0.46 / 1.76 / 2.69 | 0.9 / 1,692 / 4,661 | 20 / 1,168 / 1,528 | 41 / 73 / 74 |
+| 181 KB | func | 0.63 / 1.66 / 2.67 | 174 / 1,713 / 4,681 | 24 / 1,133 / 1,553 | 43 / 74 / 74 |
+| 181 KB | script | 0.19 / 1.53 / 2.50 | 0.9 / 1,590 / 4,516 | 12 / 1,080 / 1,207 | 41 / 74 / 74 |
+| 1.8 MB | static | 4.9 / 42 / 66 | 7 / 16,345 / 46,794 | 23 / 35,714 / 55,790 | 43 / 139 / 158 |
+| 1.8 MB | func | 5.9 / 33 / 58 | 1,763 / 16,803 / 47,245 | 24 / 29,923 / 57,471 | 51 / 134 / 161 |
+| 1.8 MB | script | 2.0 / 27 / 60 | 7 / 15,544 / 45,704 | 14 / 23,399 / 59,196 | 42 / 124 / 162 |
+| 12.6 MB | static | 50 / 387 / 829 | 50 / 146,553 / 428,390 | 44 / 364,827 / 639,682 | 55 / 466 / 803 |
+| 12.6 MB | func | 67 / 388 / 803 | 15,862 / 147,787 / 423,074 | 52 / 368,854 / 669,770 | 64 / 467 / 697 |
+| 12.6 MB | script | 17 / 320 / 678 | 49 / 135,934 / 407,573 | 17 / 295,814 / 529,204 | 54 / 473 / 681 |
 
 A process that only loads the page peaks at 39 MB (49 MB for the 12.6 MB page).
 
-Against AngleSharp:
+Throughput, Taskferry over the other library:
 
-- **Throughput:** 3.6x to 9x with static rules, 2.8x to 7x with a delegate, 7x to 18x for head injection. The
-  smallest gap is the delegate task on the 181 KB page (2.8x): each call costs about 0.3 µs and two strings.
-- **Managed memory:** at least 9x less with a delegate, hundreds of times less without.
-- **First byte** is CPU time with the whole input already available. Over a network the DOM libraries also wait
-  for the last byte of the response.
+| Page | vs AngleSharp: static / func / script | vs HtmlAgilityPack: static / func / script |
+|---|---|---|
+| 101 B | 2.1x / 1.8x / 2.8x | 1.3x / 1.2x / 1.4x |
+| 19 KB | 5.2x / 4.6x / 7.2x | 4.6x / 4.1x / 6.6x |
+| 181 KB | 3.8x / 2.6x / 8.2x | 5.8x / 4.2x / 13x |
+| 1.8 MB | 8.7x / 5.6x / 14x | 14x / 9.8x / 31x |
+| 12.6 MB | 7.8x / 5.8x / 19x | 17x / 12x / 39x |
 
-HtmlAgilityPack runs with `OptionCheckSyntax = false`; with its default, loading the 12.6 MB page takes 33 s
-instead of 0.7 s. Not measured: documents under 19 KB, many documents in parallel, Server GC, other platforms.
+Where the advantage is small:
+
+- **Very small documents.** On 101 bytes, HtmlAgilityPack is nearly as fast (1.2x to 1.4x) and AngleSharp is
+  within 3x: creating a rewriter for each document dominates. Taskferry still allocates far less.
+- **A delegate on a link-heavy page.** 2.6x over AngleSharp on the 181 KB page: each call costs about 0.3 µs
+  and two strings.
+- **Process memory on ordinary pages** differs by less than 2x in total (41 vs 74 MB), because the .NET
+  runtime is most of it. The large ratios are in managed allocation: at least 9x less with a delegate, and
+  over 900x less for `static` and `script` on pages of 19 KB or more.
+
+The first byte is CPU time with the whole input already available. Over a network the DOM libraries also wait
+for the last byte of the response.
+
+HtmlAgilityPack runs with `OptionCheckSyntax = false`; with its default, loading the 12.6 MB page took 33 s
+instead of 0.7 s. Not measured: many documents in parallel, Server GC, ASP.NET under load, other platforms.
 
 `check` re-parses every output with AngleSharp and compares links, images, head scripts, element count and body
 text. Taskferry matches AngleSharp on all of them, apart from `<noscript>` images (excluded, see above).
 HtmlAgilityPack's output has one element fewer on the 12.6 MB page, so `check` reports 3 differences and
 exits with 1.
 
-Pages: Python 3.12.0 `colorsys` docs (PSF License), two Wikipedia articles from the Wayback Machine
-(CC BY-SA 4.0) and W3C HTML 5.2 (W3C Document License). The script downloads them; they are not part of this
-repository.
+Corpus: the 101-byte page is built into the benchmark. The others are downloaded by the script (SHA-256
+checked) and are not part of this repository: the Python 3.12.0 `colorsys` docs (19 KB, PSF License), the
+Wikipedia articles "Taskbar" (181 KB) and "List of Falcon 9 and Falcon Heavy launches" (1.8 MB) from the
+Wayback Machine (CC BY-SA 4.0), and W3C HTML 5.2 (12.6 MB, W3C Document License).

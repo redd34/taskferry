@@ -24,7 +24,7 @@ switch (args.FirstOrDefault())
     case "check":
         return await Check();
     case "bench":
-        Orchestrate(args.Length > 1 ? args[1..] : ["py", "stub", "big", "html52"]);
+        Orchestrate(args.Length > 1 ? args[1..] : ["tiny", "py", "stub", "big", "html52"]);
         return 0;
     case "time":
         await Time(Load(args[3]), Rewriter(args[1], args[2]));
@@ -43,7 +43,10 @@ switch (args.FirstOrDefault())
         return 1;
 }
 
-byte[] Load(string name) => File.ReadAllBytes(Path.Combine(corpus, name + ".html"));
+// "tiny" is built in: a small fragment-sized page, where per-document setup cost dominates.
+byte[] Load(string name) => name == "tiny"
+    ? "<html><head><title>t</title></head><body><p>Hi <a href=\"/a\">a</a> <img src=\"b.png\"></p></body></html>"u8.ToArray()
+    : File.ReadAllBytes(Path.Combine(corpus, name + ".html"));
 
 // ---- The three contenders: the same three tasks, source stream to destination stream. ----
 
@@ -181,7 +184,7 @@ void Orchestrate(string[] pages)
     foreach (string name in pages)
     {
         long size = Load(name).Length;
-        Console.WriteLine($"| {name} ({size / 1024} KB) | - | baseline (runtime + page) | | | | | {PeakRss("baseline", "static", name):F0} |");
+        Console.WriteLine($"| {name} ({(size < 1024 ? $"{size} B" : $"{size / 1024} KB")}) | - | baseline (runtime + page) | | | | | {PeakRss("baseline", "static", name):F0} |");
         foreach (string task in tasks)
             foreach (string contender in contenders)
             {
@@ -218,7 +221,7 @@ async Task<int> Check()
 {
     int differences = 0;
     var parser = new HtmlParser();
-    foreach (string name in new[] { "py", "stub", "big", "html52" })
+    foreach (string name in new[] { "tiny", "py", "stub", "big", "html52" })
     {
         byte[] page = Load(name);
         foreach (string task in tasks)
