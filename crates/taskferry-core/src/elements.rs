@@ -16,9 +16,10 @@ use crate::memory::{FfiReadOnlySlice, RustError, RustResult};
 /// pattern of the non-padding bytes is a valid value. `#[dotnet_export]` implements it for
 /// records (field by field) and enums (discriminant check).
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be a slice / Vec element or record field across the .NET boundary",
+    message = "`{Self}` cannot be a record field or `Option<&[T]>` element across the .NET boundary",
     label = "not a primitive or a #[dotnet_export] record / enum",
-    note = "record fields and slice / Vec elements must be integer or float primitives, `bool`, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums"
+    note = "record fields and `Option<&[T]>` elements must be integer or float primitives, `bool`, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs or #[dotnet_export] enums",
+    note = "`Option<Vec<T>>` also takes #[dotnet_export(data)] structs"
 )]
 pub unsafe trait FfiField: Sized + Send + Sync + 'static {
     /// Whether every bit pattern is valid (no check needed).

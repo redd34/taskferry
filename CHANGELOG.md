@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   `Option<Vec<Arc<T>>>` returns.
 - `&[bool]` and `Vec<bool>` parameters, returns and stream items.
 - `Vec<T>` parameters of enums that are not `Clone`.
+- `Option<&str>` and `Option<&[T]>` parameters, as `string?` and `ReadOnlyMemory<T>?`; the slice is read in place.
 
 ### Changed
 

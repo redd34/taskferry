@@ -409,6 +409,38 @@ public class BindingGeneratorTests
         Assert.Contains("global::Taskferry.Runtime.StringArrayConverter", r.Source);
     }
 
+    /// <summary><c>Option&lt;&amp;str&gt;</c> / <c>Option&lt;&amp;[T]&gt;</c>: like the owned payloads, but kept until an async call completes.</summary>
+    [Fact]
+    public void OptionBorrowedParameters_PassAFlag_AndArePinnedForAsyncCalls()
+    {
+        (string, string)[] ps = [("text", "option<str>"), ("data", "option<slice<u8>>"), ("points", "option<slice<Point>>"), ("shapes", "option<slice<Shape>>"), ("flags", "option<slice<bool>>")];
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    int n = e.Use(null, null, null, null, null) + e.Use("", new byte[1], new Point[1], new Shape[1], new bool[1]);
+                    n += await e.UseLaterAsync(null, null, null, null, null, ct);
+                    n += await e.UseLaterAsync("", new byte[1], new Point[1], new Shape[1], new bool[1]);
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+            Enum("Shape", "u8", variants: [("Circle", "1")]),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor, M("use", ps: ps), M("use_later", "async", ps: ps))), userCode: user);
+        AssertClean(r);
+        const string Params = "(string? @text, global::System.ReadOnlyMemory<byte>? @data, global::System.ReadOnlyMemory<global::Demo.Point>? @points, global::System.ReadOnlyMemory<global::Demo.Shape>? @shapes, global::System.ReadOnlyMemory<bool>? @flags";
+        Assert.Contains($"int Use{Params})", r.Source);
+        Assert.Contains($"UseLaterAsync{Params}, ", r.Source);
+        const string Slice = "new global::Taskferry.Runtime.FfiReadOnlySlice";
+        Assert.Contains($"(byte)(@text is null ? 0 : 1), {Slice}(__p_text_ptr, __p_text.Length), (byte)(@data.HasValue ? 1 : 0), {Slice}(__p_data_ptr, @data.GetValueOrDefault().Length)", r.Source);
+        Assert.Contains("(byte)(@text is null ? 0 : 1), __tfy_ctx.PinUtf8(@text ?? \"\"), (byte)(@data.HasValue ? 1 : 0), __tfy_ctx.Pin(@data.GetValueOrDefault())", r.Source);
+    }
+
     /// <summary><c>&amp;[bool]</c> / <c>Vec&lt;bool&gt;</c> (manifest version 6): C# <c>bool</c> elements, one byte each.</summary>
     [Fact]
     public void BoolElements_MapToBoolSpansAndMemoryOwners()

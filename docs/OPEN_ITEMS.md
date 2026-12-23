@@ -32,8 +32,8 @@ Status of the four phases and the deliberate deviations from the original spec a
   `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` / `&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` parameters, objects as
   stream items, async constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`), `&mut self` methods (sync,
   async, blocking and stream) on `#[dotnet_export(mutable)]` structs, which keep the object behind a Tokio mutex every
-  method takes (issue #10; sharp edges in BUGS B31), `bool` slice / `Vec` elements (F9), data structs (F10). Open:
-  `Option` of borrowed types, objects in the places F8 lists.
+  method takes (issue #10; sharp edges in BUGS B31), `bool` slice / `Vec` elements (F9), data structs (F10),
+  `Option<&str>` / `Option<&[T]>` parameters (issue #17). Open: objects in the places F8 lists.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by

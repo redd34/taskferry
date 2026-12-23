@@ -21,7 +21,8 @@
 //!   `Option<Arc<T>>` likewise, null for `None`;
 //! * `&[Arc<T>]` / `Vec<Arc<T>>` of an exported object as `FfiReadOnlySlice<*const c_void>`
 //!   (handles; the shim takes a strong reference to each before anything else);
-//! * other `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
+//! * other `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above (only
+//!   the flag says `None`: an empty `&[T]` / `&str` may have a null pointer too);
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
 //!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
@@ -726,9 +727,18 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             Ty::Option(t) => {
                 let some = format_ident!("__some_{}", n.unraw());
                 ffi_params.push(quote!(#some: u8));
-                let (raw, _, own) = match &**t {
-                    Ty::Vec(e) => element(e, &mut inner),
-                    Ty::String => string(),
+                if let Ty::Slice(Elem::Named(_, t)) = &**t {
+                    // Only what is read in place: a data struct would be copied anyway.
+                    inner.push(quote_spanned!(t.span()=>
+                        const _: fn() = || {
+                            fn __in_place<T: #core::FfiField>() {}
+                            __in_place::<#t>();
+                        };
+                    ));
+                }
+                let (raw, borrow, own) = match &**t {
+                    Ty::Slice(e) | Ty::Vec(e) => element(e, &mut inner),
+                    Ty::Str | Ty::String => string(),
                     value => {
                         let t = value.value_tokens();
                         ffi_params.push(quote!(#n: <#t as #core::FfiValue>::Ffi));
@@ -745,13 +755,21 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                     }
                 };
                 ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#raw>));
-                // Owned payloads: copied before an async shim returns, else inside the body.
+                // Copied or borrowed at the same points as the plain types below.
                 let copy = quote!((#some != 0).then(|| #own).transpose());
-                if is_async {
+                let owned = matches!(**t, Ty::Vec(_) | Ty::String);
+                if is_async && (owned || m.blocking) {
                     pre.push(quote!(let #n = #copy;));
                     inner.push(quote!(let #n = #n?;));
-                } else {
+                } else if owned {
                     inner.push(quote!(let #n = #copy?;));
+                } else {
+                    inner.push(quote! {
+                        let #n = (#some != 0).then(|| unsafe { #borrow(#n, &__scope) }).transpose()?;
+                    });
+                }
+                if !owned {
+                    inner.push(quote!(let #n = #n.as_deref();));
                 }
                 continue;
             }

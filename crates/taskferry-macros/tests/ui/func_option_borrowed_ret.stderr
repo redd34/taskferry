@@ -1,4 +1,4 @@
-error: `Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`
+error: `Option` of a borrowed type is only supported as a parameter; use `Option<String>` / `Option<Vec<T>>`
  --> tests/ui/func_option_borrowed_ret.rs:9:44
   |
 9 |     pub fn each(&self, f: Func<u32, Option<&str>>) {

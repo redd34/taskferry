@@ -24,6 +24,7 @@ What `#[dotnet_export]` accepts, what it becomes in C#, and what is guaranteed. 
 | `String` return (copied into a .NET string) | `string` | `ValueTask<string>` |
 | `Vec<String>` return (copied) | `string[]` | `ValueTask<string[]>` |
 | `Option<T>` (`T`: primitive, `bool`, `String`, `Vec<T>`, record, enum) | `T?` (`int?`, `string?`, `ReadOnlyMemory<T>?` / `IMemoryOwner<T>?`, …) | same |
+| `Option<&str>`, `Option<&[T]>` parameters (`T`: primitive, `bool`, record, enum) | `string?`, `ReadOnlyMemory<T>?` (`null` → `None`, empty → `Some`; `&[T]` not copied) | same (pinned until completion; not allowed on streams) |
 | `#[repr(C)] #[derive(Clone, Copy)]` record | `struct` with the same layout (by value; in `&[T]` / `Vec<T>`) | same |
 | `#[dotnet_export(data)]` struct, also in `Option`, `&[T]` and `Vec<T>` ([below](#data-structs)) | `sealed record` (copied); lists are `ReadOnlySpan<T>` in and `T[]` out | same; lists are `T[]` on streams |
 | fieldless enum with `#[repr(u8 / i32 / …)]` | `enum` with the same underlying type and values (out-of-range values are an error) | same |
@@ -49,13 +50,16 @@ Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, n
 methods cannot take borrowed parameters. Exported objects cannot be record fields, by-value slice / `Vec` elements
 (take `&[Arc<T>]` / `Vec<Arc<T>>`) or callback arguments (TFY008).
 
+For `Option<&[T]>` and `Option<Vec<T>>`, a null `T[]` variable is not `None`: C# converts it to empty memory, and Rust
+gets `Some` of an empty slice. Pass `null` itself or `array?.AsMemory()`.
+
 `&mut self` needs `#[dotnet_export(mutable)]` on the struct. The object is then kept behind a lock that every exported
 method holds for its whole call, async ones across their awaits, and it cannot be a `&T` / `Arc<T>` parameter or an
 `Arc<T>` return ([BUGS.md](BUGS.md), B31).
 
-Not supported yet: `Option` of borrowed types other than objects, `&[&T]`, overloads (TFY002), `Func` / `AsyncFunc`
-returning objects, data structs, `Option<Vec<String>>` or nested `Option`s, and callbacks inside records, `Option` or
-return types.
+Not supported yet: `Option` of `&[&str]`, `&[Arc<T>]` or a slice of data structs, `&[&T]`, overloads (TFY002),
+`Func` / `AsyncFunc` returning objects, data structs, `Option<Vec<String>>` or nested `Option`s, and callbacks inside
+records, `Option` or return types.
 
 ## Data structs
 
@@ -327,7 +331,7 @@ sequenceDiagram
 
 Key guarantees, each with the test that covers it (details in [TESTING.md](TESTING.md)):
 
-- **No copy for slices and vectors:** `&[T]` parameters are pinned .NET memory that Rust reads in place
+- **No copy for slices and vectors:** `&[T]` / `Option<&[T]>` parameters are pinned .NET memory that Rust reads in place
   (`ZeroCopyMemoryTests.Input_IsPassedWithoutCopy`), and `Vec<T>` returns are Rust's buffer wrapped in a
   `MemoryManager<T>` and freed on `Dispose` (`ZeroCopyMemoryTests.Output_IsTheRustBuffer_AndDisposeFreesIt`).
   `String` and `Vec<T>` *parameters* and `String` *returns* are copied.

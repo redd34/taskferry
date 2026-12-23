@@ -54,6 +54,7 @@ use crate::parser::{
 ///    object arrays: `slice<ref<Struct>>` / `vec<ref<Struct>>` / `option<vec<ref<Struct>>>`
 ///    parameters (`&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`), `option<vec<Struct>>`
 ///    returns;
+///    `option<str>` and `option<slice<..>>` parameters (`Option<&str>` / `Option<&[T]>`);
 ///    `func<..->option<..>>`, `func<..->vec<..>>` and `func<..->option<vec<..>>>` returns;
 ///    `asyncfunc<..->..>` parameters (`AsyncFunc<A, R>`, the same argument and return types as
 ///    `func`).
@@ -750,6 +751,8 @@ mod tests {
                     d: &[&str],
                     e: Vec<String>,
                     g: &[Shape],
+                    h: Option<&str>,
+                    i: Option<&[Shape]>,
                 ) {}
             }
         };
@@ -767,7 +770,9 @@ mod tests {
                 "callback<Point,string,bool>",
                 "slice<str>",
                 "vec<string>",
-                "slice<Shape>"
+                "slice<Shape>",
+                "option<str>",
+                "option<slice<Shape>>"
             ]
         );
     }

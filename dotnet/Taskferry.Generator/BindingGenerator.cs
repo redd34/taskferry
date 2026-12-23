@@ -910,7 +910,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             }
             else if (OptionInner(type) is { } inner)
             {
-                LowerOption(inner, n, local, types, decls, pres, fixeds, args, nativeParams);
+                LowerOption(inner, n, local, isAsync, types, decls, pres, fixeds, args, nativeParams);
             }
             else if (DataClass(type, types) is { } data)
             {
@@ -1194,9 +1194,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     /// <summary>
     /// <c>Option&lt;T&gt;</c> parameter: two native arguments, a <c>byte</c> has-value flag and the value
-    /// (<c>default</c> / an empty slice when null). Owned payloads are copied by Rust before the call returns.
+    /// (<c>default</c> / an empty slice when null). Owned payloads are copied by Rust before the call returns;
+    /// <c>&amp;str</c> / <c>&amp;[T]</c> are kept for the Rust future by the call context, like the plain types.
     /// </summary>
-    private static void LowerOption(string inner, string n, string local, Dictionary<string, NamedType> types,
+    private static void LowerOption(string inner, string n, string local, bool isAsync, Dictionary<string, NamedType> types,
         List<string> decls, List<string> pres, List<string> fixeds, List<string> args, List<string> nativeParams)
     {
         nativeParams.Add("byte");
@@ -1207,9 +1208,16 @@ public sealed class BindingGenerator : IIncrementalGenerator
             args.Add($"(byte)({n} == true ? 1 : 0)");
             nativeParams.Add("byte");
         }
-        else if (inner == "string")
+        else if (inner == "str" && isAsync)
         {
-            // Copied by Rust before the call returns: stack or pooled buffer, like `string` parameters.
+            decls.Add($"string? {n}");
+            args.Add($"(byte)({n} is null ? 0 : 1)");
+            args.Add($"__tfy_ctx.PinUtf8({n} ?? \"\")");
+            nativeParams.Add($"{Rt}FfiReadOnlySlice");
+        }
+        else if (inner is "str" or "string")
+        {
+            // Used (or copied by Rust) before the call returns: stack or pooled buffer, like `string` parameters.
             decls.Add($"string? {n}");
             pres.Add($"global::System.Span<byte> {local}_stack = stackalloc byte[{Rt}Utf8Arg.StackBytes({n})];");
             pres.Add($"using var {local} = new {Rt}Utf8Arg({n} ?? \"\", {local}_stack);");
@@ -1231,10 +1239,18 @@ public sealed class BindingGenerator : IIncrementalGenerator
         }
         else if (Element(inner, types) is { } e)
         {
+            // The flag alone says None: empty memory may be pinned at a null pointer too.
             decls.Add($"global::System.ReadOnlyMemory<{e}>? {n}");
-            fixeds.Add($"fixed ({e}* {local}_ptr = {n}.GetValueOrDefault().Span)");
             args.Add($"(byte)({n}.HasValue ? 1 : 0)");
-            args.Add($"new {Rt}FfiReadOnlySlice({local}_ptr, {n}.GetValueOrDefault().Length)");
+            if (inner.StartsWith("slice<", StringComparison.Ordinal) && isAsync)
+            {
+                args.Add($"__tfy_ctx.Pin({n}.GetValueOrDefault())");
+            }
+            else
+            {
+                fixeds.Add($"fixed ({e}* {local}_ptr = {n}.GetValueOrDefault().Span)");
+                args.Add($"new {Rt}FfiReadOnlySlice({local}_ptr, {n}.GetValueOrDefault().Length)");
+            }
             nativeParams.Add($"{Rt}FfiReadOnlySlice");
         }
         else
