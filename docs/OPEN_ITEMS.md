@@ -22,7 +22,7 @@ Status of the four phases and the deliberate deviations from the original spec a
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
   `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 84/84, no reports). CI: `.github/workflows/assurance.yml` (pull
   requests, weekly, on demand). Open: Miri ignores
-  leaks (B20); no NativeAOT coverage on win-x86.
+  leaks (B20); the NativeAOT step for win-x86 has not run on CI yet.
 
 ## Features
 

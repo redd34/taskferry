@@ -129,10 +129,12 @@ The CI `x86` job (windows-latest) does the following:
   `-p:TaskferryCargoProfile=i686-pc-windows-msvc/release`.
 - sets `TASKFERRY_EXPECT_POINTER_SIZE=4`, which `LayoutParity` asserts. A job that silently ran 64-bit fails.
   (Loading the i686 DLL into a 64-bit process would also fail.)
+- publishes `Taskferry.AotSmoke` with NativeAOT for win-x86 and runs it, on net9.0 to net11.0. .NET 8 has no NativeAOT
+  for win-x86 ([Microsoft's list](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#platformarchitecture-restrictions)).
 
 **What has run:** the Rust 32-bit layout expectations pass under Miri for `i686-unknown-linux-gnu` and
 `i686-pc-windows-msvc` (locally, above). The C# expectations pass on 64-bit (`verify.sh`, every target framework). The
 `x86` job is green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and
-net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12).
+net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12). The NativeAOT step has not run yet.
 
-Not covered: NativeAOT for win-x86, and .NET on 32-bit Linux or ARM (no supported .NET runtime there).
+Not covered: .NET on 32-bit Linux or ARM (no supported .NET runtime there).
