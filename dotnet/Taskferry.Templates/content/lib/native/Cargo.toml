@@ -1,0 +1,17 @@
+[package]
+# "_native" keeps the library's file name apart from the .NET assembly's (they would clash on Windows).
+name = "native_crate_name_native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+futures = "0.3"
+taskferry = "0.2"
+tokio = { version = "1", features = ["time"] }
+
+# Its own workspace, also when the project is created inside another Cargo workspace.
+[workspace]

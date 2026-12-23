@@ -48,6 +48,10 @@
           Condition="('@(TaskferryNativeAsset)' != '' Or '@(_TaskferryPackRid)' != '') And ('$(TargetFrameworks)' == '' Or '$(TargetFramework)' == '$(_TaskferryFirstTfm)')">
     <!-- Built here, not at evaluation: TaskferryLibrary may default from the manifest in _TaskferryResolve. -->
     <ItemGroup>
+      <!-- With TaskferryCrate, this build has just built the SDK's own platform, without a target triple. -->
+      <_TaskferryBuiltRid Include="@(_TaskferryPackRid)" Condition="'$(TaskferryBuildCrate)' == 'true' And '%(Identity)' == '$(NETCoreSdkPortableRuntimeIdentifier)' And '$(RuntimeIdentifier)' == ''" />
+      <_TaskferryPackRid Remove="@(_TaskferryBuiltRid)" />
+      <TaskferryNativeAsset Include="@(_TaskferryBuiltRid->'$(_TaskferryNativeDir)%(Prefix)$(TaskferryLibrary)%(Suffix)')" />
       <TaskferryNativeAsset Include="@(_TaskferryPackRid->'$(_TaskferryTargetDir)%(Triple)/$(TaskferryPackCargoProfile)/%(Prefix)$(TaskferryLibrary)%(Suffix)')" />
     </ItemGroup>
     <Error Condition="'%(TaskferryNativeAsset.RuntimeIdentifier)' == ''"

@@ -24,7 +24,7 @@ below is not run by this repository's CI.
     <TaskferryPackRids>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</TaskferryPackRids>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Taskferry.Runtime" Version="0.1.1" />
+    <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
   </ItemGroup>
 </Project>
 ```

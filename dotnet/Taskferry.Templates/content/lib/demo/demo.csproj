@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+
+  <!-- DemoPackageVersion=<version> tests the packed package instead of the project (see the workflow). -->
+  <ItemGroup Condition="'$(DemoPackageVersion)' == ''">
+    <ProjectReference Include="../src/TaskferryLib1/TaskferryLib1.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DemoPackageVersion)' != ''">
+    <PackageReference Include="TaskferryLib1" Version="$(DemoPackageVersion)" />
+  </ItemGroup>
+
+</Project>

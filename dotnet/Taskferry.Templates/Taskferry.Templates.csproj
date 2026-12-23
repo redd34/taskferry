@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- `dotnet new` templates: taskferry (console app) and taskferry-lib (NuGet package). Tested by scripts/check-templates.sh. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <PackageId>Taskferry.Templates</PackageId>
+    <PackageType>Template</PackageType>
+    <Title>Taskferry templates</Title>
+    <Description>dotnet new templates for calling async Rust from C# with Taskferry: a console app with a Rust crate (taskferry), and a NuGet package with native libraries for every platform and its GitHub Actions workflow (taskferry-lib).</Description>
+    <PackageTags>rust;tokio;ffi;interop;async;nativeaot;dotnet-new;templates</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeContentInPack>true</IncludeContentInPack>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <ContentTargetFolders>content</ContentTargetFolders>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <NoWarn>$(NoWarn);NU5128;NU5119</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="content/**/*" Exclude="content/**/target/**;content/**/bin/**;content/**/obj/**;content/**/.DS_Store" />
+    <None Include="README.md" Pack="true" PackagePath="README.md" />
+    <None Include="../icon.png" Pack="true" PackagePath="icon.png" Visible="false" />
+  </ItemGroup>
+</Project>
