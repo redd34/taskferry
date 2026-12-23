@@ -217,14 +217,14 @@ pub fn data_shims(d: &DataExport) -> TokenStream {
         impl #core::IntoFfi for #name {
             type Ffi = #core::FfiOwnedSlice<u8>;
             fn into_ffi(self) -> #core::FfiOwnedSlice<u8> {
-                #core::data::encode(&self)
+                #core::data::encode(self)
             }
         }
 
         impl #core::IntoFfiVec for #name {
             type Ffi = #core::FfiOwnedSlice<u8>;
             fn vec_into_ffi(items: ::std::vec::Vec<#name>) -> #core::FfiOwnedSlice<u8> {
-                #core::data::encode(&items)
+                #core::data::encode(items)
             }
         }
 

@@ -100,10 +100,12 @@ fn encode_count(count: usize, out: &mut Vec<u8>) {
     out.extend_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_ne_bytes());
 }
 
-/// Encodes a value into a buffer that .NET frees.
-pub fn encode<T: FfiData>(value: &T) -> FfiOwnedSlice<u8> {
+/// Encodes a value into a buffer that .NET frees. The value is dropped here, outside the shim's
+/// panic guard, so a panic in a user's `Drop` is caught.
+pub fn encode<T: FfiData>(value: T) -> FfiOwnedSlice<u8> {
     let mut out = Vec::new();
     value.encode(&mut out);
+    crate::panic::guarded_drop(move || drop(value));
     out.into()
 }
 
@@ -376,6 +378,31 @@ mod tests {
             .unwrap();
         assert_eq!(err.code, crate::memory::CODE_PANIC);
         assert_eq!(err.message, "not comparable");
+    }
+
+    #[test]
+    fn a_panicking_drop_after_encoding_is_contained() {
+        struct Bomb(u8);
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                panic!("drop")
+            }
+        }
+        impl FfiData for Bomb {
+            fn encode(&self, out: &mut Vec<u8>) {
+                self.0.encode(out);
+            }
+            fn decode(input: &mut DataReader<'_>) -> RustResult<Bomb> {
+                FfiData::decode(input).map(Bomb)
+            }
+        }
+        let encoded = encode(vec![Bomb(7)]);
+        // SAFETY: the slice is live until `drop_fn`, which is called once.
+        unsafe {
+            let bytes = std::slice::from_raw_parts(encoded.ptr, encoded.len);
+            assert_eq!(bytes, [1, 0, 0, 0, 7]);
+            (encoded.drop_fn)(encoded.ptr, encoded.len, encoded.cap);
+        }
     }
 
     #[test]
