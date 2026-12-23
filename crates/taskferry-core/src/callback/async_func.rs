@@ -18,8 +18,9 @@
 //!    `complete` takes the slot back, calls `write(source, ret, error)` ([`AsyncWriteFn`])
 //!    exactly once, which writes the result through `ret` exactly as a `Func` trampoline does
 //!    (see [`CallbackReturn`]) and returns 0, or writes `"<exception type>: <message>"` into
-//!    `error` and returns 1 (the task faulted) or 2 (it was cancelled), then sends the result
-//!    and wakes the awaiting task. No Rust user code runs on the .NET thread.
+//!    `error` (with the stack trace if asked to, as a `Func` trampoline does) and returns 1 (the
+//!    task faulted) or 2 (it was cancelled), then sends the result and wakes the awaiting task.
+//!    No Rust user code runs on the .NET thread.
 //! 3. **Release the token.** If the call did not complete inside `start`, .NET has filled in
 //!    `token` (a handle to the `CancellationTokenSource`). Rust owns it and calls
 //!    `token.release(token.state, cancel)` exactly once: with `cancel = 0` once the result
@@ -244,6 +245,7 @@ impl<R> Future for AsyncFuncCall<R> {
             Err(CallbackError {
                 kind: CallbackErrorKind::Cancelled,
                 message: "the .NET call was abandoned without a result".into(),
+                stack_trace: None,
             })
         }))
     }

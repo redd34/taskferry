@@ -3,11 +3,18 @@
 use std::time::Duration;
 
 use futures::{stream, Stream, StreamExt};
-use taskferry_core::{CallbackErrorKind, Func, RustError, RustResult};
+use taskferry_core::{CallbackError, CallbackErrorKind, Func, RustError, RustResult};
 use taskferry_macros::dotnet_export;
 
 use crate::callback_ops::Pixel;
 use crate::types_ops::{Point, Shape};
+
+/// The `Display` text of a failed call, then its .NET stack trace if Rust got one.
+pub(crate) fn describe_failure<T>(result: Result<T, CallbackError>) -> Vec<String> {
+    let Err(e) = result else { return Vec::new() };
+    let trace = e.stack_trace().map(str::to_owned);
+    std::iter::once(e.to_string()).chain(trace).collect()
+}
 
 /// Calls into .NET delegates that return values.
 #[dotnet_export]
@@ -75,6 +82,11 @@ impl FuncOps {
     /// An `Action` whose exception still reaches Rust (`Func<A, ()>`): returns how many calls threw.
     pub fn count_failures(&self, n: u32, f: Func<u32, ()>) -> u32 {
         (0..n).filter(|&i| f.call(i).is_err()).count() as u32
+    }
+
+    /// How a call of `f` failed (see `describe_failure`); empty if it did not.
+    pub fn describe_failure(&self, f: Func<(), ()>) -> Vec<String> {
+        describe_failure(f.invoke())
     }
 
     /// Calls `f` on a Tokio worker (after a timer), `n` times.

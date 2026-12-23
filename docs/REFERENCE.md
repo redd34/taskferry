@@ -160,6 +160,9 @@ or `Vec<String>` (`string[]`); arguments, threads, cloning and release are as fo
 
 - If the delegate throws, Rust gets `Err` with `kind: Exception` and the message `"<exception type>: <message>"`.
   The exception is *not* raised on `RustCallbacks.UnhandledException` (Rust handles it).
+- While backtrace capture is on (off by default, [below](#errors-and-panics)), `CallbackError::stack_trace()` returns
+  the .NET stack trace of a failed `Func` or `AsyncFunc` delegate. It is not part of the error's text, so `?` does not
+  pass it on.
 - An enum value with no Rust variant (also inside a record) is `Err` with `kind: InvalidReturn`. A `null`
   string, `string[]` or array element is reported as an exception.
 - A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD), and returned
@@ -219,7 +222,8 @@ How outcomes reach .NET:
 
 `RustLocation` is the panic's `file:line:col`. `RustBacktrace` is set only when capture is on:
 `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
-`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry::panic::set_backtrace_capture`).
+`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry::panic::set_backtrace_capture`). The same setting
+turns on `CallbackError::stack_trace()`.
 `ToString()` appends both. Caught panics are not printed to stderr; `TASKFERRY_PANIC_STDERR=1` prints them as
 well. The environment variables must be set before the process starts: .NET's
 `Environment.SetEnvironmentVariable` does not reach the native environment on Linux and macOS.

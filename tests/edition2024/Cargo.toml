@@ -25,6 +25,10 @@ name = "bool_elements"
 path = "../../crates/taskferry-macros/tests/run/bool_elements.rs"
 
 [[bin]]
+name = "callback_stack_traces"
+path = "../../crates/taskferry-macros/tests/run/callback_stack_traces.rs"
+
+[[bin]]
 name = "callbacks"
 path = "../../crates/taskferry-macros/tests/run/callbacks.rs"
 

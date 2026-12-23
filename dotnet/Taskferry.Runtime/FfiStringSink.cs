@@ -11,8 +11,14 @@ namespace Taskferry.Runtime;
 [StructLayout(LayoutKind.Sequential)]
 public readonly unsafe struct FfiStringSink
 {
-    /// <summary>The Rust <c>String</c> (opaque).</summary>
+    /// <summary>The Rust <c>String</c> (opaque, but see <see cref="WantsStackTrace"/>).</summary>
     public readonly nint Target;
+
+    /// <summary>
+    /// Bit of <see cref="Target"/> that Rust sets in an exception's sink while its backtrace capture is on: write
+    /// the stack trace too, after the text. Never set by a taskferry-core that predates it.
+    /// </summary>
+    private const nint WantsStackTrace = 1;
 
     /// <summary>Rust's <c>write(target, chars, len)</c>: replaces the string with a copy of the characters.</summary>
     public readonly delegate* unmanaged[Cdecl]<nint, char*, nuint, void> Write;
@@ -49,8 +55,9 @@ public readonly unsafe struct FfiStringSink
     }
 
     /// <summary>
-    /// Writes <c>"&lt;exception type&gt;: &lt;message&gt;"</c> into the sink and returns 1 (the trampoline's
-    /// "threw" status). Never throws: generated trampolines call it from their <c>catch</c> block.
+    /// Writes <c>"&lt;exception type&gt;: &lt;message&gt;"</c> into the sink, then the stack trace if Rust wants it
+    /// (<see cref="RustLibrary.SetBacktraceCapture"/>), and returns 1 (the trampoline's "threw" status). Never
+    /// throws: generated trampolines call it from their <c>catch</c> block.
     /// </summary>
     public static byte SetException(FfiStringSink* sink, Exception exception)
     {
@@ -66,10 +73,11 @@ public readonly unsafe struct FfiStringSink
         try
         {
             Set(sink, text);
+            if ((sink->Target & WantsStackTrace) != 0 && exception.StackTrace is { } trace) Set(sink, trace);
         }
         catch
         {
-            // Nothing may unwind into Rust; Rust still sees the failure (status 1), without text.
+            // Nothing may unwind into Rust; Rust still sees the failure (status 1), without what was not written.
         }
         return 1;
     }

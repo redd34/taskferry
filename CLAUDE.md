@@ -261,7 +261,9 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
   event on `RustLibrary`. `Func<A, R>` (a separate type, so `Callback<A>` is unchanged) lowers the same way with a
   `FuncCallFn` trampoline per argument + return shape: `call(state, args, ret, error) -> u8` writes `R` through
   `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
-  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
+  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. While backtrace
+  capture is on (B16), Rust sets bit 0 of the `error` sink's `target` and .NET writes the stack trace with a second
+  `write` (`CallbackError::stack_trace`); no ABI bump, because a side that predates the bit ignores it or never sets it. `Func`
   exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
   .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. `Option<R>` (manifest 6)
   is written as an `FfiOption<R>` (`FfiOption<byte>` for `bool?`); `Option<String>` is a string sink .NET writes only

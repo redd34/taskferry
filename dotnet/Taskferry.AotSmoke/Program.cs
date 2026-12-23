@@ -78,6 +78,9 @@ using (var funcs = FuncOps.Create())
     using (var shapes = funcs.Shapes(() => new[] { Shape.Square }))
         if (shapes.Memory.Span[0] != Shape.Square) return Fail("Func<(), Vec<Shape>>");
     if (funcs.Words(0, _ => ["a", "b"]) is not ["a", "b"]) return Fail("Func<u32, Vec<String>>");
+    NativeMethods.Library.SetBacktraceCapture(true);
+    if (funcs.DescribeFailure(() => throw new FormatException("x")) is not [".NET callback threw System.FormatException: x", { Length: > 0 }]) return Fail("Func stack trace");
+    NativeMethods.Library.ResetBacktraceCapture();
     if (funcs.MaybeMap(1, null) != null || funcs.MaybeMap(1, v => v + 1) != 2) return Fail("Option<Func<u32, u32>>");
 }
 // AsyncFunc callbacks: awaited by Rust, completing synchronously and later; cancellation reaches the delegate.

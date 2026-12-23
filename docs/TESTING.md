@@ -85,6 +85,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
 | `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
 | `callback::func::tests::values_errors_and_strings` | `Func` calls: values, strings, a .NET exception, an invalid `bool` |
+| `callback::func::tests::error_sinks_ask_for_and_keep_the_stack_trace` | The flag that asks .NET for a stack trace; first write is the message (also an empty one), second the stack trace |
 | `callback::func::tests::lone_surrogates_become_replacement_characters` | Lone UTF-16 surrogates in a string from .NET become U+FFFD |
 | `callback::func::tests::options_vectors_and_string_lists` | `Func` returning `Option<R>`, `Vec<T>`, `Option<Vec<T>>` and `Vec<String>`; invalid elements are an error |
 | `callback::func::tests::misaligned_vectors_are_copied` | A vector .NET passes from misaligned memory is copied to aligned memory |
@@ -205,7 +206,9 @@ whose `Drop` panics does not abort), `mutable.rs`
 sync call waiting behind an async holder, a by-value return, release mid-flight), `async_funcs.rs` (`AsyncFunc`
 on an async method, a free function and a sync method, completed inside `start` and from another thread; the
 dropped call's token is cancelled), `optional_callbacks.rs` (`Option` of each callback type, null and non-null: `None`
-never calls the trampoline or the release function, a delegate is released once, also when the method fails).
+never calls the trampoline or the release function, a delegate is released once, also when the method fails),
+`callback_stack_traces.rs` (`CallbackError::stack_trace` of a throwing `Func` and a cancelled `AsyncFunc`, capture off, on
+and off again; kind, message and `Display` do not change).
 
 ## .NET tests — `Taskferry.Tests` (185, on net8.0, net9.0, net10.0 and net11.0)
 
@@ -388,6 +391,7 @@ never calls the trampoline or the release function, a delegate is released once,
 | `Strings_RoundTrip` | Empty, ASCII, non-ASCII and 100k-character strings both ways; borrowed `&str` arguments |
 | `Strings_NullIsAnError_LoneSurrogatesAreReplaced` | A `null` return is an `Err`; lone surrogates become U+FFFD |
 | `ThrowingDelegate_IsAnErrInRust_NotAnUnhandledException` | A throwing delegate is `Err(CallbackError)` in Rust, not `RustCallbacks.UnhandledException` |
+| `StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn` | `CallbackError::stack_trace` names the throwing method with capture on and is `None` with it off; the text and `?` do not change; a throwing `StackTrace` getter |
 | `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum returns, alone and in a record |
 | `AsyncMethods_CallFromTokioWorkers` | Calls from Tokio workers; 200 concurrent async calls |
 | `FanOut_10kConcurrentCallsFrom8Threads` | 10k calls from 8 blocking-pool threads |
@@ -409,6 +413,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `AsynchronousCompletion_AfterYieldDelayAndPooledSources` | Completion after `Task.Yield` / `Task.Delay` and from a pooled `IValueTaskSource` (`Channel.ReadAsync`) |
 | `ReturnsEveryCategory` | Unit, `bool`, `string` (borrowed `&str` argument), record, enum, record with enum, `Option` of a primitive / string, `Vec<u32>`, `Vec<String>` |
 | `Exceptions_SyncThrowFaultedTaskAndCancelledTask_AreErrsInRust` | Synchronous throw and faulted task are `Exception`, cancelled tasks `Cancelled`; a null string is an error; nothing on `UnhandledException` |
+| `StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn` (theory) | As for `Func`, capture off and on: a synchronous throw, a faulted and a cancelled task |
 | `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum results, alone and in a record |
 | `CancellingTheExportedCall_CancelsTheDelegatesToken` | Cancelling the exported call cancels the delegate's token and the call throws `OperationCanceledException`; a delegate ignoring its token is discarded safely |
 | `ThousandConcurrentCalls` | 1,000 exported calls each awaiting a delegate; 1,000 delegate calls pending at once in one Rust future |
