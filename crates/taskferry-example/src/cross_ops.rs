@@ -124,6 +124,47 @@ impl Recorder {
         Ok(self.samples.clone())
     }
 
+    /// Every kind of optional argument in one call: `sample` renamed to `name`, with `flags` mapped
+    /// by `map`; `seen` gets the number of flags.
+    pub fn push_optional(
+        &mut self,
+        sample: Option<Sample>,
+        name: Option<&str>,
+        flags: Option<&[bool]>,
+        map: Option<Func<bool, bool>>,
+        seen: Option<Callback<u32>>,
+    ) -> RustResult<Option<Sample>> {
+        let Some(mut sample) = sample else {
+            return Ok(None);
+        };
+        sample.name = name.unwrap_or(&sample.name).to_owned();
+        sample.flags = flags.unwrap_or(&sample.flags).to_vec();
+        if let Some(map) = map {
+            for flag in &mut sample.flags {
+                *flag = map.call(*flag)?;
+            }
+        }
+        if let Some(seen) = seen {
+            seen.call(sample.flags.len() as u32);
+        }
+        Ok(Some(self.push(sample)))
+    }
+
+    /// `push_optional` that reads `name` and `flags` only after it has awaited `ready`.
+    pub async fn push_optional_later(
+        &mut self,
+        sample: Option<Sample>,
+        name: Option<&str>,
+        flags: Option<&[bool]>,
+        ready: Option<AsyncFunc<(), ()>>,
+        seen: Option<Callback<u32>>,
+    ) -> RustResult<Option<Sample>> {
+        if let Some(ready) = ready {
+            ready.invoke().await?;
+        }
+        self.push_optional(sample, name, flags, None, seen)
+    }
+
     /// `base` with the mask `mask(balance)` for every account, called as the stream is pulled.
     pub fn masked(
         &self,

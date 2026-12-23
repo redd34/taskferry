@@ -170,6 +170,42 @@ public class CrossFeatureTests
     }
 
     [Fact]
+    public async Task OptionalArguments_OfEveryKind_InOneCall()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks;
+        var seen = new List<uint>();
+        using (var recorder = Recorder.Create([]))
+        {
+            Assert.Null(recorder.PushOptional(null, null, null, null, null));
+            Assert.Equal("s:10", Show(recorder.PushOptional(S("s", true, false), null, null, null, null)));
+            // Empty is not null: it replaces the name and the flags.
+            Assert.Equal(":", Show(recorder.PushOptional(S("s", true, false), "", ReadOnlyMemory<bool>.Empty, null, seen.Add)));
+            Assert.Equal("é:01", Show(recorder.PushOptional(S("s"), "é", new[] { true, false }, f => !f, seen.Add)));
+            Assert.Equal([0u, 2u], seen);
+
+            Assert.Null(await recorder.PushOptionalLaterAsync(null, null, null, null, null));
+            Assert.Equal("s:10", Show(await recorder.PushOptionalLaterAsync(S("s", true, false), null, null, null, null)));
+
+            // Pending on the delegate: Rust still reads the pinned name and flags afterwards.
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = recorder.PushOptionalLaterAsync(S("s"), "later", new[] { true, true, false }, _ => new ValueTask(ready.Task), seen.Add);
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            Assert.False(pending.IsCompleted);
+            ready.SetResult();
+            Assert.Equal("later:110", Show(await pending));
+            Assert.Equal([0u, 2u, 3u], seen);
+
+            // Failed by one delegate, or never started: the other one is released too.
+            Assert.Throws<RustFfiException>(() => recorder.PushOptional(S("s", true), null, null, _ => throw new InvalidOperationException(), seen.Add));
+            recorder.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => recorder.PushOptional(S("s"), "s", new[] { true }, null, seen.Add));
+            Assert.Throws<ObjectDisposedException>(() => { _ = recorder.PushOptionalLaterAsync(S("s"), "s", new[] { true }, _ => default, null); });
+        }
+        Assert.True(SpinWait.SpinUntil(() => RustCallbacks.LiveCallbacks == callbacks, 5_000));
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
     public async Task FailedCalls_ReleaseEveryArgument()
     {
         long callbacks = RustCallbacks.LiveCallbacks, accounts = ObjectFunctions.LiveAccounts();
