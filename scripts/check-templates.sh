@@ -13,7 +13,8 @@ die() { echo "check-templates: $*" >&2; exit 1; }
 NEW_DIR=$(mktemp -d) || die "mktemp failed"
 [ -n "$NEW_DIR" ] && [ -d "$NEW_DIR" ] || die "mktemp returned no folder"
 WORK=$(cd "$NEW_DIR" && pwd -P)
-trap 'rm -rf "$WORK"' EXIT
+# On Windows a build server can still hold a file here; that must not fail the check.
+trap 'rm -rf "$WORK" || true' EXIT
 
 version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
 content=dotnet/Taskferry.Templates/content
@@ -78,9 +79,10 @@ check_lib() {
   (cd .. && expect lib.out "the library template")
 
   # From its package, as a user without Rust.
-  rid=$(dotnet msbuild demo -getProperty:NETCoreSdkPortableRuntimeIdentifier)
+  rid=$(dotnet msbuild demo -getProperty:NETCoreSdkPortableRuntimeIdentifier | tr -d '\r')
   dotnet pack src/FancyEngine -c Release -o artifacts --nologo -v quiet
-  unzip -l artifacts/FancyEngine.0.1.0.nupkg | grep "runtimes/$rid/native/.*fancy_engine_native" ||
+  # A zip file stores its entry names uncompressed, and Git Bash on Windows has no unzip.
+  grep -aq "runtimes/$rid/native/[^/]*fancy_engine_native" artifacts/FancyEngine.0.1.0.nupkg ||
     die "the package has no native library for $rid"
   rm -rf demo/bin demo/obj
   dotnet run --project demo -p:DemoPackageVersion=0.1.0 -p:TaskferryCargo=no-such-cargo \
