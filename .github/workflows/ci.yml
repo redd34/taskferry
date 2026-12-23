@@ -130,6 +130,8 @@ jobs:
       - name: Build and run the README / getting-started example from scratch
         if: runner.os == 'Linux'
         run: ./scripts/check-docs.sh
+      - name: Create, build, pack and run a project from each dotnet new template
+        run: ./scripts/check-templates.sh
       - name: Build and run samples/QuickStart from the packages
         run: |
           props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")

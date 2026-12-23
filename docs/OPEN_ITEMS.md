@@ -11,9 +11,9 @@ Status of the four phases and the deliberate deviations from the original spec a
   green on GitHub with .NET 8 and 9 (PR #2), and .NET 10 and 11 were added in PR #12. `samples/QuickStart` targets the same four: `verify.sh` runs it on each, the
   CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
   `-f net10.0`.
-- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 40
+- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 42
   `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (60 tests over hand-written manifests).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (69 tests over hand-written manifests).
 - **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
   still have no automated test.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
@@ -69,6 +69,12 @@ Status of the four phases and the deliberate deviations from the original spec a
   - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;
     `__tfy_fn_3u323i32`, return type last), so they no longer collide.
 
+- **F10 — Data structs.** Done (`#[dotnet_export(data)]`): strings, lists, maps, options, nesting; by value, in `Option`,
+  slices, `Vec`, streams, sync and async. Open: as callback arguments and record fields, maps as direct parameters or
+  returns, enums with fields.
+- **F11 — .NET Framework / `netstandard2.0`.** Not supported (the runtime needs function pointers with
+  `UnmanagedCallersOnly`). Several existing Rust-backed .NET libraries still target them.
+
 ## Performance
 
 Leads found while measuring wave 3 (`HotPathBenchmarks`; see [TESTING.md](TESTING.md)). Not yet done:
@@ -120,7 +126,7 @@ Done in `wave4-dotnet`:
   calls (sync no-op, `Task.Run` around it, pinned span in + caller span out, a real marshalled `byte[]`); results
   are in the README and [TESTING.md](TESTING.md).
 - **P6 — Native libraries in downstream packages.** `TaskferryPackRids` / `TaskferryNativeAsset` pack
-  `runtimes/<rid>/native/` (docs/PACKAGING.md). Verified on macOS arm64 with a consumer app that has no Rust
-  toolchain configured (`dotnet run` and NativeAOT publish). The multi-RID GitHub Actions recipe in the doc has
-  not been run end to end.
+  `runtimes/<rid>/native/` (docs/PACKAGING.md), and `dotnet new taskferry-lib` sets it up.
+  `check-templates.sh` runs the packed package without cargo. Its Linux arm64 builds (glibc, musl) ran in their
+  containers. The template's GitHub Actions workflow has not been run on GitHub yet.
 - **P7 — `cargo fmt --check`.** Resolved: the workspace is formatted (`cargo fmt --all --check` passes).

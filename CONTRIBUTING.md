@@ -16,6 +16,7 @@ Thanks for helping. Bug reports with a minimal reproduction are as valuable as c
 ./scripts/verify.sh            # cargo build + test, dotnet build + test, sample, NativeAOT (net8.0 to net11.0)
 SKIP_AOT=1 ./scripts/verify.sh # skip the slow NativeAOT publish
 ./scripts/check-docs.sh        # builds and runs the README / GETTING_STARTED example from scratch
+./scripts/check-templates.sh   # creates and runs a project from each `dotnet new` template
 ./scripts/bench.sh             # BenchmarkDotNet suite (Release); extra args go to BenchmarkDotNet
 ./scripts/miri.sh              # Miri over taskferry-core (needs: rustup toolchain install nightly --component miri)
 ./scripts/asan.sh              # .NET suite against an AddressSanitizer build (nightly; Linux / macOS)
@@ -62,13 +63,14 @@ delete `samples/QuickStart/obj` before switching back to project references.)
 The version lives in two places that must agree: `[workspace.package] version` (and the internal
 `[workspace.dependencies]` versions) in `Cargo.toml`, and `<Version>` in `Directory.Build.props`.
 
-1. Bump both, the `Taskferry.Runtime` version in `docs/GETTING_STARTED.md`, `docs/PACKAGING.md` and
-   `dotnet/PACKAGE_README.md`, and the "x.y.z is out" line in `README.md`. Refresh both lock files, `Cargo.lock` and `tests/edition2024/Cargo.lock`
+1. Bump both, and the versions that `check-docs.sh` and `check-templates.sh` then complain about: `Taskferry.Runtime` in
+   `README.md`, `docs/GETTING_STARTED.md`, `docs/PACKAGING.md`, `dotnet/PACKAGE_README.md` and the templates, and the
+   `taskferry` crate in the templates. Refresh both lock files, `Cargo.lock` and `tests/edition2024/Cargo.lock`
    (`cargo check`, and again with `--manifest-path tests/edition2024/Cargo.toml`). Move the CHANGELOG "Unreleased"
    entries under a `## [x.y.z] - date` heading, merge to `main`. The release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
 2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. `.github/workflows/release.yml` checks the tag against both versions, runs `verify.sh`, packs, publishes
-   `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`, `Taskferry.Runtime`
+   `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`, `Taskferry.Runtime`, `Taskferry.Templates`
    (with symbol packages) to nuget.org, then creates the GitHub Release with the `.nupkg` / `.snupkg` files.
    Anything already published is skipped, so a failed run can be re-run.
 

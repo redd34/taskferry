@@ -27,15 +27,10 @@ while dir=$(dirname "$dir"); do
   case $dir in / | . | ?:) break ;; esac
 done
 # Only from here on is WORK known to be a new folder of ours that may be deleted.
-CARGO_PID=
-cleanup() {
-  if [ -n "$CARGO_PID" ]; then kill "$CARGO_PID" 2>/dev/null || true; wait "$CARGO_PID" 2>/dev/null || true; fi
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
-# The example expects my-engine/target/release, so override any other target, build folder or build target.
-unset CARGO_BUILD_TARGET
-export CARGO_TARGET_DIR=my-engine/target CARGO_BUILD_BUILD_DIR=my-engine/target   # relative to $WORK/app
+trap 'rm -rf "$WORK"' EXIT
+# The example expects my-engine/target/release, so override any other build folder or build target.
+unset CARGO_BUILD_TARGET CARGO_TARGET_DIR
+export CARGO_BUILD_BUILD_DIR=$WORK/app/my-engine/target
 
 # block <file> <name>: the fenced block after the marker line.
 block() {
@@ -66,7 +61,11 @@ documented=$(sed -n 's:.*Include="Taskferry.Runtime" Version="\([^"]*\)".*:\1:p'
 [ -n "$version" ] && [ "$documented" = "$version" ] ||
   die "$GUIDE references Taskferry.Runtime '$documented', but Directory.Build.props says '$version'"
 
-echo "==> cargo new + build (log shown on failure)"
+for f in README.md docs/PACKAGING.md dotnet/PACKAGE_README.md; do
+  grep -q "Include=\"Taskferry.Runtime\" Version=\"$version\"" "$f" || die "$f does not reference Taskferry.Runtime $version"
+done
+
+echo "==> cargo new"
 cd "$WORK/app"
 cargo new --quiet --lib my-engine
 (
@@ -77,20 +76,13 @@ cargo new --quiet --lib my-engine
   cp "$WORK/doc/lib.rs" src/lib.rs
 )
 grep '^edition' my-engine/Cargo.toml
-cargo build --release --manifest-path my-engine/Cargo.toml > "$WORK/cargo.log" 2>&1 &
-CARGO_PID=$!
 
 echo "==> pack Taskferry.Generator and Taskferry.Runtime"
 for p in Generator Runtime; do
   dotnet pack "$REPO/dotnet/Taskferry.$p" -c Release -o "$WORK/feed" --nologo -v quiet
 done
 
-if ! wait "$CARGO_PID"; then CARGO_PID=; cat "$WORK/cargo.log" >&2; die "the documented Rust crate does not build"; fi
-CARGO_PID=
-[ -f my-engine/target/release/taskferry-bindings.json ] ||
-  die "cargo did not build into target/release; if your Cargo configuration sets build.target, remove it for this check"
-
-echo "==> .NET app"
+echo "==> .NET app (its build runs cargo)"
 # Taskferry.* only from the feed just packed, never the published package of the same version.
 cat > NuGet.config <<'XML'
 <configuration>
