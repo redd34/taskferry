@@ -1048,6 +1048,33 @@ public class BindingGeneratorTests
         Assert.Equal(isPublic ? ["Big", "DemoFunctions", "Engine", "Options", "Point", "Segment", "Shape"] : [], visible);
     }
 
+    /// <summary>Internal bindings with every type of manifest version 6, mixed within one method.</summary>
+    [Fact]
+    public void InternalVisibility_CompilesWithDataDelegatesObjectsAndBoolLists()
+    {
+        (string, string)[] all =
+        [
+            ("query", "Query"), ("flags", "slice<bool>"), ("more", "option<vec<bool>>"), ("others", "slice<ref<Engine>>"),
+            ("rest", "option<vec<ref<Engine>>>"), ("pick", "func<Point,bool->option<vec<bool>>>"), ("words", "func<unit->vec<string>>"),
+            ("ask", "asyncfunc<string,Shape->option<Point>>"), ("load", "asyncfunc<unit->vec<bool>>"), ("done", "callback<bool>"),
+        ];
+        // Streams have no borrowed parameters.
+        (string, string)[] owned = [.. all.Select(p => (p.Item1, p.Item2.StartsWith("slice<") ? "vec<" + p.Item2["slice<".Length..] : p.Item2))];
+        var r = Run(Manifest([.. DataShapes(), Data("Mask", ("bits", "vec<bool>"), ("maybe", "option<vec<bool>>")),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("run", ret: "option<Query>", ps: all),
+                M("run_later", "async", ret: "vec<Mask>", ps: all),
+                M("run_each", "stream", ret: "Mask", ps: owned),
+                M("engines", ret: "option<vec<Engine>>"),
+                M("bits", "stream", ret: "vec<bool>")),
+            Function(M("run_free", "async", self: false, ret: "option<vec<Mask>>", ps: all))]),
+            taskferryVisibility: "internal");
+        AssertClean(r);
+        Assert.DoesNotContain(r.Output.GlobalNamespace.GetNamespaceMembers().Single(n => n.Name == "Demo").GetTypeMembers(),
+            t => t.DeclaredAccessibility == Accessibility.Public);
+    }
+
     [Fact]
     public void UnknownVisibility_IsReported()
     {
