@@ -143,8 +143,8 @@ SDK 11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (77 unit tests, 
 helper; 3 runtime integration tests; 1 trybuild harness with 42 compile-fail and 5 run-pass cases), the edition 2024
 fixture (`tests/edition2024`), `Taskferry.Tests` 145/145 on each of net8.0, net9.0, net10.0 and net11.0,
 `Taskferry.Generator.Tests` 69/69, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
-`./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri and ASan have not been
-run since data structs were added.
+`./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri and ASan passed
+in CI on PR #27, with data structs.
 On 2026-12-11 on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
 aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
 the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
