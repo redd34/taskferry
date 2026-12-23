@@ -1,0 +1,23 @@
+error: #[dotnet_export(data)] structs are copied field by field: remove #[repr(..)], or remove `data` to pass a #[repr(C)] record as is
+ --> tests/ui/data_shape.rs:4:8
+  |
+4 | #[repr(C)]
+  |        ^
+
+error: #[dotnet_export(data)] structs need named fields
+  --> tests/ui/data_shape.rs:10:12
+   |
+10 | pub struct Tuple(u32);
+   |            ^^^^^
+
+error: #[dotnet_export(data)] structs cannot be generic
+  --> tests/ui/data_shape.rs:13:19
+   |
+13 | pub struct Generic<T> {
+   |                   ^^^
+
+error: `data` only applies to structs
+  --> tests/ui/data_shape.rs:17:17
+   |
+17 | #[dotnet_export(data)]
+   |                 ^^^^

@@ -15,6 +15,8 @@
                                Default: the manifest's "default_library" (first cdylib with exports).
       TaskferryNamespace       default C# namespace of the generated bindings (#[dotnet_export(namespace = ..)]
                                overrides it per item). Default: the PascalCase library name.
+      TaskferryVisibility      "internal" keeps the generated types out of your library's public API.
+                               Default: public.
       TaskferryManifest        bindings manifest path. Default: <target>/<profile>/taskferry-bindings.json
                                (written by `cargo build`, never by check / clippy / test / rust-analyzer).
                                Set it only when cargo's build-dir is configured apart from the target dir.
@@ -77,6 +79,7 @@
     <!-- The generator filters the manifest to these libraries (build_property.TaskferryLibrary). -->
     <CompilerVisibleProperty Include="TaskferryLibrary" />
     <CompilerVisibleProperty Include="TaskferryNamespace" />
+    <CompilerVisibleProperty Include="TaskferryVisibility" />
   </ItemGroup>
 
   <!-- `dotnet watch` and Visual Studio's up-to-date check rebuild when the Rust sources change. -->

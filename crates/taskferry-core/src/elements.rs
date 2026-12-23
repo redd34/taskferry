@@ -40,6 +40,14 @@ macro_rules! always_valid {
             const ALWAYS_VALID: bool = true;
             unsafe fn validate(_: *const $t) -> RustResult<()> { Ok(()) }
         }
+        impl FfiElement for $t {
+            type Raw = $t;
+            unsafe fn borrow(slice: FfiReadOnlySlice<$t>, scope: &()) -> RustResult<SliceParam<'_, $t>> {
+                // SAFETY: forwarded caller contract.
+                unsafe { slice.borrow_valid(scope) }
+            }
+            fn into_vec(param: SliceParam<'_, $t>) -> Vec<$t> { param.into_vec() }
+        }
     )*};
 }
 always_valid!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize, f32, f64);
@@ -79,6 +87,30 @@ impl<T> std::ops::Deref for SliceParam<'_, T> {
             SliceParam::Copied(v) => v,
         }
     }
+}
+
+/// What `&[T]` / `Vec<T>` parameters may hold: [`FfiField`] types, read in place, and
+/// `#[dotnet_export(data)]` structs, decoded from one buffer. Implemented by `#[dotnet_export]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be a slice / Vec element across the .NET boundary",
+    label = "not a primitive or a #[dotnet_export] record / enum / data struct",
+    note = "slice / Vec elements must be integer or float primitives, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs, #[dotnet_export] enums or #[dotnet_export(data)] structs"
+)]
+pub trait FfiElement: Sized {
+    /// What the slice .NET passes points to.
+    type Raw;
+
+    /// Borrows (or decodes) a slice argument for no longer than `scope`.
+    ///
+    /// # Safety
+    /// As for [`FfiReadOnlySlice::borrow_valid`].
+    unsafe fn borrow(
+        slice: FfiReadOnlySlice<Self::Raw>,
+        scope: &(),
+    ) -> RustResult<SliceParam<'_, Self>>;
+
+    /// The elements as an owned `Vec` (`Vec<T>` parameters).
+    fn into_vec(param: SliceParam<'_, Self>) -> Vec<Self>;
 }
 
 impl<T: Clone> SliceParam<'_, T> {

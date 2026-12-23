@@ -57,7 +57,8 @@ mod tests {
         let mut raw = MaybeUninit::<Switch>::zeroed();
         // SAFETY: `on` is the first byte of the zeroed record; written as a `u8`, as .NET may.
         unsafe { raw.as_mut_ptr().cast::<u8>().write(2) };
-        let err = Switch::from_ffi(raw).unwrap_err();
+        // SAFETY: `Switch` crosses by value: no pointers to keep valid.
+        let err = unsafe { Switch::from_ffi(raw) }.unwrap_err();
         assert!(
             err.message.contains("2 is not a valid `bool`"),
             "{}",
@@ -65,6 +66,7 @@ mod tests {
         );
         // SAFETY: as above.
         unsafe { raw.as_mut_ptr().cast::<u8>().write(1) };
-        assert!(Switch::from_ffi(raw).unwrap().on);
+        // SAFETY: as above.
+        assert!(unsafe { Switch::from_ffi(raw) }.unwrap().on);
     }
 }

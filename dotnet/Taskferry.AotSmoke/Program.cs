@@ -75,6 +75,16 @@ using (var surface = SurfaceOps.Create())
     if (surface.Join(["a", "b"], "+") != "a+b") return Fail("string array");
     if (surface.Reshape(new Pixel(new Point(1, 1), Shape.Circle, 1), Shape.Square).Shape != Shape.Square) return Fail("enum in record");
 }
+// Data structs: strings, nested lists and maps, without reflection.
+var options = new SearchOptions
+{
+    Query = "aot", Limit = 1, Exact = false, Fields = ["a"], Weights = [], Shape = Shape.Square, Shapes = [], Origin = default,
+    Headers = new Dictionary<string, string> { ["k"] = "v" }, Buckets = new Dictionary<ushort, long[]> { [1] = [2] },
+    Filter = new Filter { Field = "f", Any = [new Filter { Field = "g", Any = [] }] },
+};
+SearchOptions echoed = TaskferryExampleFunctions.EchoOptions(options);
+if (echoed.Headers["k"] != "v" || echoed.Buckets[1][0] != 2 || echoed.Filter?.Any[0].Field != "g" || echoed.Language is not null)
+    return Fail("data struct");
 // Exported objects: returned, passed (also optional), in vectors and streamed.
 long accounts = ObjectFunctions.LiveAccounts();
 using (Ledger ledger = await Ledger.CreateAsync("aot", 0))

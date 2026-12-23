@@ -1,0 +1,125 @@
+error: unsupported field type (expected a primitive, bool, String, a #[dotnet_export(data)] struct, a #[dotnet_export] record / enum, or Option / Vec / HashMap / BTreeMap of those)
+  --> tests/ui/data_fields.rs:12:15
+   |
+12 |     pub name: &'static str,
+   |               ^^^^^^^^^^^^
+
+error: `Option<Option<T>>` has no C# type: `null` cannot tell the two apart
+  --> tests/ui/data_fields.rs:17:16
+   |
+17 |     pub maybe: Option<Option<u32>>,
+   |                ^^^^^^^^^^^^^^^^^^^
+
+error: map keys must be String, a primitive, or a #[dotnet_export] type
+  --> tests/ui/data_fields.rs:22:26
+   |
+22 |     pub by_list: HashMap<Vec<u8>, u32>,
+   |                          ^^^^^^^
+
+error[E0277]: `Object` cannot be a field of a #[dotnet_export(data)] struct
+  --> tests/ui/data_fields.rs:27:17
+   |
+27 |     pub object: Object,
+   |                 ^^^^^^ not data that can be copied to .NET
+   |
+help: the trait `FfiData` is not implemented for `Object`
+  --> tests/ui/data_fields.rs:6:1
+   |
+ 6 | pub struct Object {}
+   | ^^^^^^^^^^^^^^^^^
+   = note: fields may be primitives, bool, String, #[dotnet_export(data)] structs, #[dotnet_export] records and enums, and Option, Vec, HashMap and BTreeMap of those
+   = help: the following other types implement trait `FfiData`:
+             BTreeMap<K, V>
+             HashMap<K, V, S>
+             HoldsOthers
+             Option<T>
+             String
+             Vec<T>
+             bool
+             f32
+           and $N others
+note: required by a bound in `__field`
+  --> tests/ui/data_fields.rs:25:1
+   |
+25 | #[dotnet_export(data)]
+   | ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__field`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NotExported` cannot be a field of a #[dotnet_export(data)] struct
+  --> tests/ui/data_fields.rs:28:16
+   |
+28 |     pub plain: Vec<NotExported>,
+   |                ^^^^^^^^^^^^^^^^ not data that can be copied to .NET
+   |
+help: the trait `FfiData` is not implemented for `NotExported`
+  --> tests/ui/data_fields.rs:8:1
+   |
+ 8 | pub struct NotExported {}
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = note: fields may be primitives, bool, String, #[dotnet_export(data)] structs, #[dotnet_export] records and enums, and Option, Vec, HashMap and BTreeMap of those
+   = help: the following other types implement trait `FfiData`:
+             BTreeMap<K, V>
+             HashMap<K, V, S>
+             HoldsOthers
+             Option<T>
+             String
+             Vec<T>
+             bool
+             f32
+           and $N others
+   = note: required for `Vec<NotExported>` to implement `FfiData`
+note: required by a bound in `__field`
+  --> tests/ui/data_fields.rs:25:1
+   |
+25 | #[dotnet_export(data)]
+   | ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__field`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Object` cannot be a field of a #[dotnet_export(data)] struct
+  --> tests/ui/data_fields.rs:25:1
+   |
+25 | #[dotnet_export(data)]
+   | ^^^^^^^^^^^^^^^^^^^^^^ not data that can be copied to .NET
+   |
+help: the trait `FfiData` is not implemented for `Object`
+  --> tests/ui/data_fields.rs:6:1
+   |
+ 6 | pub struct Object {}
+   | ^^^^^^^^^^^^^^^^^
+   = note: fields may be primitives, bool, String, #[dotnet_export(data)] structs, #[dotnet_export] records and enums, and Option, Vec, HashMap and BTreeMap of those
+   = help: the following other types implement trait `FfiData`:
+             BTreeMap<K, V>
+             HashMap<K, V, S>
+             HoldsOthers
+             Option<T>
+             String
+             Vec<T>
+             bool
+             f32
+           and $N others
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NotExported` cannot be a field of a #[dotnet_export(data)] struct
+  --> tests/ui/data_fields.rs:25:1
+   |
+25 | #[dotnet_export(data)]
+   | ^^^^^^^^^^^^^^^^^^^^^^ not data that can be copied to .NET
+   |
+help: the trait `FfiData` is not implemented for `NotExported`
+  --> tests/ui/data_fields.rs:8:1
+   |
+ 8 | pub struct NotExported {}
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = note: fields may be primitives, bool, String, #[dotnet_export(data)] structs, #[dotnet_export] records and enums, and Option, Vec, HashMap and BTreeMap of those
+   = help: the following other types implement trait `FfiData`:
+             BTreeMap<K, V>
+             HashMap<K, V, S>
+             HoldsOthers
+             Option<T>
+             String
+             Vec<T>
+             bool
+             f32
+           and $N others
+   = note: required for `Vec<NotExported>` to implement `FfiData`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

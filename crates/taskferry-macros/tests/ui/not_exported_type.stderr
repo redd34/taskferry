@@ -2,14 +2,14 @@ error[E0277]: `Plain` cannot be passed by value across the .NET boundary
   --> tests/ui/not_exported_type.rs:12:27
    |
 12 |     pub fn take(&self, p: Plain) -> u32 {
-   |                           ^^^^^ not a primitive, bool, or #[dotnet_export] record / enum
+   |                           ^^^^^ not a primitive, bool, or #[dotnet_export] record / enum / data struct
    |
 help: the trait `FfiValue` is not implemented for `Plain`
   --> tests/ui/not_exported_type.rs:3:1
    |
  3 | pub struct Plain {
    | ^^^^^^^^^^^^^^^^
-   = note: add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`
+   = note: add #[dotnet_export(data)] to a struct of plain data, or #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`
    = help: the following other types implement trait `FfiValue`:
              bool
              f32
@@ -25,14 +25,14 @@ error[E0277]: `Plain` cannot be passed by value across the .NET boundary
   --> tests/ui/not_exported_type.rs:12:24
    |
 12 |     pub fn take(&self, p: Plain) -> u32 {
-   |                        ^ not a primitive, bool, or #[dotnet_export] record / enum
+   |                        ^ not a primitive, bool, or #[dotnet_export] record / enum / data struct
    |
 help: the trait `FfiValue` is not implemented for `Plain`
   --> tests/ui/not_exported_type.rs:3:1
    |
  3 | pub struct Plain {
    | ^^^^^^^^^^^^^^^^
-   = note: add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`
+   = note: add #[dotnet_export(data)] to a struct of plain data, or #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`
    = help: the following other types implement trait `FfiValue`:
              bool
              f32

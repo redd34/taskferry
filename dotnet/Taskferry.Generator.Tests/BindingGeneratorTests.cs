@@ -36,6 +36,9 @@ public class BindingGeneratorTests
     private static string Enum(string name, string repr, string ns = "", params (string Name, string Value)[] variants) =>
         $$"""{"kind":"enum",{{Lib("demo", ns)}},"name":"{{name}}","repr":"{{repr}}","variants":[{{string.Join(",", variants.Select(v => $$"""{"name":"{{v.Name}}","value":"{{v.Value}}","doc":""}"""))}}],"doc":""}""";
 
+    private static string Data(string name, params (string Name, string Type)[] fields) =>
+        $$"""{"kind":"data",{{Lib("demo", "")}},"name":"{{name}}","check":"tfy_demo__{{name}}__data_0123abcd","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":""}"""))}}],"doc":"Some <data>"}""";
+
     private static string Function(string method, string ns = "", string cls = "", string library = "demo") =>
         $$"""{"kind":"function",{{Lib(library, ns)}},"class":"{{cls}}","method":{{method}}}""";
 
@@ -72,7 +75,7 @@ public class BindingGeneratorTests
     ];
 
     private static string Manifest(params string[] entries) =>
-        $$"""{"version":5,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
+        $$"""{"version":6,"default_library":"demo","entries":[{{string.Join(",\n", entries)}}]}""";
 
     // ---- driver ----
 
@@ -90,7 +93,7 @@ public class BindingGeneratorTests
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
         .ToArray();
 
-    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null)
+    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null, string? taskferryVisibility = null)
     {
         var parse = new CSharpParseOptions(LanguageVersion.Latest);
         var compilation = CSharpCompilation.Create(
@@ -103,7 +106,7 @@ public class BindingGeneratorTests
             [new BindingGenerator().AsSourceGenerator()],
             [new Text(ManifestPath, manifest)],
             parse,
-            new Options(taskferryLibrary, taskferryNamespace));
+            new Options(taskferryLibrary, taskferryNamespace, taskferryVisibility));
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
         return new Result(output, diagnostics, driver.GetRunResult().GeneratedTrees);
     }
@@ -120,7 +123,7 @@ public class BindingGeneratorTests
         public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(text);
     }
 
-    private sealed class Options(string? library, string? ns) : AnalyzerConfigOptionsProvider
+    private sealed class Options(string? library, string? ns, string? visibility) : AnalyzerConfigOptionsProvider
     {
         private sealed class Values(Dictionary<string, string> values) : AnalyzerConfigOptions
         {
@@ -133,6 +136,7 @@ public class BindingGeneratorTests
             {
                 ["build_property.TaskferryLibrary"] = library,
                 ["build_property.TaskferryNamespace"] = ns,
+                ["build_property.TaskferryVisibility"] = visibility,
             }.Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value!));
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => Empty;
@@ -725,6 +729,86 @@ public class BindingGeneratorTests
         AssertClean(Run(manifest, userCode: user, taskferryNamespace: "Acme.Text"));
     }
 
+    /// <summary><c>#[dotnet_export(data)]</c> structs in every position (manifest version 6).</summary>
+    private static string[] DataShapes() =>
+    [
+        Record("Point", fields: [("x", "f64"), ("on", "bool")]),
+        Enum("Shape", "u8", variants: [("Circle", "1")]),
+        Data("Query", ("text", "string"), ("limit", "u32"), ("language", "option<string>"), ("min", "option<f64>"),
+            ("tags", "map<string,vec<option<string>>>"), ("grid", "vec<vec<i32>>"), ("at", "Point"), ("shapes", "vec<Shape>"),
+            ("next", "option<vec<Query>>")),
+        Data("Empty"),
+        Function(M("find", self: false, ret: "Query", ps: [("query", "Query")])),
+        Function(M("find_many", self: false, ret: "vec<Query>", ps: [("queries", "slice<Query>"), ("more", "vec<Query>")])),
+        Function(M("maybe", self: false, ret: "option<Query>", ps: [("one", "option<Query>"), ("many", "option<vec<Query>>")])),
+        Function(M("find_all", "async", self: false, ret: "option<vec<Query>>", ps: [("one", "Query"), ("queries", "slice<Query>"), ("more", "vec<Query>")])),
+        Function(M("watch", "stream", self: false, ret: "Query", ps: [("one", "option<Query>"), ("queries", "vec<Query>")])),
+    ];
+
+    [Fact]
+    public void DataStructs_AreRecords_WithOptionalOptionFields()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    var q = new Query
+                    {
+                        Text = "a", Limit = 1, Grid = [[1], []], At = new Point(1, true), Shapes = [Shape.Circle],
+                        Tags = new System.Collections.Generic.Dictionary<string, string?[]> { ["k"] = [null] },
+                    };
+                    string? language = (q with { Language = "en" }).Language;
+                    Query found = DemoFunctions.Find(q);
+                    Query[] many = DemoFunctions.FindMany([q], []);
+                    Query? maybe = DemoFunctions.Maybe(null, [q]);
+                    Query[]? all = await DemoFunctions.FindAllAsync(q, [q], [], ct);
+                    await foreach (Query w in DemoFunctions.Watch(null, [q], ct)) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(DataShapes()), userCode: user);
+        AssertClean(r);
+        // Decoded by the Rust future: the buffer has to outlive the native call.
+        Assert.Contains("__tfy_ctx.Pin(__p_queries)", r.Source);
+        Assert.Contains("RustData.Check(library, \"tfy_demo__Query__data_0123abcd\", \"Demo.Query\");", r.Source);
+
+        var missing = Run(Manifest(DataShapes()), userCode: "class Use { object q = new Demo.Query { Text = \"a\" }; }");
+        Assert.Contains(missing.CompileDiagnostics, d => d.Id == "CS9035"); // required member not set
+    }
+
+    [Theory]
+    [InlineData("TFY008", "vec<Engine>")]
+    [InlineData("TFY006", "option<Ghost>")]
+    [InlineData("TFY002", "u32", "clone")]
+    [InlineData("TFY002", "u32", "bad")]
+    public void DataFieldsWithoutACSharpForm_AreReported(string id, string type, string name = "field")
+    {
+        var r = Run(Manifest(Struct("Engine"), Data("Bad", (name, type))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("public", true)]
+    [InlineData("internal", false)]
+    public void Visibility_AppliesToEveryGeneratedType(string? visibility, bool isPublic)
+    {
+        var r = Run(Manifest([.. TypeShapes(), Data("Options", ("shape", "Shape"))]), taskferryVisibility: visibility);
+        AssertClean(r);
+        string[] visible = r.Output.GlobalNamespace.GetNamespaceMembers().Single(n => n.Name == "Demo").GetTypeMembers()
+            .Where(t => t.DeclaredAccessibility == Accessibility.Public).Select(t => t.Name).Order().ToArray();
+        Assert.Equal(isPublic ? ["Big", "DemoFunctions", "Engine", "Options", "Point", "Segment", "Shape"] : [], visible);
+    }
+
+    [Fact]
+    public void UnknownVisibility_IsReported()
+    {
+        var d = Assert.Single(Run(Manifest(TypeShapes()), taskferryVisibility: "private").GeneratorDiagnostics);
+        Assert.Contains("neither 'public' nor 'internal'", d.GetMessage());
+    }
+
     /// <summary>Exported objects as returns and parameters, and async constructors (manifest version 5).</summary>
     [Fact]
     public void Objects_ReturnAndPassWrappers_AndAsyncConstructors()
@@ -905,14 +989,14 @@ public class BindingGeneratorTests
     }
 
     [Theory]
-    [InlineData("""{"version":5,"entries":[""", "truncated")]
-    [InlineData("""{"version":5,"entries":[}""", "unexpected '}'")]
+    [InlineData("""{"version":6,"entries":[""", "truncated")]
+    [InlineData("""{"version":6,"entries":[}""", "unexpected '}'")]
     [InlineData("""{"version":2 "entries":[]}""", "expected ','")]
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
-    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 5)")]
-    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 5)")]
-    [InlineData("""{"version":5,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
-    [InlineData("""{"version":5,"entries":[]} trailing""", "after the JSON value")]
+    [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 6)")]
+    [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 6)")]
+    [InlineData("""{"version":6,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
+    [InlineData("""{"version":6,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]
     public void MalformedManifest_ReportsTfy001WithLocation(string manifest, string message)
     {

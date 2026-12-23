@@ -35,8 +35,12 @@ use std::time::{Duration, Instant, SystemTime};
 use syn::ext::IdentExt;
 use syn::LitStr;
 
-use crate::codegen_rust::{free_symbol, function_symbol, layout_symbol, method_symbol};
-use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExport, StructExport};
+use crate::codegen_rust::{
+    data_symbol, free_symbol, function_symbol, layout_symbol, method_symbol,
+};
+use crate::parser::{
+    DataExport, EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExport, StructExport,
+};
 
 /// Bumped whenever the manifest shape changes; the generator rejects other versions.
 /// 3: records, enums, free functions, `namespace`, `option<..>` / `vec<string>` / named types.
@@ -45,7 +49,8 @@ use crate::parser::{EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExpo
 /// 5: exported objects: `ref<Struct>` parameters (`&T` / `Arc<T>`), struct names as return
 ///    types (also inside `option<..>`), and `async` methods without `self` returning their own
 ///    struct (async constructors); `func<..->..>` parameters (`Func<A, R>`).
-const VERSION: u32 = 5;
+/// 6: `data` entries (`#[dotnet_export(data)]` structs), usable wherever a record is.
+const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
 #[derive(Debug, PartialEq)]
@@ -250,6 +255,42 @@ pub fn emit_record(export: &RecordExport, args: &ExportArgs) -> syn::Result<()> 
         library_fields(args),
         name,
         layout_symbol(&export.name),
+        fields.join(","),
+        escape(&export.doc)
+    );
+    write_fragment(&type_stem(&name), &json, &export.name)
+}
+
+/// 8 hex digits over a data struct's fields: part of its check symbol, so bindings generated for
+/// other fields are reported instead of misreading the buffer.
+pub fn data_hash(export: &DataExport) -> String {
+    let fields: Vec<String> = export
+        .fields
+        .iter()
+        .map(|f| format!("{}:{}", f.name.unraw(), f.schema))
+        .collect();
+    format!("{:08x}", fnv1a(fields.join(",").as_bytes()) as u32)
+}
+
+pub fn emit_data(export: &DataExport, args: &ExportArgs) -> syn::Result<()> {
+    let name = export.name.unraw();
+    let fields: Vec<String> = export
+        .fields
+        .iter()
+        .map(|f| {
+            format!(
+                r#"{{"name":"{}","type":"{}","doc":"{}"}}"#,
+                f.name.unraw(),
+                f.schema,
+                escape(&f.doc)
+            )
+        })
+        .collect();
+    let json = format!(
+        r#"{{"kind":"data",{},"name":"{}","check":"{}","fields":[{}],"doc":"{}"}}"#,
+        library_fields(args),
+        name,
+        data_symbol(export),
         fields.join(","),
         escape(&export.doc)
     );

@@ -275,11 +275,11 @@ mod tests {
     #[test]
     fn enums_validate_discriminants() {
         use taskferry_core::FfiValue;
-        assert_eq!(Shape::from_ffi(5).unwrap(), Shape::Triangle);
-        assert!(Shape::from_ffi(2)
-            .unwrap_err()
-            .message
-            .contains("not a valid `Shape`"));
-        assert_eq!(Level::from_ffi(0).unwrap(), Level::Mid);
+        // SAFETY: enums cross as plain integers.
+        let (triangle, invalid, mid) =
+            unsafe { (Shape::from_ffi(5), Shape::from_ffi(2), Level::from_ffi(0)) };
+        assert_eq!(triangle.unwrap(), Shape::Triangle);
+        assert!(invalid.unwrap_err().message.contains("not a valid `Shape`"));
+        assert_eq!(mid.unwrap(), Level::Mid);
     }
 }

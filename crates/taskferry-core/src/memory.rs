@@ -38,7 +38,7 @@ pub unsafe fn borrow_handle<'a, T>(_scope: &'a (), handle: *const c_void) -> &'a
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an exported object",
     label = "not a #[dotnet_export] struct (without #[repr(C)])",
-    note = "`&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value"
+    note = "`&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value"
 )]
 pub unsafe trait FfiObject: Send + Sync + 'static {}
 
@@ -413,18 +413,22 @@ pub trait IntoFfi {
 )]
 pub unsafe trait FfiPrimitive: Copy + Send + Sync + 'static {}
 
-/// Types passed *by value* from .NET: primitives, `bool`, records and enums.
+/// Types passed *by value* from .NET: primitives, `bool`, records, enums and data structs.
 /// `from_ffi` validates what .NET sent (e.g. an enum discriminant), so an
 /// out-of-range value becomes an error instead of undefined behaviour.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be passed by value across the .NET boundary",
-    label = "not a primitive, bool, or #[dotnet_export] record / enum",
-    note = "add #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or to a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`"
+    label = "not a primitive, bool, or #[dotnet_export] record / enum / data struct",
+    note = "add #[dotnet_export(data)] to a struct of plain data, or #[dotnet_export] to a #[repr(C)] #[derive(Clone, Copy)] struct or a fieldless enum with an explicit integer #[repr]; take exported objects as `&T` or `Arc<T>`"
 )]
 pub trait FfiValue: Sized {
     /// The C-ABI representation .NET passes.
     type Ffi: Copy;
-    fn from_ffi(value: Self::Ffi) -> RustResult<Self>;
+
+    /// # Safety
+    /// `value` must be what the generated C# passed for this type. A data struct's buffer must be
+    /// readable for the duration of this call.
+    unsafe fn from_ffi(value: Self::Ffi) -> RustResult<Self>;
 }
 
 macro_rules! primitives {
@@ -435,9 +439,13 @@ macro_rules! primitives {
             type Ffi = $t;
             fn into_ffi(self) -> $t { self }
         }
+        impl IntoFfiVec for $t {
+            type Ffi = FfiOwnedSlice<$t>;
+            fn vec_into_ffi(items: Vec<$t>) -> FfiOwnedSlice<$t> { items.into() }
+        }
         impl FfiValue for $t {
             type Ffi = $t;
-            fn from_ffi(value: $t) -> RustResult<$t> { Ok(value) }
+            unsafe fn from_ffi(value: $t) -> RustResult<$t> { Ok(value) }
         }
     )*};
 }
@@ -453,7 +461,7 @@ impl IntoFfi for bool {
 /// Any non-zero byte is `true` (a C# `bool` may hold other values than 0 / 1).
 impl FfiValue for bool {
     type Ffi = u8;
-    fn from_ffi(value: u8) -> RustResult<bool> {
+    unsafe fn from_ffi(value: u8) -> RustResult<bool> {
         Ok(value != 0)
     }
 }
@@ -472,20 +480,39 @@ impl IntoFfi for String {
     }
 }
 
-impl<T: crate::elements::FfiField> IntoFfi for Vec<T> {
-    type Ffi = FfiOwnedSlice<T>;
-    fn into_ffi(self) -> FfiOwnedSlice<T> {
-        self.into()
+/// Elements of a returned `Vec<T>`. Primitives, records and enums hand over the `Vec`'s own
+/// buffer; the others describe how they cross. Implemented by `#[dotnet_export]`.
+#[diagnostic::on_unimplemented(
+    message = "`Vec<{Self}>` cannot be returned across the .NET boundary",
+    label = "not a primitive, String, or #[dotnet_export] type",
+    note = "return a `Vec` of primitives, String, #[dotnet_export] records, enums or #[dotnet_export(data)] structs, or `Vec<Arc<T>>` of exported objects"
+)]
+pub trait IntoFfiVec: Sized {
+    type Ffi;
+    fn vec_into_ffi(items: Vec<Self>) -> Self::Ffi;
+}
+
+impl<T: IntoFfiVec> IntoFfi for Vec<T> {
+    type Ffi = T::Ffi;
+    fn into_ffi(self) -> T::Ffi {
+        T::vec_into_ffi(self)
+    }
+}
+
+impl IntoFfiVec for bool {
+    type Ffi = FfiOwnedSlice<bool>;
+    fn vec_into_ffi(items: Vec<bool>) -> FfiOwnedSlice<bool> {
+        items.into()
     }
 }
 
 /// `Vec<String>` -> one owned slice of UTF-8 slices. .NET decodes every string and
 /// then calls the outer `drop_fn` once, which frees the strings and the array; the
 /// inner `drop_fn`s are no-ops, so freeing an element on its own cannot double free.
-impl IntoFfi for Vec<String> {
+impl IntoFfiVec for String {
     type Ffi = FfiOwnedSlice<FfiString>;
-    fn into_ffi(self) -> FfiOwnedSlice<FfiString> {
-        let items: Vec<FfiString> = self
+    fn vec_into_ffi(items: Vec<String>) -> FfiOwnedSlice<FfiString> {
+        let items: Vec<FfiString> = items
             .into_iter()
             .map(|s| {
                 let mut bytes = ManuallyDrop::new(s.into_bytes());
@@ -511,10 +538,10 @@ impl IntoFfi for Vec<String> {
 /// `Vec<Arc<T>>` of exported objects -> one owned slice of handles, each a new strong
 /// reference. .NET wraps every handle and zeroes its slot, then frees the slice once; the
 /// drop function releases the handles still in it (all of them when .NET discards it).
-impl<T: FfiObject> IntoFfi for Vec<std::sync::Arc<T>> {
+impl<T: FfiObject> IntoFfiVec for std::sync::Arc<T> {
     type Ffi = FfiOwnedSlice<*const c_void>;
-    fn into_ffi(self) -> FfiOwnedSlice<*const c_void> {
-        let handles: Vec<*const c_void> = self.into_iter().map(IntoFfi::into_ffi).collect();
+    fn vec_into_ffi(items: Vec<Self>) -> FfiOwnedSlice<*const c_void> {
+        let handles: Vec<*const c_void> = items.into_iter().map(IntoFfi::into_ffi).collect();
         let mut handles = ManuallyDrop::new(handles);
         LIVE_BUFFERS.fetch_add(1, Ordering::Relaxed);
         FfiOwnedSlice {
@@ -535,7 +562,7 @@ unsafe extern "C" fn drop_object_vec<T: FfiObject>(
         return;
     }
     LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
-    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfi for Vec<Arc<T>>` above and .NET
+    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfiVec for Arc<T>` above and .NET
     // calls this exactly once; every non-null slot still holds the strong reference
     // `Arc::into_raw` made (.NET zeroes the slots whose reference it took over).
     let handles = unsafe { Vec::from_raw_parts(ptr, len, cap) };
@@ -558,7 +585,7 @@ unsafe extern "C" fn drop_string_vec(ptr: *mut FfiString, len: usize, cap: usize
         return;
     }
     LIVE_BUFFERS.fetch_sub(1, Ordering::Relaxed);
-    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfi for Vec<String>` above
+    // SAFETY: (ptr, len, cap) came from the `Vec` in `IntoFfiVec for String` above
     // and .NET calls this exactly once (guarded by its converter's try/finally).
     let items = unsafe { Vec::from_raw_parts(ptr, len, cap) };
     for s in items {
@@ -732,8 +759,10 @@ mod tests {
         // SAFETY: `has_value == 1`.
         assert_eq!(unsafe { some.value.assume_init() }, 7);
         assert_eq!(None::<u32>.into_ffi().has_value, 0);
-        assert!(bool::from_ffi(2).unwrap());
-        assert!(!bool::from_ffi(0).unwrap());
+        // SAFETY: plain bytes.
+        assert!(unsafe { bool::from_ffi(2) }.unwrap());
+        // SAFETY: as above.
+        assert!(!unsafe { bool::from_ffi(0) }.unwrap());
     }
 }
 
