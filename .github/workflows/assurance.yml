@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tfm: [net8.0, net9.0]
+        tfm: [net8.0, net11.0] # oldest and newest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +58,8 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+            10.0.x
+            11.0.x
       - name: Install LLVM's shared ASan runtime (matching the default clang)
         run: |
           v=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -n1)
@@ -89,6 +91,8 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+            10.0.x
+            11.0.x
           architecture: x86
       - name: Check the dotnet on PATH is x86
         run: |
@@ -99,7 +103,7 @@ jobs:
         run: cargo test --release --locked --target i686-pc-windows-msvc -p taskferry-core -p taskferry-example
       - name: cargo build (i686 cdylib + bindings manifest)
         run: cargo build --release --locked --target i686-pc-windows-msvc -p taskferry-example
-      - name: dotnet test (win-x86, net8.0 + net9.0)
+      - name: dotnet test (win-x86, net8.0 to net11.0)
         env:
           # LayoutParity asserts this, so the job cannot pass while running 64-bit.
           TASKFERRY_EXPECT_POINTER_SIZE: "4"

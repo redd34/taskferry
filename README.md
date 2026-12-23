@@ -16,7 +16,7 @@ Annotate Rust with `#[dotnet_export]`; a Roslyn source generator emits the C# bi
 compile time. No hand-written P/Invoke, no serialization, no runtime reflection.
 
 ```sh
-cargo add taskferry                     # Rust side
+cargo add taskferry futures             # Rust side
 dotnet add package Taskferry.Runtime    # .NET side
 ```
 
@@ -36,18 +36,19 @@ dotnet add package Taskferry.Runtime    # .NET side
 - **Built to be trusted.** 10,000 calls pending through compacting GCs, Miri (Tree and Stacked Borrows),
   AddressSanitizer, 32-bit targets and NativeAOT publish, all in CI.
 
-> **0.1.0 is out.** CI runs the full suite on .NET 8 and .NET 9 across Linux x64 and arm64, macOS arm64 and
-> x64, and Windows x64, and builds the sample from the packed NuGet packages. The assurance workflow adds
+> **0.1.1 is out.** CI runs the full suite on .NET 8, 9, 10 and 11 across Linux x64 and arm64, macOS arm64
+> and x64, and Windows x64, and builds the sample from the packed NuGet packages. The assurance workflow adds
 > Miri, Linux ASan and win-x86.
 
 ## Quick start
 
-Requires Rust 1.85 or newer and the .NET 9 SDK (the libraries also support .NET 8).
+Requires Rust 1.85 or newer and the .NET 10 SDK or newer (the libraries also run on .NET 8 and 9).
 
 ```sh
-git clone https://github.com/redd34/taskferry && cd taskferry
+git clone https://github.com/redd34/taskferry
+cd taskferry
 cargo build --release
-dotnet run --project samples/QuickStart -f net9.0   # or -f net8.0 with the .NET 8 runtime
+dotnet run --project samples/QuickStart -f net10.0   # or -f net11.0 with the .NET 11 SDK
 ```
 
 ```text
@@ -58,41 +59,69 @@ Rust error (expected, invalid tokenizer JSON): expected ident at line 1 column 2
 
 ## Example
 
-Rust:
+Rust (`src/lib.rs` of a `cdylib` crate named `my-engine`):
 
+<!-- docs-check: my-engine/src/lib.rs -->
 ```rust
-use futures::Stream;
-use taskferry_core::RustResult;
-use taskferry_macros::dotnet_export;
+use futures::{stream, Stream};
+use taskferry::{dotnet_export, RustResult};
 
 #[dotnet_export]
-pub struct TokenizerEngine { /* state owned on the Rust heap */ }
+pub struct Scaler {
+    factor: u32,
+}
 
 #[dotnet_export]
-impl TokenizerEngine {
-    pub fn new(vocab_json: &[u8]) -> RustResult<Self> { /* ... */ }
+impl Scaler {
+    /// Becomes the static factory `Scaler.Create(uint factor)`.
+    pub fn new(factor: u32) -> Self {
+        Scaler { factor }
+    }
 
-    /// Tokenizing is CPU-bound, so it runs on Tokio's blocking pool (and `text` is copied once).
-    /// Without `blocking`, `text` would be pinned .NET memory, not copied. The Vec is handed over without a copy.
-    #[taskferry(blocking)]
-    pub async fn encode_async(&self, text: &[u8]) -> RustResult<Vec<u32>> { /* ... */ }
+    /// Becomes `ValueTask<IMemoryOwner<uint>> ScaleAsync(ReadOnlyMemory<uint> input, CancellationToken cancellationToken = default)`.
+    /// `input` is pinned .NET memory (not copied); the returned Vec is handed over without a copy.
+    /// This body never awaits, so it completes inline on the calling thread; a body that awaits pending work
+    /// continues on Tokio, and a CPU-heavy one should be marked `#[taskferry(blocking)]`.
+    pub async fn scale_async(&self, input: &[u32]) -> RustResult<Vec<u32>> {
+        Ok(input.iter().map(|x| x * self.factor).collect())
+    }
 
-    /// Pulled one item at a time by `await foreach`. (`prompt` is copied: owned parameters always are.)
-    pub fn stream_tokens(&self, prompt: String) -> impl Stream<Item = RustResult<u32>> { /* ... */ }
+    /// Becomes `IAsyncEnumerable<uint> Multiples(uint count, CancellationToken cancellationToken = default)`.
+    pub fn multiples(&self, count: u32) -> impl Stream<Item = RustResult<u32>> {
+        let factor = self.factor;
+        stream::iter((1..=count).map(move |i| Ok(i * factor)))
+    }
+
+    /// Becomes `string Describe()`. The string is copied into a .NET string.
+    pub fn describe(&self) -> String {
+        format!("multiplies by {}", self.factor)
+    }
 }
 ```
 
-Generated C# API:
+C# (`Program.cs`), calling the generated `Scaler` class:
 
+<!-- docs-check: MyApp/Program.cs -->
 ```csharp
-using var engine = TokenizerEngine.Create(vocabBytes);
+using System.Buffers;
+using MyEngine;   // the cdylib name, in PascalCase
 
-using IMemoryOwner<uint> tokens = await engine.EncodeAsync(inputMemory, cancellationToken);
-ReadOnlySpan<uint> ids = tokens.Memory.Span;       // Rust's buffer, not a copy
+using var scaler = Scaler.Create(3);
+Console.WriteLine(scaler.Describe());
 
-await foreach (uint token in engine.StreamTokens("Hello world", cancellationToken))
-    Console.WriteLine(token);                       // breaking out drops the Rust stream
+uint[] input = [1, 2, 3];
+using (IMemoryOwner<uint> result = await scaler.ScaleAsync(input))
+{
+    Console.WriteLine(string.Join(", ", result.Memory.ToArray()));   // 3, 6, 9
+}
+
+await foreach (uint m in scaler.Multiples(3))
+    Console.WriteLine(m);
 ```
+
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) builds this example from scratch in five minutes: the
+commands, the two lines for `Cargo.toml` and the project file. CI builds and runs the same code
+(`scripts/check-docs.sh`).
 
 ## How it works
 
@@ -234,7 +263,7 @@ and callbacks inside records, `Option` or return types.
 ## Callbacks
 
 ```rust
-use taskferry_core::{Callback, RustResult};
+use taskferry::{dotnet_export, Callback, RustResult};
 
 #[dotnet_export]
 impl Ops {
@@ -261,7 +290,7 @@ a `Callback` from any thread; the .NET delegate is released when the last clone 
 ### Callbacks that return a value: `Func<A, R>`
 
 ```rust
-use taskferry_core::{Func, RustResult};
+use taskferry::{dotnet_export, Func, RustResult};
 
 #[dotnet_export]
 impl Ops {
@@ -308,7 +337,7 @@ How outcomes reach .NET:
 
 `RustLocation` is the panic's `file:line:col`. `RustBacktrace` is set only when capture is on:
 `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
-`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry_core::panic::set_backtrace_capture`).
+`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry::panic::set_backtrace_capture`).
 `ToString()` appends both. Caught panics are not printed to stderr; `TASKFERRY_PANIC_STDERR=1` prints them as
 well. The environment variables must be set before the process starts: .NET's
 `Environment.SetEnvironmentVariable` does not reach the native environment on Linux and macOS.
@@ -317,7 +346,7 @@ well. The environment variables must be set before the process starts: .NET's
 
 The Tokio runtime can be sized before the first call, from .NET with
 `NativeMethods.Library.ConfigureRuntime(new RustRuntimeOptions { WorkerThreads = 4 })`, from Rust with
-`taskferry_core::runtime::configure(|builder| ..)`, or with `TASKFERRY_WORKER_THREADS` /
+`taskferry::runtime::configure(|builder| ..)`, or with `TASKFERRY_WORKER_THREADS` /
 `TASKFERRY_MAX_BLOCKING_THREADS`. `RustDiagnostics` reports live handles, buffers and cancel cells, the call
 context pool (`PoolStats`, sized by `RustTaskBridge.MaxPooledContexts` or `TASKFERRY_MAX_POOLED_CONTEXTS`), and,
 when `TrackLeaks` (or `TASKFERRY_TRACK_LEAKS=1`) is on, raises `LeakDetected` with the creation stack trace of
@@ -331,6 +360,8 @@ every `IMemoryOwner<T>` that was garbage collected without `Dispose`. Details:
 ./scripts/bench.sh             # BenchmarkDotNet suite
 ```
 
+These need the .NET 11 SDK and older runtimes: see [CONTRIBUTING.md](CONTRIBUTING.md#prerequisites).
+
 Deeper checks, run in CI by `.github/workflows/assurance.yml` and locally by `./scripts/miri.sh` and
 `./scripts/asan.sh`: Miri over `taskferry-core`'s tests (also as 32-bit targets), the .NET suite against an
 AddressSanitizer build of the example library, and a win-x86 job. See [docs/ASSURANCE.md](docs/ASSURANCE.md).
@@ -340,28 +371,30 @@ flowchart LR
     A["cargo build --release<br/>(emits bindings manifest)"] --> B["cargo test<br/>(unit + trybuild)"]
     B --> C["dotnet build<br/>(runs the generator)"]
     C --> D["copy cdylib<br/>next to tests"]
-    D --> E["dotnet test<br/>runtime net8.0 + net9.0,<br/>generator tests"]
-    E --> F["dotnet publish<br/>PublishAot=true<br/>net8.0 + net9.0"]
+    D --> E["dotnet test<br/>on net8.0 to net11.0,<br/>generator tests"]
+    E --> F["dotnet publish<br/>PublishAot=true<br/>net8.0 to net11.0"]
     F --> G["run AOT smoke binary"]
 ```
 
 ## Test results
 
-Last full run: 2026-12-11, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime. Details for
-every test are in [docs/TESTING.md](docs/TESTING.md).
+Last full run: 2026-12-22, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 with the .NET 8.0.34, 9.0.23 and 10.0.16
+runtimes. Details for every test are in [docs/TESTING.md](docs/TESTING.md).
 
 | Suite | Tests | Passed | Failed |
 |---|---:|---:|---:|
-| Rust unit tests (core 50, macros 11, example 11; 1 is a child-process helper, ignored) | 72 | 71 | 0 |
+| Rust unit tests (core 50, macros 12, example 11; 1 is a child-process helper, ignored) | 73 | 72 | 0 |
 | Rust integration tests (`taskferry-core/tests`, runtime configuration) | 3 | 3 | 0 |
-| Macro `trybuild` harness (39 compile-fail + 5 run-pass cases) | 1 | 1 | 0 |
+| Macro `trybuild` harness (40 compile-fail + 5 run-pass cases) | 1 | 1 | 0 |
 | .NET `Taskferry.Tests` on net8.0 | 129 | 129 | 0 |
 | .NET `Taskferry.Tests` on net9.0 | 129 | 129 | 0 |
+| .NET `Taskferry.Tests` on net10.0 | 129 | 129 | 0 |
+| .NET `Taskferry.Tests` on net11.0 | 129 | 129 | 0 |
 | .NET `Taskferry.Generator.Tests` | 60 | 60 | 0 |
-| Quick-start sample (net8.0 and net9.0) | 2 | 2 | 0 |
-| NativeAOT smoke test (publish + run, net8.0 and net9.0) | 2 | 2 | 0 |
+| Quick-start sample (net8.0 to net11.0) | 4 | 4 | 0 |
+| NativeAOT smoke test (publish + run, net8.0 to net11.0) | 4 | 4 | 0 |
 
-Also on 2026-12-11, locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
+On 2026-12-11 (0.1.0), locally on macOS arm64: `./scripts/miri.sh` (all passes) and `./scripts/asan.sh`
 (`Taskferry.Tests` 129/129 under AddressSanitizer). All of these, plus the win-x86 job, run in CI (`.github/workflows/assurance.yml`).
 
 ### Benchmarks
@@ -456,7 +489,7 @@ results and the method are in [docs/SHOWCASE.md](docs/SHOWCASE.md); run it with 
   each platform, so its users need no Rust toolchain.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): Tokio runtime settings, the call context pool, diagnostics
   and leak tracking.
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): build warnings (TASKFERRY001/002/003, TFY001–TFY007),
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): build warnings (TASKFERRY001/002/003, TFY001–TFY009),
   `DllNotFoundException`, `EntryPointNotFoundException`, ABI mismatches, stale bindings.
 
 Versions: the crates and the NuGet packages share one version number; use the same version of each.

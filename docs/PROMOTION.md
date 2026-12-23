@@ -10,13 +10,13 @@ Legend: ✅ done · 🟡 prepared, waiting on a decision or credential · ⬜ no
 
 | # | Step | Status | Notes |
 |---|---|---|---|
-| 1.1 | CI on Linux, Windows, macOS | ✅ (new legs pending) | `.github/workflows/ci.yml` runs `scripts/verify.sh` on Linux x64/arm64, macOS arm64/x64, Windows x64, plus a package-consumer job; the updated workflow has not run on GitHub yet |
+| 1.1 | CI on Linux, Windows, macOS | ✅ | `.github/workflows/ci.yml` runs `scripts/verify.sh` on Linux x64/arm64, macOS arm64/x64, Windows x64, plus a package-consumer job |
 | 1.2 | Crate metadata for crates.io | ✅ | `cargo publish --dry-run` passes for `taskferry-core`, `taskferry-macros` and the facade `taskferry` |
-| 1.3 | NuGet packages for runtime and generator | ✅ packable, not published | `dotnet pack` into `artifacts/nuget/` |
+| 1.3 | NuGet packages for runtime and generator | ✅ | Published: `Taskferry.Runtime`, `Taskferry.Generator` |
 | 1.4 | Decide the name | ✅ | **Taskferry** (crates `taskferry-core`, `taskferry-macros`; packages `Taskferry.Runtime`, `Taskferry.Generator`). See section 5 |
-| 1.5 | Publish to crates.io and NuGet | 🟡 one step away | `.github/workflows/release.yml` publishes on a `v*` tag via trusted publishing; needs one-time setup, see below |
+| 1.5 | Publish to crates.io and NuGet | ✅ | 0.1.0 released on 2026-12-15; `.github/workflows/release.yml` publishes on a `v*` tag |
 
-### How to publish 0.1.0
+### How to publish a release
 
 Publishing is permanent (a crates.io version can be yanked but never deleted), so it is triggered
 by you, not automatically. The full steps are in [CONTRIBUTING.md](../CONTRIBUTING.md), "Releasing"; in short:
@@ -26,8 +26,8 @@ by you, not automatically. The full steps are in [CONTRIBUTING.md](../CONTRIBUTI
    crates.io only allows trusted publishing once a crate exists, so the very first release uses the token
    fallback (`CRATES_IO_TRUSTED_PUBLISHING=false` plus an environment secret `CARGO_REGISTRY_TOKEN`, removed
    afterwards).
-2. Bump the version in `Cargo.toml` and `Directory.Build.props`, move the CHANGELOG entries, merge to `main`.
-3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`.
+2. Bump the versions and refresh the lock files as listed there, move the CHANGELOG entries, merge to `main`.
+3. Push a tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 The release workflow checks that the tag matches both versions, runs the full verification, then
 publishes `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`,
@@ -64,7 +64,7 @@ with their own rules, and should be timed for when someone can actually install 
 | 4.4 | Hacker News "Show HN" | 🟡 draft below | Needs a working install path |
 | 4.5 | awesome-rust / awesome-dotnet | ⬜ | Usually require a published, maintained package |
 | 4.6 | Answer existing questions | ⬜ | Demand list in section 7; answer with a real solution, disclose authorship |
-| 4.7 | Flagship use case: tokenizers for .NET | ⬜ | A concrete package built on the bridge gives non-interop people a reason to arrive |
+| 4.7 | Flagship use case: tokenizers for .NET | 🟡 reconsider | A concrete package built on the bridge gives non-interop people a reason to arrive, but Microsoft.ML.Tokenizers already has 25.7M downloads |
 
 ### Draft: Reddit (r/rust)
 
@@ -110,13 +110,14 @@ Availability checked against the live registries on 2026-11-26:
 | Tether (considered) | taken | taken; also a cryptocurrency brand |
 | Causeway (considered) | reserved by another project | free |
 
-Names are not reserved until something is published under them (step 1.5).
+Names are not reserved until something is published under them (step 1.5). Since 0.1.0 all of the Taskferry names
+above are, except the bare NuGet id `Taskferry`.
 
 ## 6. Engineering deliverables for this plan
 
 | Deliverable | Where | Verified by |
 |---|---|---|
-| CI on Ubuntu, macOS, Windows | `.github/workflows/ci.yml` | Green on all three at `73cd4c1`; the current workflow (more legs, package consumer) not yet run on GitHub |
+| CI on Ubuntu, macOS, Windows | `.github/workflows/ci.yml` | Green on GitHub for the 0.1.0 release |
 | Crate metadata | `Cargo.toml`, `crates/*/Cargo.toml` | `cargo publish --dry-run` for the three published crates |
 | NuGet packaging | `dotnet/Taskferry.Runtime`, `dotnet/Taskferry.Generator` (+ `build/*.targets`) | `dotnet pack`; a consumer using only the two `.nupkg` files built, ran and AOT-published on macOS |
 | One-property consumer setup | `TaskferryCargoTargetDir` | Used by the tests, the AOT smoke app and the sample |
@@ -190,8 +191,8 @@ driver, DataFusionSharp, LanceDB). They are the natural first users and the best
 ## 8. Suggested order from here
 
 1. ~~Decide the name and rename the repo to match.~~ Done.
-2. Publish 0.1.0 to crates.io and NuGet (needs your API tokens and an explicit go-ahead).
+2. ~~Publish to crates.io and NuGet.~~ Done: 0.1.0, 2026-12-15.
 3. Rewrite the blog draft in your own voice and publish it.
 4. Post to r/rust (project flair) and r/dotnet; TWiR picks project news up from r/rust.
 5. Once past 50 stars or 2,000 downloads: awesome-rust PR; email dotInsights.
-6. Build the flagship package (tokenizers for .NET) on the published crates.
+6. Build a flagship package on the published crates. Reconsider tokenizers for .NET first (4.7).

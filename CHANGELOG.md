@@ -5,6 +5,21 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [0.1.1] - 2026-12-22
+
+### Fixed
+
+- Exported stream methods taking `&self` now compile in edition 2024 crates.
+
+### Changed
+
+- .NET 10 and 11 are tested; `Taskferry.Runtime` adds a `net10.0` build.
+- Both NuGet packages have an icon.
+
+### Documentation
+
+- README and getting-started example now use the `taskferry` crate alone and are built in CI.
+
 ## [0.1.0] - 2026-12-11
 
 First public release. Put `#[dotnet_export]` on Rust structs, impl blocks and functions; the
@@ -88,4 +103,5 @@ Apple M-series, .NET 9 (see docs/TESTING.md for methodology and the full tables)
 - Miri (Tree and Stacked Borrows, including 32-bit targets), an AddressSanitizer run of the .NET suite, and a
   32-bit Windows job (`.github/workflows/assurance.yml`, docs/ASSURANCE.md).
 
+[0.1.1]: https://github.com/redd34/taskferry/releases/tag/v0.1.1
 [0.1.0]: https://github.com/redd34/taskferry/releases/tag/v0.1.0

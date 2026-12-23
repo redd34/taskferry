@@ -6,15 +6,16 @@ Thanks for helping. Bug reports with a minimal reproduction are as valuable as c
 ## Prerequisites
 
 - Rust stable (the published crates must keep building on the MSRV in `Cargo.toml`, `rust-version`).
-- .NET 9 SDK and the .NET 8 runtime (the tests run on both).
+- .NET 11 SDK and the .NET 8, 9 and 10 runtimes (the tests run on all four).
 - For NativeAOT: the platform's native toolchain (Xcode command-line tools, `clang` on Linux, or the MSVC C++
   build tools on Windows).
 
 ## Build and test
 
 ```sh
-./scripts/verify.sh            # cargo build + test, dotnet build + test (net8.0, net9.0), sample, NativeAOT (net8.0, net9.0)
+./scripts/verify.sh            # cargo build + test, dotnet build + test, sample, NativeAOT (net8.0 to net11.0)
 SKIP_AOT=1 ./scripts/verify.sh # skip the slow NativeAOT publish
+./scripts/check-docs.sh        # builds and runs the README / GETTING_STARTED example from scratch
 ./scripts/bench.sh             # BenchmarkDotNet suite (Release); extra args go to BenchmarkDotNet
 ./scripts/miri.sh              # Miri over taskferry-core (needs: rustup toolchain install nightly --component miri)
 ./scripts/asan.sh              # .NET suite against an AddressSanitizer build (nightly; Linux / macOS)
@@ -29,7 +30,8 @@ Windows (x64). CI also runs:
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo +1.85 check -p taskferry-core -p taskferry-macros -p taskferry --all-targets   # MSRV
+cargo +1.85 check --locked -p taskferry-core -p taskferry-macros -p taskferry   # MSRV, libraries only
+cargo +1.85 test --locked -p taskferry-core
 ```
 
 and builds `samples/QuickStart` from the packed NuGet packages:
@@ -46,6 +48,8 @@ delete `samples/QuickStart/obj` before switching back to project references.)
 
 ## Guidelines
 
+- The example in `README.md` and `docs/GETTING_STARTED.md` is the same code in both files, and `check-docs.sh`
+  runs it. Keep the `<!-- docs-check: .. -->` comment directly above each tested block.
 - Every `unsafe` block, in Rust and C#, has a `// SAFETY:` comment that argues pointer validity, alignment and
   lifetime.
 - A struct crossing the boundary is `#[repr(C)]` in Rust and `[StructLayout(LayoutKind.Sequential)]` in C#, with
@@ -58,9 +62,11 @@ delete `samples/QuickStart/obj` before switching back to project references.)
 The version lives in two places that must agree: `[workspace.package] version` (and the internal
 `[workspace.dependencies]` versions) in `Cargo.toml`, and `<Version>` in `Directory.Build.props`.
 
-1. Bump both, move the CHANGELOG "Unreleased" entries under a `## [x.y.z] - date` heading, merge to `main`. The
-   release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
-2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+1. Bump both, the `Taskferry.Runtime` version in `docs/GETTING_STARTED.md`, `docs/PACKAGING.md` and
+   `dotnet/PACKAGE_README.md`, and the "x.y.z is out" line in `README.md`. Refresh both lock files, `Cargo.lock` and `tests/edition2024/Cargo.lock`
+   (`cargo check`, and again with `--manifest-path tests/edition2024/Cargo.toml`). Move the CHANGELOG "Unreleased"
+   entries under a `## [x.y.z] - date` heading, merge to `main`. The release workflow refuses a tag without that heading and uses its section as the GitHub Release notes.
+2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. `.github/workflows/release.yml` checks the tag against both versions, runs `verify.sh`, packs, publishes
    `taskferry-core`, `taskferry-macros`, `taskferry` to crates.io and `Taskferry.Generator`, `Taskferry.Runtime`
    (with symbol packages) to nuget.org, then creates the GitHub Release with the `.nupkg` / `.snupkg` files.

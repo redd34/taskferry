@@ -5,13 +5,15 @@
     Cargo.toml (the release workflow checks tag == Cargo version == this value).
   -->
   <PropertyGroup>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>redd34</Authors>
     <Copyright>Copyright (c) taskferry contributors</Copyright>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/redd34/taskferry</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/redd34/taskferry</PackageProjectUrl>
+    <!-- Each packable project packs ../icon.png under this name. -->
+    <PackageIcon>icon.png</PackageIcon>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

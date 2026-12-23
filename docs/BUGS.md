@@ -70,8 +70,9 @@ callback.
 ### B16 — A panic hook installed after taskferry's replaces it
 taskferry installs its panic hook (chained to the previous one) on the first exported call. A hook the
 application installs later replaces it: panics inside exported calls print to stderr again and carry no
-`RustLocation` / `RustBacktrace`. **Workaround:** call `taskferry_core::panic::install_panic_hook()` after
-installing your own hook. Related details:
+`RustLocation` / `RustBacktrace`. **Workaround:** keep the hook that `std::panic::take_hook()` returns and call it
+from yours. Installing yours first also works (taskferry chains to it), but not from a `#[dotnet_export]` function:
+taskferry's hook is installed before its body runs. Related details:
 - A panic that user code catches itself (its own `catch_unwind`) inside an exported call is also kept off
   stderr.
 - If the very first exported call ever happens while the thread is already panicking (during an unwind),
@@ -112,6 +113,7 @@ crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macro
 
 | Bug | Fix | Covered by |
 |---|---|---|
+| B29: exported stream methods taking `&self` did not compile in edition 2024 crates (the `cargo new` default), E0716: there an `impl Stream` return type captures the `&self` lifetime automatically, but the shim needs a stream that does not borrow `self` | The macro adds `+ 'static`, which the shim needs anyway, to the return type of exported `&self` stream methods that have no lifetime or `use<..>` bound of their own; other methods and functions are left alone. (Not `+ use<>`: it is an error next to a trait bound that mentions a lifetime, even an elided one the macro cannot see.) An exported stream that really borrows `self` fails to compile on the user's method ("lifetime may not live long enough") | `parser::tests::make_stream_static_only_where_needed`; trybuild compile-fail `self_borrowing_stream_inferred`; `tests/edition2024` (checked by `verify.sh`) |
 | A cancelled batched stream kept yielding the items already fetched (up to 15 owned items or 63 plain values) | `MoveNextAsync` checks the token before serving a buffered item; buffered items are freed on dispose | `BatchedStreamTests.CancellationWithItemsBuffered_StopsAtOnce_AndFreesThem` |
 | B23: Rust could still call a `Callback` / `Func` delegate (from a Tokio thread) while .NET shut down after `AppDomain.ProcessExit` | Once `RustCallbacks.ShutdownStarted` is set, generated `Callback` trampolines return without calling the delegate and `Func` trampolines return an error (`RustCallbacks.RefuseAfterExit`, text `ProcessExitingMessage`) that Rust sees as `Err(CallbackError)`. Same limit as B17: a call that reaches a trampoline after the runtime stopped running managed code cannot be intercepted. (B15, a delegate blocks the Rust thread that calls it, applies to `Func` as to `Callback` and stays open.) | `CallbackTests.DelegatesAreNotCalledAfterProcessExit`; generator `Callbacks_MapToActions_WithOneTrampolinePerShape`, `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` |
 | B25: lowering `RustTaskBridge.MaxPooledContexts` freed idle pooled contexts only as calls rented and returned them, so an idle process kept the memory | Each pool registers a trim function on first use; the setter releases the idle contexts above the new bound at once (counted in `PoolStats.ContextsTrimmed`). Pool statistics are still summed over all signatures | `RuntimeConfigTests.LoweringMaxPooledContexts_TrimsIdleContextsAtOnce` |

@@ -2,7 +2,7 @@
   <!--
     Quick start, from the repository root (exact commands are in the README):
         cargo build (with the release flag), then
-        dotnet run on this project, with -f net9.0 or -f net8.0 (it targets both)
+        dotnet run on this project, with -f net10.0 (or net8.0, net9.0, net11.0; net11.0 needs the .NET 11 SDK)
     The single TaskferryCargoTargetDir property wires up the bindings manifest and
     copies the native library next to the app.
 
@@ -12,8 +12,11 @@
     RestoreAdditionalProjectSources=<feed> (see .github/workflows/ci.yml, job "packages").
   -->
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <!-- Only with an SDK that knows net11.0, so the README quick start also works with the .NET 10 SDK. -->
+    <TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">$(TargetFrameworks);net11.0</TargetFrameworks>
     <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TaskferryCargoTargetDir>../../target</TaskferryCargoTargetDir>

@@ -170,7 +170,9 @@ public class FuncCallbackTests
             var threads = new ConcurrentDictionary<int, byte>();
             long sum = await ops.SumMappedAsync(100, i =>
             {
-                threads.TryAdd(Environment.CurrentManagedThreadId, 0);
+                // Call 0 runs on the calling thread if Rust's timer has already expired at the first poll. Rust yields
+                // after it, so the others are always on Tokio workers.
+                if (i > 0) threads.TryAdd(Environment.CurrentManagedThreadId, 0);
                 return (int)i;
             });
             Assert.Equal(4950L, sum);

@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes to crates.io and NuGet, then creates a GitHub Release, when a version tag (e.g. v0.1.0) is pushed.
+# Publishes to crates.io and NuGet, then creates a GitHub Release, when a version tag (e.g. v1.2.3) is pushed.
 # Publishing is permanent: crates.io versions can be yanked but never deleted.
 #
 # Credentials (see CONTRIBUTING.md, "Releasing"):
@@ -49,6 +49,8 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+            10.0.x
+            11.0.x
 
       - name: Check tag == Cargo workspace version == Directory.Build.props Version
         id: version
@@ -58,13 +60,18 @@ jobs:
             | python3 -c "import json,sys; print(' '.join(sorted({p['version'] for p in json.load(sys.stdin)['packages'] if p['name'] in '$CRATES'.split()})))")
           nuget=$(dotnet msbuild dotnet/Taskferry.Runtime -getProperty:Version)
           echo "tag=$tag crate=$crate nuget=$nuget"
-          test "$tag" = "$crate" && test "$tag" = "$nuget"
+          # Two commands: `set -e` ignores a failure on the left of `&&`.
+          test "$tag" = "$crate"
+          test "$tag" = "$nuget"
           # The GitHub Release notes come from this section; fail before anything is published.
           grep -q "^## \[$tag\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$tag]' section"; exit 1; }
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify (tests, sample, NativeAOT)
         run: ./scripts/verify.sh
+
+      - name: Build and run the documented example
+        run: ./scripts/check-docs.sh
 
       - name: cargo publish --dry-run
         run: |
@@ -134,7 +141,7 @@ jobs:
           path: artifacts/nuget
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 11.0.x
       - name: Authenticate (trusted publishing)
         id: login
         if: vars.NUGET_TRUSTED_PUBLISHING != 'false'

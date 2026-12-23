@@ -5,19 +5,19 @@ Status of the four phases and the deliberate deviations from the original spec a
 
 ## Verification gaps
 
-- **W2 — Test on .NET 8.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target `net8.0;net9.0`;
-  `verify.sh` runs the suite and the NativeAOT publish on both (84/84 on each, macOS arm64, 2026-12-11).
-  CI is configured for Linux x64/arm64, macOS arm64/x64 and Windows x64; the workflow as it stands on this branch
-  is green on GitHub (PR #2). `samples/QuickStart` targets `net8.0;net9.0` too: `verify.sh` runs it on both, the
+- **W2 — Test on every .NET version the packages run on.** Done: `Taskferry.Tests` and `Taskferry.AotSmoke` target
+  `net8.0;net9.0;net10.0;net11.0`; `verify.sh` runs the suite and the NativeAOT publish on all four.
+  CI is configured for Linux x64/arm64, macOS arm64/x64 and Windows x64; it was
+  green on GitHub with .NET 8 and 9 (PR #2), and .NET 10 and 11 were added in PR #12. `samples/QuickStart` targets the same four: `verify.sh` runs it on each, the
   CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
-  `-f net9.0`.
-- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 35
+  `-f net10.0`.
+- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 40
   `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (59 tests over hand-written manifests).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (60 tests over hand-written manifests).
 - **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
   still have no automated test.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
-  provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with two
+  provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with three
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
   `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 84/84, no reports). CI: `.github/workflows/assurance.yml` (pull
   requests, weekly, on demand). Open: Miri ignores
@@ -29,8 +29,7 @@ Status of the four phases and the deliberate deviations from the original spec a
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
   (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
   constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool` slice /
-  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects as stream items, `Option<&T>` / `Vec<T>` of objects,
-  objects in callbacks.
+  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects in the places F8 lists.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
@@ -110,7 +109,6 @@ Done in `wave4-dotnet`:
 
 - **P1 — Publish the NuGet packages.** Done: 0.1.0 released on 2026-12-15 through
   `.github/workflows/release.yml` (`Taskferry.Runtime`, `Taskferry.Generator`; nuget.org trusted publishing).
-  Remaining: a package icon (issue #7).
 - **P2 — Publish to crates.io.** Done: `taskferry`, `taskferry-core`, `taskferry-macros` 0.1.0 published by the
   same run, with a token (`CRATES_IO_TRUSTED_PUBLISHING=false`). Remaining: add a trusted publisher for each
   crate, then remove that variable and the `CARGO_REGISTRY_TOKEN` secret.

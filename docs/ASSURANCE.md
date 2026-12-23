@@ -6,7 +6,7 @@ on every pull request, weekly (Monday, to pick up new nightlies) and on demand. 
 | Check | Command | CI job | Covers |
 |---|---|---|---|
 | Miri | `./scripts/miri.sh` | `miri` (ubuntu) | UB in `taskferry-core`'s unit tests: the C-ABI types, `CompletionGuard`, the task and stream bridges, cancel cells, running on the real multi-thread Tokio runtime |
-| ASan | `./scripts/asan.sh` | `asan` (ubuntu, net8.0 and net9.0) | Heap / stack errors in Rust while the full .NET suite (`Taskferry.Tests`) drives the example cdylib |
+| ASan | `./scripts/asan.sh` | `asan` (ubuntu, net8.0 and net11.0) | Heap / stack errors in Rust while the full .NET suite (`Taskferry.Tests`) drives the example cdylib |
 | 32-bit | see the `x86` job | `x86` (windows, i686 + win-x86 .NET) | Rust and C# layout-parity tests (BUGS B6) and the whole Rust and .NET suites with 4-byte pointers |
 
 ## Miri
@@ -49,7 +49,7 @@ behaviour found.**
 
 ```sh
 ./scripts/asan.sh                    # net9.0
-TFM=net8.0 ./scripts/asan.sh
+TFM=net11.0 ./scripts/asan.sh         # another target framework (net8.0, net10.0, net11.0)
 ./scripts/asan.sh --filter LayoutParity   # extra args go to dotnet test
 ```
 
@@ -94,7 +94,7 @@ it. `./scripts/asan.sh --filter Output_IsTheRustBuffer` then aborted with an ASa
 | Platform | Result |
 |---|---|
 | macOS arm64 (local, 2026-12-11, branch `next-wave`) | `Taskferry.Tests` 84/84, no ASan reports. (Before the callback, error-reporting and runtime tests were merged: 53/53 on net9.0 and on net8.0.) |
-| Linux x64 (CI `asan` job) | Not run yet. Local Docker was unavailable (its disk was full). The Linux leg (LD_PRELOAD of `libclang_rt.asan`) has not run anywhere yet. |
+| Linux x64 (CI `asan` job) | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12). |
 
 ## 32-bit (B6)
 
@@ -122,14 +122,14 @@ The CI `x86` job (windows-latest) does the following:
 - installs the **x86** .NET SDKs (`setup-dotnet` `architecture: x86`) and checks `dotnet --info` reports x86;
 - runs `cargo test --target i686-pc-windows-msvc` for taskferry-core and taskferry-example (32-bit test
   executables run natively on 64-bit Windows);
-- builds the i686 cdylib and runs `Taskferry.Tests` (net8.0 and net9.0) as 32-bit processes against it, with
+- builds the i686 cdylib and runs `Taskferry.Tests` (net8.0 to net11.0) as 32-bit processes against it, with
   `-p:TaskferryCargoProfile=i686-pc-windows-msvc/release`.
 - sets `TASKFERRY_EXPECT_POINTER_SIZE=4`, which `LayoutParity` asserts. A job that silently ran 64-bit fails.
   (Loading the i686 DLL into a 64-bit process would also fail.)
 
 **What has run:** the Rust 32-bit layout expectations pass under Miri for `i686-unknown-linux-gnu` and
-`i686-pc-windows-msvc` (locally, above). The C# expectations pass on 64-bit (`verify.sh`, both TFMs). The
-`x86` job itself has not run yet: it needs Windows. It may expose 32-bit problems outside layout, such as
-address-space pressure in `GcCompactionTorture_10kCallsPendingAtOnce`, which pins about 175 MB.
+`i686-pc-windows-msvc` (locally, above). The C# expectations pass on 64-bit (`verify.sh`, every target framework). The
+`x86` job is green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and
+net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12).
 
 Not covered: NativeAOT for win-x86, and .NET on 32-bit Linux or ARM (no supported .NET runtime there).

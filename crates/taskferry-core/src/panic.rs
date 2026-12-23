@@ -106,8 +106,9 @@ fn in_shim() -> bool {
 }
 
 /// Installs the taskferry panic hook once per process, chained to the hook installed before
-/// it. Called by every exported call; call it yourself first only if the application installs
-/// its own hook later and wants taskferry's behaviour (a hook installed afterwards replaces it).
+/// it. Every exported call runs this before its own body. A hook installed afterwards replaces
+/// taskferry's, and calling this again does not bring it back: such a hook must call the one that
+/// `std::panic::take_hook()` returned.
 pub fn install_panic_hook() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {

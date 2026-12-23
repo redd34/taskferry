@@ -43,7 +43,7 @@ Settings apply in this order, later ones winning:
    **From Rust**
 
    ```rust
-   taskferry_core::runtime::configure(|builder| {
+   taskferry::runtime::configure(|builder| {
        builder.worker_threads(4).on_thread_start(|| { /* e.g. set thread priority */ });
    })?; // Err(RuntimeAlreadyStarted) once started
    ```

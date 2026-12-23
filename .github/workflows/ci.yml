@@ -49,6 +49,7 @@ jobs:
       # Libraries only: dev-dependencies (e.g. trybuild) are not part of the MSRV promise.
       - run: cargo check --locked -p taskferry-core -p taskferry-macros -p taskferry
       - run: cargo test --locked -p taskferry-core
+      - run: cargo check --locked --manifest-path tests/edition2024/Cargo.toml --bins
 
   verify:
     name: verify (${{ matrix.os }})
@@ -71,12 +72,14 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+            10.0.x
+            11.0.x
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
           restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
-      # Rust build + tests, .NET build + tests (net8.0 and net9.0), sample, NativeAOT publish + run (net8.0 and net9.0).
+      # Rust build + tests, then on .NET 8, 9, 10 and 11: build + tests, sample, NativeAOT publish + run.
       - run: ./scripts/verify.sh
         shell: bash
 
@@ -112,6 +115,8 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
+            10.0.x
+            11.0.x
       - name: cargo build (bindings manifest + native library)
         run: cargo build --release --locked -p taskferry-example
       - name: Pack Taskferry.Generator and Taskferry.Runtime
@@ -122,17 +127,20 @@ jobs:
       - name: Check Taskferry.Runtime depends on Taskferry.Generator
         if: runner.os == 'Linux'
         run: unzip -p "$FEED"/Taskferry.Runtime.*.nupkg Taskferry.Runtime.nuspec | grep -q 'dependency id="Taskferry.Generator"'
+      - name: Build and run the README / getting-started example from scratch
+        if: runner.os == 'Linux'
+        run: ./scripts/check-docs.sh
       - name: Build and run samples/QuickStart from the packages
         run: |
           props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")
           dotnet build samples/QuickStart -c Release "${props[@]}"
-          for tfm in net8.0 net9.0; do
+          for tfm in net8.0 net9.0 net10.0 net11.0; do
             dotnet run --project samples/QuickStart -c Release --no-build -f "$tfm"
           done
       - name: NativeAOT publish and run samples/QuickStart from the packages
         run: |
           props=(-p:TaskferryUsePackages=true "-p:RestoreAdditionalProjectSources=$FEED" "-p:RestorePackagesPath=$PKGS")
-          for tfm in net8.0 net9.0; do
+          for tfm in net8.0 net9.0 net10.0 net11.0; do
             dotnet publish samples/QuickStart -c Release -f "$tfm" -r ${{ matrix.rid }} -p:PublishAot=true -o "artifacts/quickstart-aot/$tfm" "${props[@]}"
             "./artifacts/quickstart-aot/$tfm/QuickStart"
           done

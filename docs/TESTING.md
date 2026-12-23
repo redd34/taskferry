@@ -1,24 +1,26 @@
 # Test report
 
-Last full run: **2026-12-11**, macOS arm64, rustc 1.100.0, .NET SDK 9.0.303 with the .NET 8 runtime, via
-`./scripts/verify.sh`, on branch `wave4`. Result: all checks passed.
+Last full run: **2026-12-22**, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 with the .NET 8.0.34, 9.0.23 and
+10.0.16 runtimes, via `./scripts/verify.sh`, on branch `release/0.1.1`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 11, `taskferry-example` 11) | 72 | 71 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 12, `taskferry-example` 11) | 73 | 72 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 39 compile-fail + 5 run-pass cases) | 1 | 1 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 40 compile-fail + 5 run-pass cases) | 1 | 1 |
 | `Taskferry.Tests` on net8.0 | 129 | 129 |
 | `Taskferry.Tests` on net9.0 | 129 | 129 |
+| `Taskferry.Tests` on net10.0 | 129 | 129 |
+| `Taskferry.Tests` on net11.0 | 129 | 129 |
 | `Taskferry.Generator.Tests` | 60 | 60 |
-| Quick-start sample (`samples/QuickStart`, net8.0 and net9.0) | 2 | 2 |
-| NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 and net9.0) | 2 | 2 |
+| Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
+| NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
-macOS arm64 and x64 and Windows x64, on .NET 8 and .NET 9, plus package-consumer, MSRV, rustfmt and clippy
+macOS arm64 and x64 and Windows x64, on .NET 8, 9, 10 and 11, plus package-consumer, MSRV, rustfmt and clippy
 jobs. It was green on GitHub for the 0.1.0 release commit (`a5c4cc4`, 2026-12-15). Miri and ASan: see [Assurance](#assurance) and
 [ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-11). 32-bit: the Rust layouts are verified under Miri for
-i686; the win-x86 CI job has not run yet.
+i686; the win-x86 CI job is green on GitHub (net8.0 and net9.0, 2026-12-21).
 
 ## What each area protects
 
@@ -59,7 +61,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (72)
+## Rust unit tests (73)
 
 | Test | Verifies |
 |---|---|
@@ -73,12 +75,18 @@ The key tests were checked to fail when the property they protect is removed (do
 | `memory::slice_tests::object_vec_releases_the_handles_left_in_it` | `Vec<Arc<T>>` returns: freeing the slice releases the handles .NET did not take over (zeroed slots) |
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
+| `elements::tests::bool_accepts_only_zero_and_one` | Bytes other than 0 / 1 are rejected as `bool` elements |
+| `elements::tests::misaligned_slices_are_copied_aligned_and_still_validated` | Misaligned slices, as 32-bit .NET can pass them, are copied to aligned memory and validated |
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
 | `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
 | `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
+| `callback::func::tests::values_errors_and_strings` | `Func` calls: values, strings, a .NET exception, an invalid `bool` |
+| `callback::func::tests::lone_surrogates_become_replacement_characters` | Lone UTF-16 surrogates in a string from .NET become U+FFFD |
+| `callback::func::tests::string_sink_layout` | `FfiStringSink` layout (mirrored by `FuncCallbackTests.LayoutParity`) |
 | `panic::tests::catch_sync_runs_inside_the_tokio_context` | Sync methods can use `tokio::spawn` (R1) |
 | `panic::tests::catch_sync_converts_panics` | A sync panic becomes a panic error |
 | `panic::tests::caught_panics_carry_their_location` | The panic location reaches the error (B4) |
+| `panic::tests::backtrace_capture_can_be_reset_to_the_environment_default` | Backtrace capture turned on, off and back to the environment default |
 | `panic::tests::a_panic_the_body_catches_itself_leaves_nothing_behind` | A panic the body catches itself leaves no captured location behind |
 | `panic::tests::hook_keeps_shim_panics_off_stderr_and_chains_app_panics` | Child process: shim panics are silent, other panics reach the previous hook (B4) |
 | `panic::tests::hook_prints_shim_panics_when_asked_and_captures_backtraces` | Child process: `TASKFERRY_PANIC_STDERR=1`, `TASKFERRY_BACKTRACE` |
@@ -117,14 +125,22 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
 | `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
+| `codegen_meta::tests::func_schemas` | Manifest type strings of `Func<A, R>` parameters |
+| `parser::tests::make_stream_static_only_where_needed` | `+ 'static` is added only to `&self` streams with no lifetime or `use<..>` bound (B29) |
 | `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
 | `callback_ops::tests::callback_arg_layouts` | Callback argument struct layouts (mirrored by `CallbackTests.LayoutParity`) |
 | `callback_ops::tests::pixel_layout` | A record holding an enum (mirrored by `PixelLayoutParity`) |
 | `callback_ops::tests::pixels_with_invalid_shapes_are_rejected` | Enum fields inside records are validated |
+| `func_callback_ops::tests::func_layouts` | Layouts of the tuples passed to `Func` |
+| `edge_ops::tests::switch_layout` | Layout of a record with `bool` fields |
+| `edge_ops::tests::bool_fields_other_than_zero_or_one_are_rejected` | Bytes other than 0 / 1 are rejected as `bool` fields |
 | `hf_tokenizer::tests::batch_matches_single_encodes` | `encode_batch` gives the same ids as per-text encodes |
 | `hf_tokenizer::tests::batch_of_nothing_is_empty` | Empty batch |
 | `hf_tokenizer::tests::batch_rejects_bad_ends_and_utf8` | Bad end offsets and invalid UTF-8 are errors |
+
+`verify.sh` also compiles the edition 2024 fixture, `tests/edition2024`: exported streams (B29) and the macro's run-pass
+tests.
 
 ## Rust integration tests (3)
 
@@ -143,7 +159,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `mut_self`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_vec_param`,
 `old_blocking_marker`, `option_borrowed`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
-`reserved_param_name`, `self_borrowing_stream`, `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
+`reserved_param_name`, `self_borrowing_stream`, `self_borrowing_stream_inferred` (B29), `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`,
 `func_unsupported_ret`.
@@ -153,7 +169,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
 
-## .NET tests — `Taskferry.Tests` (129, on net8.0 and net9.0)
+## .NET tests — `Taskferry.Tests` (129, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -404,12 +420,12 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 
-## NativeAOT smoke test (2)
+## NativeAOT smoke test (4)
 
-**Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0 and net9.0 and the
-native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
+**Phase 2 gate.** `dotnet/Taskferry.AotSmoke` is published with `PublishAot=true` for net8.0, net9.0,
+net10.0 and net11.0 and the native binaries are executed. It exercises a sync call, a string round trip, an async zero-copy call, a 100-item
 stream, a caught panic, callbacks (inline, from Tokio workers, with a string argument; all released afterwards),
-a string array parameter and an enum inside a record. Result: both published and printed `AOT OK`.
+a string array parameter and an enum inside a record. Result: all four published and printed `AOT OK`.
 
 ## Other checks
 
@@ -427,11 +443,11 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | Check | Where | Result |
 |---|---|---|
 | `./scripts/miri.sh`: Tree Borrows + strict provenance, host (aarch64-apple-darwin) | local, 2026-12-11 (`wave4-hotpath`) | Pass (core: 46 passed, 3 ignored: `hook_child` and the two child-process `hook_*` tests) |
-| Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the two `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
+| Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the three `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
-| CI `asan` job (Linux x64, net8.0 and net9.0) | `.github/workflows/assurance.yml` | Not run yet |
-| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Not run yet |
+| CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
+| CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 
 Miri runs with `-Zmiri-ignore-leaks` and so reports no leaks ([BUGS.md](BUGS.md), B20).
 

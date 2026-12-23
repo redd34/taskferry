@@ -16,7 +16,7 @@ below is not run by this repository's CI.
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
     <PackageId>MyEngine</PackageId>
     <Version>1.0.0</Version>
     <TaskferryCargoTargetDir>../my-engine/target</TaskferryCargoTargetDir>
@@ -24,7 +24,7 @@ below is not run by this repository's CI.
     <TaskferryPackRids>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</TaskferryPackRids>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Taskferry.Runtime" Version="0.1.0" />
+    <PackageReference Include="Taskferry.Runtime" Version="0.1.1" />
   </ItemGroup>
 </Project>
 ```
@@ -62,6 +62,7 @@ package that silently lacks a platform. Check the result with `unzip -l MyEngine
 ```text
 lib/net8.0/MyEngine.dll
 lib/net9.0/MyEngine.dll
+lib/net10.0/MyEngine.dll
 runtimes/linux-x64/native/libmy_engine.so
 runtimes/osx-arm64/native/libmy_engine.dylib
 runtimes/win-x64/native/my_engine.dll
@@ -109,7 +110,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 10.0.x
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*

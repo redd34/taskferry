@@ -8,6 +8,9 @@
 //! * A fieldless enum with an explicit integer `#[repr]` becomes a C# `enum`.
 //! * A free `fn` becomes a static method of a C# static class.
 //!
+//! An exported stream must own its data. A `&self` method returning `impl Stream<..>` gets a
+//! `+ 'static` bound, unless its return type already has a lifetime or `use<..>` bound.
+//!
 //! Arguments:
 //!
 //! * `library = "name"` (structs, records, enums, functions): the native library .NET loads
@@ -100,13 +103,17 @@ fn misplaced(lit: &Option<LitStr>, message: &str) -> syn::Result<()> {
 }
 
 /// Parses `item`, strips helper attributes from it (so it can be re-emitted even on
-/// error) and returns the generated shims.
+/// error) and returns the generated shims. Exported streams get a `'static` bound.
 fn expand(item: &mut Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream> {
     let result = shims(item, args);
     match item {
         Item::Impl(i) => {
             for it in &mut i.items {
                 if let ImplItem::Fn(f) = it {
+                    // Before `strip_helpers` removes `#[taskferry(skip)]`.
+                    if result.is_ok() && matches!(parser::exported(f), Ok(Some(_))) {
+                        parser::make_stream_static(&mut f.sig);
+                    }
                     parser::strip_helpers(&mut f.attrs);
                 }
             }

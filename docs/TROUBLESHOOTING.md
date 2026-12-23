@@ -57,7 +57,27 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | TFY008 | error | An exported object (`#[dotnet_export]` struct) is used by value where only records / enums / primitives work: a by-value or `Option<T>` parameter, a slice / `Vec` parameter element, a record field, a callback argument, `Option<Vec<Arc<T>>>`. Objects are passed as `&T` / `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` and returned (also as stream items) as `T` / `Arc<T>` / `Option<Arc<T>>` / `Vec<Arc<T>>`. Only that member (or record) is skipped. Most of these also fail to compile in Rust first |
 | TFY009 | error | Two records / enums / structs of one native library share a name, even in different crates or namespaces (the message names each). Signatures name types by their bare Rust name, so neither type and no member using it is generated; rename all but one in Rust. Within one crate the macro already rejects this: "another #[dotnet_export] item in this crate is already named .." ([BUGS.md](BUGS.md), B21) |
 
+### An exported stream borrows `self`
+
+The compiler reports "lifetime may not live long enough" (or E0700, E0716, E0597) on a method that returns
+`impl Stream`. An exported stream must own its data, because .NET may still be reading it after the object is disposed;
+the macro adds `+ 'static` to the return type to say so. Clone or copy what the stream needs out of `self` before
+building it, and remove `+ '_` from the return type if you wrote it: the macro keeps a lifetime you wrote. Do not apply
+the compiler's suggestions to add `'_` or a `'static` reference.
+
+If the method returns the stream of a helper that owns its data, the helper needs `+ 'static` on edition 2024, where
+`impl Stream` otherwise borrows `&self`:
+
+```rust
+fn helper(&self) -> impl Stream<Item = RustResult<u32>> + 'static { /* ... */ }
+```
+
 ## Run-time errors
+
+### You must install or update .NET to run this application
+
+The app targets an older .NET than the one installed, for example `net10.0` with only the .NET 11 SDK. Set
+`<TargetFramework>` to the version you have (`dotnet --list-runtimes`), or install the missing runtime.
 
 ### DllNotFoundException
 
@@ -139,9 +159,10 @@ does not work on Linux and macOS: the native side reads the process environment 
 
 Panics caught inside exported calls are not printed: taskferry's panic hook records them silently. Set
 `TASKFERRY_PANIC_STDERR=1` to print them as well. If they print anyway and `RustLocation` is null, the application
-installed its own panic hook after taskferry's first call, which replaced taskferry's; call
-`taskferry_core::panic::install_panic_hook()` after installing yours ([BUGS.md](BUGS.md), B16). Panics outside
-exported calls go to the previous hook as before.
+installed its own panic hook after taskferry's first call, which replaced taskferry's. Keep the hook that
+`std::panic::take_hook()` returns and call it from yours. Installing yours first also works (taskferry chains to it),
+but not from a `#[dotnet_export]` function: taskferry's hook is installed before its body runs
+([BUGS.md](BUGS.md), B16). Panics outside exported calls go to the previous hook as before.
 
 ### RustFfiException with Code == Aborted
 
@@ -178,11 +199,13 @@ Raise `RustTaskBridge.MaxPooledContexts` or set `TASKFERRY_MAX_POOLED_CONTEXTS` 
 
 ## Platform and toolchain
 
-### .NET 8 vs .NET 9
+### .NET versions
 
-`Taskferry.Runtime` targets `net8.0` and `net9.0`, and the test suite and the NativeAOT smoke test run on both.
-Use the .NET 8 SDK or newer; the generated code needs C# 11 or later, which both SDKs use by default. NativeAOT on
-.NET 8 needs the NativeAOT prerequisites for your platform (a C toolchain / linker, as for any NativeAOT app).
+`Taskferry.Runtime` targets `net8.0`, `net9.0` and `net10.0`; .NET 11 apps use the `net10.0` build. The test suite
+and the NativeAOT smoke test run on .NET 8, 9, 10 and 11. Microsoft's support for .NET 8 and 9 ended on 2026-11-10,
+so prefer .NET 10 or 11 for new apps. Use the .NET 8 SDK or newer; the generated code needs C# 11 or later, which
+these SDKs use by default. NativeAOT needs the prerequisites for your platform (a C toolchain / linker, as for any
+NativeAOT app).
 
 ### Rust version
 

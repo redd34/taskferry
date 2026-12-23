@@ -9,9 +9,10 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg, GenericArgument, Ident, ImplItem,
-    ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit, LitStr, Meta, Pat, PathArguments, PathSegment,
-    Result, ReturnType, Signature, Token, Type, TypeParamBound, UnOp, Visibility,
+    parse_quote_spanned, Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg,
+    GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit,
+    LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
+    TypeParamBound, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] = &[
@@ -389,6 +390,13 @@ fn int_literal(expr: &Expr) -> Option<i128> {
     }
 }
 
+/// The helper attributes of a method that is exported: `pub` without `#[taskferry(skip)]`.
+/// `None` for the other methods of the impl block.
+pub fn exported(f: &ImplItemFn) -> Result<Option<Helpers>> {
+    let h = helpers(&f.attrs)?;
+    Ok((matches!(f.vis, Visibility::Public(_)) && !h.skip).then_some(h))
+}
+
 pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     if item.trait_.is_some() || !item.generics.params.is_empty() {
         return Err(Error::new_spanned(
@@ -403,8 +411,7 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     let mut methods = Vec::new();
     for it in &item.items {
         if let ImplItem::Fn(f) = it {
-            let h = helpers(&f.attrs)?;
-            if matches!(f.vis, Visibility::Public(_)) && !h.skip {
+            if let Some(h) = exported(f)? {
                 methods.push(parse_sig(&f.sig, &f.attrs, h, Some(&name))?);
             }
         }
@@ -1029,6 +1036,39 @@ fn stream_item(ty: &Type) -> Option<&Type> {
     })
 }
 
+/// Adds `+ 'static` to the `impl Stream<..>` a `&self` method returns. The shim boxes the stream
+/// as `'static`, but on edition 2024 an `impl Trait` return type captures the lifetime of
+/// `&self`, and only its bounds can say that the stream does not borrow from it. A stream that
+/// does is then an error on the user's own method.
+///
+/// Not `use<>`: that is an error next to a bound that mentions a lifetime, and the macro cannot
+/// see whether a trait has an elided lifetime parameter.
+pub fn make_stream_static(sig: &mut Signature) {
+    let borrows_self = matches!(
+        sig.inputs.first(),
+        Some(FnArg::Receiver(r)) if matches!(*r.ty, Type::Reference(_))
+    );
+    let ReturnType::Type(_, ty) = &mut sig.output else {
+        return;
+    };
+    if !borrows_self || stream_item(ty).is_none() {
+        return;
+    }
+    // Points compiler errors at the return type instead of the attribute.
+    let span = ty.span();
+    let Type::ImplTrait(it) = &mut **ty else {
+        return;
+    };
+    // A lifetime or `use<..>` bound the user wrote is left alone.
+    if it
+        .bounds
+        .iter()
+        .all(|b| matches!(b, TypeParamBound::Trait(_)))
+    {
+        it.bounds.push(parse_quote_spanned!(span=> 'static));
+    }
+}
+
 fn doc(attrs: &[Attribute]) -> String {
     attrs
         .iter()
@@ -1044,4 +1084,79 @@ fn doc(attrs: &[Attribute]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::ToTokens;
+
+    #[test]
+    fn make_stream_static_only_where_needed() {
+        let plain = "-> impl Stream<Item = RustResult<u32>>";
+        // (parameters, return type, whether `+ 'static` is added)
+        let cases = [
+            // No lifetime to capture without a borrowed receiver.
+            ("self: Arc<Self>", plain, false),
+            ("n: u32", plain, false),
+            ("self: &Self", plain, true),
+            ("&self", plain, true),
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + Send",
+                true,
+            ),
+            (
+                "&self",
+                "-> impl futures::Stream<Item = RustResult<u32>> + Unpin + Send + Sync",
+                true,
+            ),
+            // Traits with a lifetime parameter, elided or not.
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + Tagged",
+                true,
+            ),
+            // The user already wrote a lifetime or `use<..>` bound.
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + Send + 'static",
+                false,
+            ),
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + '_",
+                false,
+            ),
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + use<>",
+                false,
+            ),
+            (
+                "&self",
+                "-> impl Stream<Item = RustResult<u32>> + Tagged<'_>",
+                true,
+            ),
+            ("&self", "-> RustResult<u32>", false),
+            ("&self", "", false),
+        ];
+        for (params, output, pinned) in cases {
+            let sig = |out: &str| -> Signature {
+                syn::parse_str(&format!("fn f({params}) {out}")).expect(out)
+            };
+            let mut actual = sig(output);
+            make_stream_static(&mut actual);
+            let expected = if pinned {
+                sig(&format!("{output} + 'static"))
+            } else {
+                sig(output)
+            };
+            assert_eq!(
+                actual.to_token_stream().to_string(),
+                expected.to_token_stream().to_string(),
+                "({params}) {output}"
+            );
+        }
+    }
 }

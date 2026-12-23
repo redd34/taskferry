@@ -70,7 +70,7 @@ await foreach (uint token in engine.StreamTokens("Hello world", cancellationToke
 │           └── hf_tokenizer.rs              # Real-world wrapper around Hugging Face `tokenizers` crate
 ├── dotnet/
 │   ├── Taskferry.slnx                     # .NET solution file
-│   ├── Taskferry.Runtime/                 # Core runtime library (net8.0;net9.0, AllowUnsafeBlocks=true)
+│   ├── Taskferry.Runtime/                 # Core runtime library (net8.0;net9.0;net10.0, AllowUnsafeBlocks=true)
 │   │   ├── RustSafeHandle.cs                # SafeHandleZeroOrMinusOneIsInvalid base class
 │   │   ├── RustMemoryManager.cs             # MemoryManager<T> wrapping Rust-owned FfiSlice<T>
 │   │   ├── RustTaskBridge.cs                # pooled IValueTaskSource contexts + GCHandle + [UnmanagedCallersOnly]
@@ -97,6 +97,8 @@ pub struct FfiOwnedSlice<T> {
     pub drop_fn: unsafe extern "C" fn(*mut T, usize, usize),
 }
 In C#, RustMemoryManager<T> extends MemoryManager<T>, returns new Span<T>(slice.ptr, (int)slice.len) from GetSpan(), and invokes slice.drop_fn(slice.ptr, slice.len, slice.cap) inside Dispose(bool disposing).Zero heap allocations for buffer data on the .NET GC heap.4.4 Async Task<T> Completion State MachineC# Caller:Creates var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously); (CRITICAL: RunContinuationsAsynchronously prevents Tokio worker threads from being hijacked by C# synchronous await continuations!)Pins input ReadOnlyMemory<T> arguments via MemoryHandle and stores them alongside tcs in a TaskCallContext<T> object.Allocates GCHandle handle = GCHandle.Alloc(context, GCHandleType.Normal);.Passes GCHandle.ToIntPtr(handle) and a static [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])] callback pointer to Rust.Rust Shim:Wraps (state_ptr, callback_fn) in a CompletionGuard containing completed: AtomicBool.If the CompletionGuard is dropped without complete() being called (e.g., Tokio runtime shutdown or task abort), its Drop impl automatically invokes callback_fn(state_ptr, FfiOutcome::cancelled()) so C# never leaks a GCHandle or hangs a Task.C# Callback ([UnmanagedCallersOnly]):Reconstructs GCHandle.FromIntPtr(statePtr), extracts TaskCallContext<T>, disposes all pinned input MemoryHandles, calls handle.Free(), and resolves tcs.TrySetResult(...) or tcs.TrySetException(...).4.5 Pull-Based IAsyncEnumerable<T> Streaming ProtocolInstead of Rust pushing unconstrained callbacks (which causes unbounded memory growth if C# consumes slowly), implement a pull-based async cursor:Rust boxes the Pin<Box<dyn Stream<Item = RustResult<T>> + Send>> behind an opaque *mut FfiStreamCursor.C# RustAsyncEnumerator<T>.MoveNextAsync() calls extern "C" fn stream_poll_next(cursor_ptr, state_ptr, on_item_callback).Rust spawns cursor.next().await onto Tokio and resolves the single-item TaskCompletionSource<FfiStreamItem<T>> (HasItem(T) | EndOfStream | Error(FfiError)).When C# exits await foreach (normally, via exception, or via CancellationToken), DisposeAsync() calls extern "C" fn stream_free(cursor_ptr), immediately dropping the Rust stream and aborting upstream work.5. Phased Execution Plan & Acceptance CriteriaExecute sequentially. Run ./scripts/verify.sh at the end of every phase and verify 100% pass rate before moving to the next phase.Phase 1: Workspace Bootstrap & Core FFI RuntimeVerify toolchains (rustc --version, cargo --version, dotnet --version).Create the workspace structure (Cargo.toml, crates/*, dotnet/*, scripts/verify.sh).Implement taskferry-core:Global multi-threaded tokio::runtime::Runtime via OnceLock.FfiOwnedSlice<T>, FfiReadOnlySlice<T>, FfiError, FfiOutcome<T>.CompletionGuard with AtomicBool single-fire guarantee and Drop-based leak prevention.catch_unwind + FutureExt::catch_unwind panic wrapper.Implement Taskferry.Runtime (RustSafeHandle, RustMemoryManager<T>, RustTaskBridge, RustFfiException).Acceptance Gate: A hand-wired test function in taskferry-example passes a buffer from C# to Rust, transforms it asynchronously on Tokio, returns a zero-copy IMemoryOwner<byte>, and passes dotnet test.Phase 2: Procedural Macro (#[dotnet_export]) & C# Source GeneratorImplement taskferry-macros:Parse #[dotnet_export] on struct and impl blocks.Generate extern "C" constructors, destructors (free_<Struct>), sync methods, and async fn shims with automatic Arc<T> cloning.Emit a clean JSON metadata manifest (target/taskferry-bindings.json) during build describing every exported struct, method signature, and repr(C) layout.Implement Taskferry.Generator (Roslyn IIncrementalGenerator):Consume the JSON manifest as AdditionalFiles in .csproj and emit idiomatic, XML-documented C# partial classes with LibraryImport (NativeAOT-ready, zero runtime reflection).Wire C# CancellationToken to tokio_util::sync::CancellationToken so cancelling in C# aborts the in-flight Rust future immediately.Acceptance Gate: taskferry-example compiles with zero manual DllImport declarations in C#; dotnet publish -p:PublishAot=true succeeds cleanly.Phase 3: IAsyncEnumerable<T> Streaming SupportExtend #[dotnet_export] to support methods returning impl Stream<Item = RustResult<T>> + Send + 'static.Implement FfiStreamCursor in taskferry-core and RustAsyncEnumerable<T> in Taskferry.Runtime.Update Taskferry.Generator to emit IAsyncEnumerable<T> methods accepting [EnumeratorCancellation] CancellationToken cancellationToken = default.Acceptance Gate: C# await foreach consumes a 10,000-item async stream from Rust, and breaking out at item #5 triggers the Rust stream's Drop counter within 50ms.Phase 4: Real-World Showcase (hf_tokenizer) & Torture BenchmarksAdd Hugging Face tokenizers (with onig or fancy-regex pure-Rust backend so cross-platform linking is frictionless) to taskferry-example wrapped via #[dotnet_export].Build the full xUnit adversarial test suite in Taskferry.Tests:GC Compaction Torture Test: Spawn 10,000 concurrent EncodeAsync calls with randomized payloads while a dedicated background thread runs GC.Collect(2, GCCollectionMode.Aggressive, true, true); GC.WaitForPendingFinalizers(); continuously. Assert 0 crashes, 0 corrupted bytes, and 0 leaked GCHandles.Panic Resilience Test: Invoke an async fn that executes panic!("boom") mid-await; verify C# receives RustFfiException with "boom" in the message and subsequent calls continue normally.Mid-Flight Dispose Test: Dispose TokenizerEngine immediately after firing 500 async tasks; verify all 500 tasks complete cleanly without use-after-free.Build FfiBenchmarks.cs (BenchmarkDotNet) comparing 1MB buffer round-trips via taskferry zero-copy Memory<byte> vs. standard byte[] P/Invoke marshaling (measuring throughput and Allocated bytes).6. Autonomous Engineering & Debugging ProtocolVerify Every Change: Never assume FFI code compiles or runs cleanly. Run ./scripts/verify.sh after every module implementation.Platform-Aware Dynamic Library Handling: scripts/verify.sh must detect OS (Darwin -> lib*.dylib, Linux -> lib*.so, Windows -> *.dll) and copy the compiled artifact into dotnet/Taskferry.Tests/bin/... automatically.Zero-Tolerance for UB:Never use DllImport in generated C# code—always use [LibraryImport] (source-generated P/Invoke) for NativeAOT compatibility.Every unsafe block in Rust and C# must have a // SAFETY: comment proving pointer validity, alignment, and lifetime bounds.If a native crash (SIGSEGV / SIGABRT) occurs during dotnet test, immediately run cargo test and inspect struct alignment (size_of / offset_of parity assertions between Rust and C#) before writing more features.Progress Tracking: After completing each phase, update a ## Status checklist at the bottom of this file so session state stays accurate.Begin now by inspecting the environment (rustc --version, dotnet --version), creating scripts/verify.sh, and executing Phase 1.
+```
+
 ---
 
 ### Optional: `.claude/settings.json` for Hands-Free Execution
@@ -130,16 +132,19 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
     ]
   }
 }
+```
+
 ---
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-11, branch `wave4` (macOS arm64, rustc 1.100, .NET SDK 9.0.303 +
-.NET 8 runtime): Rust workspace tests (72 unit tests, 1 of them an ignored child-process helper; 3 runtime
-integration tests; 1 trybuild harness with 39 compile-fail and 5 run-pass cases), `Taskferry.Tests` 129/129 on
-net8.0 and on net9.0, `Taskferry.Generator.Tests` 60/60, quick-start sample on net8.0 and net9.0, NativeAOT publish +
-run on net8.0 and net9.0; `cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run`
-passes for the three crates. Same day on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
+Last full `./scripts/verify.sh` pass: 2026-12-22, branch `release/0.1.1` (macOS arm64, rustc 1.100.1, .NET SDK
+11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (73 unit tests, 1 of them an ignored child-process
+helper; 3 runtime integration tests; 1 trybuild harness with 40 compile-fail and 5 run-pass cases), the edition 2024
+fixture (`tests/edition2024`), `Taskferry.Tests` 129/129 on each of net8.0, net9.0, net10.0 and net11.0,
+`Taskferry.Generator.Tests` 60/60, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
+`cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run` passes for the three crates.
+On 2026-12-11 on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
 aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
 the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
 ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
@@ -180,6 +185,9 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   full benchmark suite re-run, a cancelled stream stops serving buffered items
 - [x] 0.1.0 released 2026-12-15 (tag `v0.1.0` on `main`): crates.io (`taskferry`, `taskferry-core`,
   `taskferry-macros`), nuget.org (`Taskferry.Runtime`, `Taskferry.Generator`), GitHub Release
+- [x] 0.1.1 prepared (branch `release/0.1.1`, not published yet): exported streams compile on edition 2024 (B29), one
+  tested README / getting-started example (`scripts/check-docs.sh`), .NET 10 and 11 in the test matrix, `net10.0`
+  build of `Taskferry.Runtime`
 
 ### Deviations from this spec (deliberate)
 
@@ -246,7 +254,7 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   export. A `#[dotnet_export]` function cannot configure its own runtime (every export starts it). See
   `docs/CONFIGURATION.md`.
 - **Extra projects:** `dotnet/Taskferry.AotSmoke` (the AOT gate needs an executable), `dotnet/Taskferry.Generator.Tests`,
-  the facade crate `crates/taskferry`.
+  the facade crate `crates/taskferry`, the edition 2024 fixture `tests/edition2024` and `scripts/check-docs.sh`.
 - **`TokenizerEngine` lives in `hf_tokenizer.rs`**, `StressOps` in `stress_ops.rs`; `lib.rs` holds the hand-wired
   export. `TokenizerEngine::encode_async` is `#[taskferry(blocking)]`, so its input is copied, not pinned.
 - **`RustCancellationHandle.cs` holds `RustLibrary`** (the class `RustCancellationHandle` no longer exists).

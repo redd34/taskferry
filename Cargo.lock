@@ -749,7 +749,7 @@ checksum = "876fef147edbcbddc8ac5cbbba92c7b86519e314e86638596c09673b2ed01e7f"
 
 [[package]]
 name = "taskferry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "taskferry-core",
  "taskferry-macros",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "taskferry-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures",
  "pin-project-lite",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "taskferry-example"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures",
  "taskferry-core",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "taskferry-macros"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures",
  "proc-macro2",
