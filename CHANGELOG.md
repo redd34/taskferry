@@ -5,7 +5,7 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
-## [0.1.1] - 2026-12-22
+## [0.1.1] - 2026-12-23
 
 ### Fixed
 
