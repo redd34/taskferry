@@ -330,6 +330,14 @@ impl Gate {
         self.wait_open().await;
         data.as_ptr() as u64
     }
+
+    /// `text`, `data` and the address Rust reads `data` at, observed after the gate opens.
+    pub async fn describe_when_open(&self, text: Option<&str>, data: Option<&[u8]>) -> String {
+        let _in_flight = InFlight::enter(&self.in_flight);
+        self.wait_open().await;
+        let addr = data.map(|d| d.as_ptr() as usize);
+        format!("{text:?} {data:?} {addr:?}")
+    }
 }
 
 fn fnv1a(data: &[u8]) -> u64 {

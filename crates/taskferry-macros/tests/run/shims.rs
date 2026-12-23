@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use futures::Stream;
-use taskferry_core::memory::{CODE_CANCELLED, CODE_END_OF_STREAM};
+use taskferry_core::memory::{CODE_CANCELLED, CODE_END_OF_STREAM, CODE_ERROR};
 use taskferry_core::runtime::{taskferry_cancel_cell_cancel, taskferry_cancel_cell_release};
 use taskferry_core::stream_bridge::{taskferry_stream_next, FfiStreamCursor};
 use taskferry_core::{FfiOutcome, FfiReadOnlySlice, RustResult};
@@ -28,6 +28,21 @@ impl Probe {
 
     pub async fn sum_async(&self, xs: &[u32]) -> u32 {
         xs.iter().sum()
+    }
+
+    /// `None` counts as 1000 (`xs`) or 100 (`s`), so it differs from an empty argument.
+    pub fn optional(&self, xs: Option<&[u32]>, s: Option<&str>) -> u32 {
+        xs.map_or(1000, |xs| xs.iter().sum()) + s.map_or(100, |s| s.len() as u32)
+    }
+
+    pub async fn optional_async(&self, xs: Option<&[u32]>, s: Option<&str>) -> u32 {
+        tokio::task::yield_now().await;
+        self.optional(xs, s)
+    }
+
+    #[taskferry(blocking)]
+    pub async fn optional_blocking(&self, xs: Option<&[u32]>, s: Option<&str>) -> u32 {
+        self.optional(xs, s)
     }
 
     /// A sync body may spawn onto Tokio.
@@ -120,6 +135,32 @@ fn main() {
         assert_eq!(rx.recv().unwrap().2, 6);
         __tfy_Probe__sum_async(this, misaligned, std::ptr::null_mut(), state(&tx), record);
         assert_eq!(rx.recv().unwrap(), (1, 0, expected, String::new()));
+
+        // `Option<&[T]>` / `Option<&str>`: only the flag says `None`, whatever the pointer is.
+        let text = FfiReadOnlySlice { ptr: "ab".as_ptr(), len: 2 };
+        let no_text = FfiReadOnlySlice::<u8> { ptr: std::ptr::null(), len: 0 };
+        let garbage = FfiReadOnlySlice::<u32> { ptr: std::ptr::null(), len: 7 };
+        let bad_text = FfiReadOnlySlice { ptr: b"\xFF".as_ptr(), len: 1 };
+        for (xs, s, expected) in [
+            ((1, aligned), (1, text), Ok(8)),
+            ((1, empty), (1, no_text), Ok(0)),
+            ((0, empty), (0, no_text), Ok(1100)),
+            ((0, garbage), (1, text), Ok(1002)),
+            ((1, misaligned), (0, bad_text), Ok(expected.wrapping_add(100))),
+            ((1, garbage), (0, no_text), Err(CODE_ERROR)),
+            ((0, empty), (1, bad_text), Err(CODE_ERROR)),
+        ] {
+            let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
+            __tfy_Probe__optional(this, xs.0, xs.1, s.0, s.1, out.as_mut_ptr());
+            let sync = seen(&out.assume_init());
+            __tfy_Probe__optional_async(this, xs.0, xs.1, s.0, s.1, std::ptr::null_mut(), state(&tx), record);
+            let borrowed = rx.recv().unwrap();
+            __tfy_Probe__optional_blocking(this, xs.0, xs.1, s.0, s.1, std::ptr::null_mut(), state(&tx), record);
+            let copied = rx.recv().unwrap();
+            for (ok, code, value, _) in [sync, borrowed, copied] {
+                assert_eq!(if ok == 1 { Ok(value) } else { Err(code) }, expected);
+            }
+        }
 
         let mut out = MaybeUninit::<FfiOutcome<u32>>::uninit();
         __tfy_Probe__spawned(this, out.as_mut_ptr());

@@ -12,6 +12,7 @@ mod hardening_ops;
 mod hf_tokenizer;
 mod mutable_ops;
 mod object_ops;
+mod option_borrowed_ops;
 mod perf_ops;
 mod stress_ops;
 mod types_ops;

@@ -180,9 +180,9 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `callback_unsupported_arg`, `duplicate_type_name`, `enum_with_fields`, `enum_without_repr`, `free_fn_self_param`, `lifetime_generic`,
 `misplaced_namespace`, `non_copy_record`, `not_exported_type`, `object_by_value`, `object_ref_slice_param`,
 `object_vec_of_record`, `stream_object_slice_param`,
-`old_blocking_marker`, `option_borrowed`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
+`old_blocking_marker`, `option_borrowed`, `option_borrowed_data`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
 `reserved_param_name`, `self_borrowing_stream`, `self_borrowing_stream_inferred` (B29), `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
-`stream_borrowed_object`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
+`stream_borrowed_object`, `stream_option_borrowed`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `data_fields`, `data_shape`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`, `func_option_borrowed_ret`,
 `func_unsupported_ret`, `async_func_by_ref`, `async_func_missing_ret`, `async_func_four_args`,
 `async_func_borrowed_arg`, `async_func_borrowed_ret`, `async_func_not_exported_ret`, `async_func_in_option`,
@@ -430,6 +430,17 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `InvalidBytes_AreRejectedByRust` | An element byte other than 0 / 1 is a `RustFfiException` on every path (sync, async, blocking, `Option`, stream) |
 | `Stream_YieldsBoolChunks` | A stream of `Vec<bool>`; early break frees prefetched chunks |
 
+### OptionBorrowedTests (6)
+
+| Test | Verifies |
+|---|---|
+| `NullEmptyAndNonEmpty_StayDistinct` | `Option<&str>` / `Option<&[T]>` on sync, blocking and async methods: null is `None`, empty is `Some` |
+| `NullArray_IsEmptyNotNone_LikeOptionVec` | A null `T[]` converts to empty memory, so Rust sees `Some`, also for `Option<Vec<T>>` |
+| `RecordEnumAndBoolElements_AreValidatedInPlace` | Record, enum and `bool` elements; invalid values are a `RustFfiException` |
+| `SyncInput_IsPassedWithoutCopy` | The address Rust sees equals the .NET array address |
+| `AsyncInput_IsPinnedWithoutCopy_AcrossCompactingGcs` | As above for a pending async call, after compacting GCs |
+| `AsyncInput_IsUnpinnedOnCompletion` | The pin alone keeps a disposed owner's buffer alive, until the call completes |
+
 ### StringAndEnumSurfaceTests (5)
 
 | Test | Verifies |
@@ -511,6 +522,7 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `CallbackShapeNames_DoNotCollide_ForRecordsNamedLikeJoinedShapes` | `callback<A__B>` and `callback<A,B>` get distinct trampolines |
 | `Enums_KeepUnderlyingTypeAndValues` | Generated enums |
 | `OptionParameters_PassAFlagAndAValue` | `Option` parameter lowering |
+| `OptionBorrowedParameters_PassAFlag_AndArePinnedForAsyncCalls` | `option<str>` / `option<slice<T>>` parameters; pinned by the call context on async methods |
 | `Namespaces_FromAttribute_ThenTaskferryNamespace_ThenLibrary` | Namespace precedence |
 | `TypeNamedLikeItsNamespace_ReportsTfy005` | TFY005 |
 | `UnknownType_ReportsTfy006_AndSkipsOnlyThatMember` | TFY006 |

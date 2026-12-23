@@ -47,6 +47,16 @@ using (var types = TypeOps.Create())
     if (!types.Words("a b").SequenceEqual(["a", "b"])) return Fail("Vec<String>");
     if ((int)types.LevelOf(-3) != -1) return Fail("enum values");
 }
+// Option<&str> / Option<&[T]>: null is None, empty is not, and async calls pin the memory.
+using (var optional = OptionBorrowedOps.Create())
+using (var gate = Gate.Create())
+{
+    if (optional.Describe(null, null) != "None None") return Fail("Option<&str> / Option<&[T]>, null");
+    if (optional.Describe("", ReadOnlyMemory<byte>.Empty) != "Some(\"\") Some([])") return Fail("Option<&str> / Option<&[T]>, empty");
+    var pinned = gate.DescribeWhenOpenAsync("aot", input);
+    gate.Open();
+    if (!(await pinned).StartsWith("Some(\"aot\") Some([1, 2, 3])")) return Fail("async Option<&str> / Option<&[T]>");
+}
 if (TaskferryExample.Geometry.Geo.Distance(new Point(0, 0), new Point(3, 4)) != 5) return Fail("free function");
 
 // Callbacks: inline, from Tokio workers, and with a string argument; string arrays; enums in records.

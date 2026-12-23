@@ -12,7 +12,7 @@ use syn::{
     parse_quote_spanned, Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg,
     GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit,
     LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
-    TypeParamBound, UnOp, Visibility,
+    TypeParamBound, TypeReference, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] = &[
@@ -98,8 +98,8 @@ pub enum Ty {
     /// struct (`T` or `Arc<T>`), which the macro cannot tell apart (the C# generator can).
     Named(String, Box<Type>),
     /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type; as a parameter
-    /// also of an object (`Option<&T>` / `Option<Arc<T>>`, `Ty::Object`) or of `Vec<Arc<T>>`
-    /// (`Ty::Objects`).
+    /// also of `&str` / `&[T]` (`Ty::Str` / `Ty::Slice`), of an object (`Option<&T>` /
+    /// `Option<Arc<T>>`, `Ty::Object`) or of `Vec<Arc<T>>` (`Ty::Objects`).
     Option(Box<Ty>),
 }
 
@@ -886,7 +886,7 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
             if let Type::Reference(_) = inner {
                 return Err(Error::new_spanned(
                     inner,
-                    "`Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`",
+                    "`Option` of a borrowed type is only supported as a parameter; use `Option<String>` / `Option<Vec<T>>`",
                 ));
             }
             match owned_ty(inner)? {
@@ -927,17 +927,28 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         .filter(|s| s.ident == "Option")
         .and_then(first_type_arg);
     if let Some(inner) = option_arg {
-        if let Type::Reference(r) = inner {
-            if let Some(lt) = &r.lifetime {
+        // `Option<&T>` / `Option<Arc<T>>`: a nullable object argument.
+        if let Some(obj) = object_param(inner, self_name)? {
+            if let Type::Reference(TypeReference {
+                lifetime: Some(lt), ..
+            }) = inner
+            {
                 return Err(Error::new_spanned(
                     lt,
                     "borrowed parameters must use an elided lifetime (`Option<&T>`): .NET only keeps the object alive for the call; take `Option<Arc<T>>` to keep it",
                 ));
             }
-        }
-        // `Option<&T>` / `Option<Arc<T>>`: a nullable object argument.
-        if let Some(obj) = object_param(inner, self_name)? {
             return Ok(Ty::Option(Box::new(obj)));
+        }
+        // `Option<&str>` / `Option<&[T]>`: checked (lifetime included) like `&str` / `&[T]`.
+        if let Type::Reference(_) = inner {
+            return match param_ty(inner, self_name)? {
+                t @ (Ty::Str | Ty::Slice(_)) => Ok(Ty::Option(Box::new(t))),
+                _ => Err(Error::new_spanned(
+                    inner,
+                    "unsupported borrowed `Option` payload (expected `&str`, `&[T]` of a primitive, bool or #[dotnet_export] record / enum, or `&T` of a #[dotnet_export] struct; an optional list of objects is `Option<Vec<Arc<T>>>`)",
+                )),
+            };
         }
         // `Option<Vec<Arc<T>>>`: a nullable object array.
         if let Some(objs @ Ty::Objects { owned: true, .. }) = object_elems(inner, self_name)? {
