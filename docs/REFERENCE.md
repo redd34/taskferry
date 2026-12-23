@@ -39,6 +39,7 @@ What `#[dotnet_export]` accepts, what it becomes in C#, and what is guaranteed. 
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
 | `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
 | `AsyncFunc<A, R>` parameter | `Func<.., CancellationToken, ValueTask<R>>` (`ValueTask` for `R = ()`) | same |
+| `Option<Callback<A>>`, `Option<Func<A, R>>`, `Option<AsyncFunc<A, R>>` parameter | the same delegate, nullable (`Action<..>?`, `Func<..>?`; `null` → `None`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
@@ -54,8 +55,8 @@ method holds for its whole call, async ones across their awaits, and it cannot b
 `Arc<T>` return ([BUGS.md](BUGS.md), B31).
 
 Not supported yet: `Option` of borrowed types other than objects, `&[&T]`, overloads (TFY002), `Func` / `AsyncFunc`
-returning objects, data structs, `Option<Vec<String>>` or nested `Option`s, and callbacks inside records, `Option` or
-return types.
+returning objects, data structs, `Option<Vec<String>>` or nested `Option`s, and callbacks inside records or return
+types.
 
 ## Data structs
 

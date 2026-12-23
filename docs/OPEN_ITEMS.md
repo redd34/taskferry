@@ -65,7 +65,8 @@ Status of the four phases and the deliberate deviations from the original spec a
   - `Func` returning `Option<Vec<String>>`, objects (F8) or nested `Option`s.
   - Resolved (#8): `Func` returning `Option<R>` and `Vec<T>` (manifest 6). Vectors are copied into Rust through an
     `FfiSliceSink` while .NET pins its memory for the `write` call only.
-  - Callbacks inside records or `Option`, and as return types.
+  - Callbacks inside records, and as return types. Resolved (first step of #19): `Option<Callback<A>>`,
+    `Option<Func<A, R>>` and `Option<AsyncFunc<A, R>>` parameters are nullable delegates (a null handle is `None`).
   - A `Func` exception reaches Rust as `"type: message"` only; its stack trace is not passed.
   - Resolved: `CallbackShape` and `FuncShape` share one argument-lowering helper (`LowerCallbackArgs`) that adds
     argument structs to the shape table keyed by name, so each is emitted once per library (no CS0102 risk).

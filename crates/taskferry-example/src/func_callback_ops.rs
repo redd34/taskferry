@@ -194,6 +194,11 @@ impl FuncOps {
         Ok(total)
     }
 
+    /// `f(v)`, or `None` without a delegate (`Func<uint, uint>?`).
+    pub fn maybe_map(&self, v: u32, f: Option<Func<u32, u32>>) -> RustResult<Option<u32>> {
+        Ok(f.map(|f| f.call(v)).transpose()?)
+    }
+
     /// Maps `0..n` through `f` on Tokio as a stream; the stream owns the delegate.
     pub fn mapped(&self, n: u32, f: Func<u32, u32>) -> impl Stream<Item = RustResult<u32>> {
         stream::iter(0..n).then(move |i| {

@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - `#[dotnet_export(mutable)]` structs may have `&mut self` methods; every exported method locks the object for its whole
   call.
 - `Func<A, R>` delegates may return `Option<R>`, `Vec<T>`, `Option<Vec<T>>` and `Vec<String>`.
+- `Option<Callback<A>>`, `Option<Func<A, R>>` and `Option<AsyncFunc<A, R>>` parameters: nullable delegates in C#.
 - Lists of exported objects as parameters (`&[Arc<T>]`, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`), and
   `Option<Vec<Arc<T>>>` returns.
 - `&[bool]` and `Vec<bool>` parameters, returns and stream items.

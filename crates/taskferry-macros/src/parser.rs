@@ -98,8 +98,8 @@ pub enum Ty {
     /// struct (`T` or `Arc<T>`), which the macro cannot tell apart (the C# generator can).
     Named(String, Box<Type>),
     /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type; as a parameter
-    /// also of an object (`Option<&T>` / `Option<Arc<T>>`, `Ty::Object`) or of `Vec<Arc<T>>`
-    /// (`Ty::Objects`).
+    /// also of an object (`Option<&T>` / `Option<Arc<T>>`, `Ty::Object`), of `Vec<Arc<T>>`
+    /// (`Ty::Objects`) or of a callback (`Ty::Callback`).
     Option(Box<Ty>),
 }
 
@@ -942,6 +942,10 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         // `Option<Vec<Arc<T>>>`: a nullable object array.
         if let Some(objs @ Ty::Objects { owned: true, .. }) = object_elems(inner, self_name)? {
             return Ok(Ty::Option(Box::new(objs)));
+        }
+        // `Option<Callback<A>>` / `Option<Func<A, R>>` / `Option<AsyncFunc<A, R>>`: a nullable delegate.
+        if let Some(seg) = callback_segment(inner) {
+            return Ok(Ty::Option(Box::new(callback_ty(inner, seg)?)));
         }
     }
     if let Some(objs) = object_elems(ty, self_name)? {

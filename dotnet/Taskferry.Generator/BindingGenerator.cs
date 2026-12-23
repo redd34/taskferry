@@ -805,25 +805,37 @@ public sealed class BindingGenerator : IIncrementalGenerator
         foreach (var p in Objects(m["params"]))
         {
             string camel = Camel(Str(p, "name")), n = "@" + camel, local = "__p_" + camel, type = Str(p, "type");
+            // `Option<Callback<A>>` ..: a nullable delegate, otherwise lowered like the callback inside.
+            string callbackType = OptionInner(type) is { } o && CallbackSpec(o) != null ? o : type;
             if (type == "bool")
             {
                 decls.Add($"bool {n}");
                 args.Add($"(byte)({n} ? 1 : 0)");
                 nativeParams.Add("byte");
             }
-            else if ((Generic(type, "callback") ?? Generic(type, "func") ?? Generic(type, "asyncfunc")) is { } callback)
+            else if (CallbackSpec(callbackType) is { } callback)
             {
-                bool isFunc = type.StartsWith("func<", StringComparison.Ordinal);
-                bool isAsyncFunc = type.StartsWith("asyncfunc<", StringComparison.Ordinal);
+                bool isFunc = callbackType.StartsWith("func<", StringComparison.Ordinal);
+                bool isAsyncFunc = callbackType.StartsWith("asyncfunc<", StringComparison.Ordinal);
                 var (action, trampoline, source) = isFunc ? FuncShape(callback, types, shapes)
                     : isAsyncFunc ? AsyncFuncShape(callback, types, shapes)
                     : CallbackShape(callback, types, shapes);
                 shapes[trampoline] = source;
-                decls.Add($"{action} {n}");
-                // Checked up front: a null second delegate must not strand the first one's handle.
-                pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
-                cbAllocs.Add($"nint {local} = {Rt}RustCallbacks.Alloc({n});");
-                cbFrees.Add($"{Rt}RustCallbacks.Free({local});");
+                if (callbackType == type)
+                {
+                    decls.Add($"{action} {n}");
+                    // Checked up front: a null second delegate must not strand the first one's handle.
+                    pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
+                    cbAllocs.Add($"nint {local} = {Rt}RustCallbacks.Alloc({n});");
+                    cbFrees.Add($"{Rt}RustCallbacks.Free({local});");
+                }
+                else
+                {
+                    // null: handle 0, which Rust reads as None and never releases.
+                    decls.Add($"{action}? {n}");
+                    cbAllocs.Add($"nint {local} = {n} is null ? 0 : {Rt}RustCallbacks.Alloc({n});");
+                    cbFrees.Add($"if ({local} != 0) {Rt}RustCallbacks.Free({local});");
+                }
                 args.Add(local);
                 args.Add($"&{Native}.{trampoline}");
                 args.Add($"{Rt}RustCallbacks.Release");
@@ -1113,6 +1125,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
             : null;
 
     private static string? OptionInner(string type) => Generic(type, "option");
+
+    /// <summary>What is inside a <c>callback&lt;..&gt;</c>, <c>func&lt;..&gt;</c> or <c>asyncfunc&lt;..&gt;</c> type, else null.</summary>
+    private static string? CallbackSpec(string type) => Generic(type, "callback") ?? Generic(type, "func") ?? Generic(type, "asyncfunc");
 
     /// <summary><c>T</c> of an object-array parameter <c>slice&lt;ref&lt;T&gt;&gt;</c> / <c>vec&lt;ref&lt;T&gt;&gt;</c>, else null.</summary>
     private static string? ObjectArray(string type) =>

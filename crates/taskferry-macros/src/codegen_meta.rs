@@ -56,7 +56,8 @@ use crate::parser::{
 ///    returns;
 ///    `func<..->option<..>>`, `func<..->vec<..>>` and `func<..->option<vec<..>>>` returns;
 ///    `asyncfunc<..->..>` parameters (`AsyncFunc<A, R>`, the same argument and return types as
-///    `func`).
+///    `func`);
+///    `option<callback<..>>`, `option<func<..->..>>` and `option<asyncfunc<..->..>>` parameters.
 const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
@@ -878,6 +879,34 @@ mod tests {
                 "asyncfunc<string,u32->option<vec<Point>>>",
                 "func<u32->u32>",
                 "asyncfunc<u32->u32>"
+            ]
+        );
+    }
+
+    #[test]
+    fn optional_callback_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub fn f(
+                    &self,
+                    a: Option<Callback<(u32, String)>>,
+                    b: Option<Func<(), Option<u32>>>,
+                    c: Option<AsyncFunc<u32, ()>>,
+                ) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "option<callback<u32,string>>",
+                "option<func<unit->option<u32>>>",
+                "option<asyncfunc<u32->unit>>"
             ]
         );
     }

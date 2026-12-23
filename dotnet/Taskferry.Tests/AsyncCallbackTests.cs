@@ -347,6 +347,31 @@ public class AsyncCallbackTests
     }
 
     [Fact]
+    public async Task OptionalAsyncFunc_NullIsNone()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = AsyncCallbackOps.Create())
+        {
+            Assert.Equal(4u, await ops.MaybeMapAsync(2, (v, ct) => ValueTask.FromResult(v * 2)));
+            Assert.Equal(6u, await ops.MaybeMapAsync(2, async (v, ct) => { await Task.Yield(); return v * 3; }));
+            Assert.Null(await ops.MaybeMapAsync(2, null));
+
+            // Cancelled while the delegate runs, and before the call starts.
+            using var cts = new CancellationTokenSource();
+            ValueTask<uint?> call = ops.MaybeMapAsync(1, async (v, ct) =>
+            {
+                cts.Cancel();
+                await Task.Delay(System.Threading.Timeout.Infinite, ct);
+                return v;
+            }, cts.Token);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await call);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await ops.MaybeMapAsync(1, (v, ct) => ValueTask.FromResult(v), cts.Token));
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
     public async Task DisposingTheOwnerMidFlight_TheCallStillCompletes()
     {
         long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;

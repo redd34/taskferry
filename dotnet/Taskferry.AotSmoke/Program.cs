@@ -60,6 +60,8 @@ using (var callbacks = CallbackOps.Create())
     string? greeting = null;
     callbacks.Greet("AOT", s => greeting = s);
     if (greeting != "Hello, AOT!") return Fail("string callback");
+    uint optional = 0;
+    if (callbacks.MaybeCountTo(3, null) != 0 || callbacks.MaybeCountTo(3, v => optional += v) != 3 || optional != 3) return Fail("Option<Callback<u32>>");
 }
 // Func callbacks: values, strings and exceptions returned to Rust.
 using (var funcs = FuncOps.Create())
@@ -76,6 +78,7 @@ using (var funcs = FuncOps.Create())
     using (var shapes = funcs.Shapes(() => new[] { Shape.Square }))
         if (shapes.Memory.Span[0] != Shape.Square) return Fail("Func<(), Vec<Shape>>");
     if (funcs.Words(0, _ => ["a", "b"]) is not ["a", "b"]) return Fail("Func<u32, Vec<String>>");
+    if (funcs.MaybeMap(1, null) != null || funcs.MaybeMap(1, v => v + 1) != 2) return Fail("Option<Func<u32, u32>>");
 }
 // AsyncFunc callbacks: awaited by Rust, completing synchronously and later; cancellation reaches the delegate.
 using (var asyncFuncs = AsyncCallbackOps.Create())
@@ -83,6 +86,7 @@ using (var asyncFuncs = AsyncCallbackOps.Create())
     if (await asyncFuncs.MapAsync(2, (v, ct) => ValueTask.FromResult((int)v * 3)) != 6) return Fail("AsyncFunc, synchronous");
     if (await asyncFuncs.MapAsync(2, async (v, ct) => { await Task.Delay(1, ct); return (int)v * 4; }) != 8) return Fail("AsyncFunc, after an await");
     if (await asyncFuncs.TransformAsync("ä", async (s, ct) => { await Task.Yield(); return s + "ö"; }) != "äö") return Fail("AsyncFunc<String, String>");
+    if (await asyncFuncs.MaybeMapAsync(1, null) != null || await asyncFuncs.MaybeMapAsync(1, (v, ct) => ValueTask.FromResult(v + 1)) != 2) return Fail("Option<AsyncFunc<u32, u32>>");
     using var cts = new CancellationTokenSource();
     var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var tokenCancelled = new TaskCompletionSource();

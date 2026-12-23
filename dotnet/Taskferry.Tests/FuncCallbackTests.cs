@@ -384,6 +384,20 @@ public class FuncCallbackTests
     }
 
     [Fact]
+    public async Task OptionalFunc_NullIsNone()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = FuncOps.Create())
+        {
+            Assert.Equal(42u, ops.MaybeMap(21, v => v * 2));
+            Assert.Null(ops.MaybeMap(21, null));
+            var e = Assert.Throws<RustFfiException>(() => ops.MaybeMap(1, _ => throw new FormatException("bad")));
+            Assert.Equal(".NET callback threw System.FormatException: bad", e.Message);
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
     public async Task Stream_OwnsItsFunc_AndSurfacesItsErrors()
     {
         long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;

@@ -137,6 +137,19 @@ impl AsyncCallbackOps {
         }
     }
 
+    /// `f(v)`, or `None` without a delegate.
+    pub async fn maybe_map_async(
+        &self,
+        v: u32,
+        f: Option<AsyncFunc<u32, u32>>,
+    ) -> RustResult<Option<u32>> {
+        tokio::task::yield_now().await;
+        match f {
+            Some(f) => Ok(Some(f.call(v).await?)),
+            None => Ok(None),
+        }
+    }
+
     /// Maps `0..n` through `f` as a stream, one awaited call per item; the stream owns the delegate.
     pub fn mapped(&self, n: u32, f: AsyncFunc<u32, u32>) -> impl Stream<Item = RustResult<u32>> {
         stream::iter(0..n).then(move |i| {

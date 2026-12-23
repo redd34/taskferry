@@ -1,5 +1,0 @@
-error: unsupported `Option` payload (expected a primitive, bool, String, Vec<T> or a #[dotnet_export] record / enum)
- --> tests/ui/async_func_in_option.rs:9:40
-  |
-9 |     pub async fn each(&self, f: Option<AsyncFunc<u32, u32>>) {
-  |                                        ^^^^^^^^^^^^^^^^^^^

@@ -821,6 +821,64 @@ public class BindingGeneratorTests
         Assert.Contains(" Add()", r.Source);
     }
 
+    /// <summary><c>Option&lt;Callback&lt;A&gt;&gt;</c> and the like: nullable delegates (manifest version 6).</summary>
+    [Fact]
+    public void OptionalCallbacks_AreNullableDelegates_WithHandleZeroForNull()
+    {
+        const string user = """
+            using Demo;
+            using System.Threading.Tasks;
+            static class Use
+            {
+                static async Task Go()
+                {
+                    using var e = Engine.Create();
+                    e.Count(v => { }, null);
+                    e.Count(v => { }, () => { });
+                    uint n = e.Map(null);
+                    n = e.Map(v => v + 1);
+                    n = await e.MapAsync(null);
+                    n = await e.MapAsync((v, ct) => ValueTask.FromResult(v));
+                    await foreach (uint i in e.Progress(null)) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("count", ret: "unit", ps: [("cb", "callback<u32>"), ("done", "option<callback<unit>>")]),
+                M("map", ret: "u32", ps: [("f", "option<func<u32->u32>>")]),
+                M("map_async", "async", ret: "u32", ps: [("f", "option<asyncfunc<u32->u32>>")]),
+                M("progress", "stream", ret: "u32", ps: [("cb", "option<callback<u32>>")]))), userCode: user);
+        AssertClean(r);
+        const string cbs = "global::Taskferry.Runtime.RustCallbacks";
+        Assert.Contains("public unsafe void Count(global::System.Action<uint> @cb, global::System.Action? @done)", r.Source);
+        Assert.Contains("public unsafe uint Map(global::System.Func<uint, uint>? @f)", r.Source);
+        Assert.Contains("MapAsync(global::System.Func<uint, global::System.Threading.CancellationToken, global::System.Threading.Tasks.ValueTask<uint>>? @f, ", r.Source);
+        // Only the required delegate is null-checked; a null optional one registers and frees nothing.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"ThrowIfNull\("));
+        Assert.Contains("ArgumentNullException.ThrowIfNull(@cb);", r.Source);
+        Assert.Contains($"nint __p_cb = {cbs}.Alloc(@cb);\n        nint __p_done = @done is null ? 0 : {cbs}.Alloc(@done);", r.Source);
+        Assert.Contains($"{cbs}.Free(__p_cb);\n            if (__p_done != 0) {cbs}.Free(__p_done);\n            throw;", r.Source);
+        Assert.Contains($"__tfy_ctx.Abort();\n            if (__p_f != 0) {cbs}.Free(__p_f);\n            throw;", r.Source);
+        // The same native arguments and trampolines as the callback inside.
+        Assert.Contains($"(this.handle, __p_cb, &__TaskferryNative.__tfy_cb_3u32, {cbs}.Release, __p_done, &__TaskferryNative.__tfy_cb__unit, {cbs}.Release, &__tfy_out);", r.Source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_cb_3u32\("));
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("option<callback<Ghost>>", "TFY006")]
+    [InlineData("option<func<u32->option<Engine>>>", "TFY008")]
+    public void OptionalCallbackOfUnsupportedType_IsReported(string type, string id)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", type)]), M("add"))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.Contains(" Add()", r.Source);
+    }
+
     [Fact]
     public void AsyncFuncWithoutReturnType_IsAnInvalidManifest()
     {

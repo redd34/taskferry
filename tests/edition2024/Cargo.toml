@@ -41,6 +41,10 @@ name = "objects"
 path = "../../crates/taskferry-macros/tests/run/objects.rs"
 
 [[bin]]
+name = "optional_callbacks"
+path = "../../crates/taskferry-macros/tests/run/optional_callbacks.rs"
+
+[[bin]]
 name = "shadowed_names"
 path = "../../crates/taskferry-macros/tests/run/shadowed_names.rs"
 
