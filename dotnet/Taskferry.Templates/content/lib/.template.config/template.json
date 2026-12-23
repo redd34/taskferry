@@ -40,7 +40,7 @@
     "namespaceName": {
       "type": "derived",
       "valueSource": "name",
-      "valueTransform": "safe_namespace",
+      "valueTransform": "namespace",
       "replaces": "TemplateNamespace"
     }
   },
@@ -49,6 +49,8 @@
     "invalidInId": { "identifier": "replace", "pattern": "[^\\w.-]+", "replacement": "-" },
     "repeatedSeparator": { "identifier": "replace", "pattern": "([.-])[.-]+", "replacement": "$1" },
     "outerSeparator": { "identifier": "replace", "pattern": "^[.-]+|[.-]+$", "replacement": "" },
+    "namespace": { "identifier": "chain", "steps": [ "packageId", "safe_namespace", "typeName" ] },
+    "typeName": { "identifier": "replace", "pattern": "(^Console|(?<=^|\\.)Greeter)(?=\\.|$)", "replacement": "$1Lib" },
     "crate": { "identifier": "chain", "steps": [ "splitWords", "nonWord", "leadingDigit", "lowerCaseInvariant" ] },
     "splitWords": { "identifier": "replace", "pattern": "([a-z0-9])([A-Z])", "replacement": "$1_$2" },
     "nonWord": { "identifier": "replace", "pattern": "[^A-Za-z0-9]+", "replacement": "_" },

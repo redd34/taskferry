@@ -162,18 +162,34 @@ SH
   is "pack -r $host" "$(unzip -p "$pkg" "runtimes/$host/native/$lib")" "host release"
 }
 
-# Names that need care: a space, which a package id cannot have, and the name of the demo project.
+# Names that need care: characters or dots that a package id or C# namespace cannot have, the name of the demo project,
+# and names of types the templates use.
 check_names() {
-  local name id
-  for name in "My Package" Demo; do
-    id=${name// /-}
-    dotnet new taskferry-lib -n "$name" "${hive[@]}"
-    dotnet sln "$name/$id.slnx" list
-    grep -q "dotnet pack \"src/$id\"" "$name/.github/workflows/build.yml" || die "the workflow for '$name' does not pack src/$id"
-    # Without the crate: only the project files and the package id matter here.
-    dotnet pack "$name/src/$id" -o "$name/out" -p:TaskferryCrate= -p:TaskferryPackRids= --nologo -v quiet
-    [ -f "$name/out/$id.0.1.0.nupkg" ] || die "the package of '$name' is not called $id"
+  local name id crate failed=0
+  # <project> <crate directory> <out>: warnings are errors, e.g. a type named like its namespace (TFY005). One target
+  # directory, so the dependencies are built once.
+  run() {
+    crate=$(sed -n 's/^name = "\(.*\)"/\1/p' "$2/Cargo.toml" | head -1 | tr -d '\r')
+    dotnet run --project "$1" -p:TreatWarningsAsErrors=true "-p:TaskferryCargoTargetDir=$(native_path "$WORK")/names-target" \
+      "-p:TaskferryLibrary=$crate" > "$3" && (expect "$3" "'$name'")
+  }
+  mkdir -p names/app names/lib
+  for name in "Foo..Bar" Greeter Console; do
+    dotnet new taskferry -n "$name" -o "names/app/$name" "${hive[@]}"
+    run "names/app/$name" "names/app/$name/native" names/app/out || { cat names/app/out; echo "app '$name' does not run"; failed=1; }
   done
+  for name in "My Package" "Foo..Bar" Demo Greeter; do
+    id=$(echo "$name" | sed 's/ /-/g; s/\.\.*/./g')
+    dotnet new taskferry-lib -n "$name" -o "names/lib/$name" "${hive[@]}"
+    dotnet sln "names/lib/$name/$id.slnx" list
+    grep -q "dotnet pack \"src/$id\"" "names/lib/$name/.github/workflows/build.yml" ||
+      { echo "the workflow for '$name' does not pack src/$id"; failed=1; }
+    run "names/lib/$name/demo" "names/lib/$name/native" names/lib/out || { cat names/lib/out; echo "library '$name' does not run"; failed=1; }
+    # Without the crate: only the package id matters here.
+    dotnet pack "names/lib/$name/src/$id" -o "names/lib/$name/out" -p:TaskferryCrate= -p:TaskferryPackRids= --nologo -v quiet
+    [ -f "names/lib/$name/out/$id.0.1.0.nupkg" ] || { echo "the package of '$name' is not called $id"; failed=1; }
+  done
+  [ "$failed" = 0 ] || die "a project name does not work"
 }
 
 # Independent projects, so they are checked at the same time.
