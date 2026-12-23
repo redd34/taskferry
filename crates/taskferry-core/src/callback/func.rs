@@ -18,7 +18,9 @@
 //! * Status 0 is success. Any other status means the delegate threw: the trampoline has written
 //!   `"<exception type>: <message>"` into `error` and nothing through `ret`. Rust returns that as
 //!   a [`CallbackError`]; the exception is *not* raised on `RustCallbacks.UnhandledException`
-//!   (it is handled: Rust sees it).
+//!   (it is handled: Rust sees it). If bit 0 of `error.target` is set (backtrace capture is on, see
+//!   [`panic`](mod@crate::panic)), the trampoline then writes the exception's stack trace, if it has
+//!   one, with a second call of `error.write`.
 //!
 //! # Strings and vectors
 //!
@@ -48,8 +50,8 @@ pub type FuncCallFn = unsafe extern "C" fn(
 
 /// A Rust `String` that .NET fills from a C# `string`: the value of a `Func<.., String>` and
 /// the exception text of a failed [`Func`] call. During the call .NET invokes
-/// `write(target, chars, len)` with UTF-16 characters (the last write wins); Rust owns the
-/// `String`. Layout: two pointers.
+/// `write(target, chars, len)` with UTF-16 characters (the last write wins, except for exceptions:
+/// the text, then the stack trace); Rust owns the `String`. Layout: two pointers.
 #[repr(C)]
 pub struct FfiStringSink {
     pub(super) target: *mut c_void,
@@ -64,7 +66,28 @@ impl FfiStringSink {
             write: write_utf16,
         }
     }
+
+    /// The `error` sink of a call, writing into `target` (as for [`new`](Self::new)).
+    fn for_error(target: &mut ErrorText, stack_trace: bool) -> Self {
+        let flag = if stack_trace { WANTS_STACK_TRACE } else { 0 };
+        Self {
+            target: (target as *mut ErrorText).map_addr(|a| a | flag).cast(),
+            write: write_error,
+        }
+    }
 }
+
+/// What .NET writes into an `error` sink: the exception's text, then its stack trace if asked to.
+#[derive(Default)]
+struct ErrorText {
+    message: Option<String>,
+    stack_trace: Option<String>,
+}
+
+/// Bit of an `error` sink's `target` that asks .NET for the stack trace too. Alignment leaves it
+/// free, and either side may predate it: .NET then writes only the text.
+const WANTS_STACK_TRACE: usize = 1;
+const _: () = assert!(std::mem::align_of::<ErrorText>() > WANTS_STACK_TRACE);
 
 /// Copies `len` UTF-16 code units into a `String` (lone surrogates become U+FFFD).
 ///
@@ -88,6 +111,23 @@ unsafe extern "C" fn write_utf16(target: *mut c_void, chars: *const u16, len: us
     // SAFETY: `target` is the `&mut String` the sink was made from; its Rust owner does not
     // touch it until the trampoline (the only caller of `write`) has returned. `chars`: caller.
     unsafe { *target.cast::<String>() = utf16(chars, len) };
+}
+
+/// `write` of an `error` sink: the first call sets the message, the second the stack trace.
+///
+/// # Safety
+/// `target` comes from [`FfiStringSink::for_error`] and is still alive and not otherwise borrowed;
+/// `chars` as for [`write_utf16`].
+unsafe extern "C" fn write_error(target: *mut c_void, chars: *const u16, len: usize) {
+    let target = target
+        .cast::<ErrorText>()
+        .map_addr(|a| a & !WANTS_STACK_TRACE);
+    // SAFETY: as in `write_utf16`, for the `ErrorText` the sink was made from (without the flag).
+    let (error, text) = unsafe { (&mut *target, utf16(chars, len)) };
+    match error.message {
+        None => error.message = Some(text),
+        Some(_) => error.stack_trace = Some(text),
+    }
 }
 
 /// `write` of an `Option<String>` sink: sets `Some(chars)`.
@@ -168,6 +208,16 @@ pub struct CallbackError {
     pub kind: CallbackErrorKind,
     /// For [`Exception`](CallbackErrorKind::Exception): `"<exception type>: <message>"`.
     pub message: String,
+    pub(super) stack_trace: Option<String>,
+}
+
+impl CallbackError {
+    /// The .NET stack trace (`Exception.StackTrace`) of the exception the delegate failed with. Only
+    /// captured while backtrace capture is on (off by default, see [`panic`](mod@crate::panic)), and
+    /// not part of the `Display` text, so `?` does not pass it on.
+    pub fn stack_trace(&self) -> Option<&str> {
+        self.stack_trace.as_deref()
+    }
 }
 
 impl std::fmt::Display for CallbackError {
@@ -195,6 +245,7 @@ fn invalid(e: RustError) -> CallbackError {
     CallbackError {
         kind: CallbackErrorKind::InvalidReturn,
         message: e.message,
+        stack_trace: None,
     }
 }
 
@@ -209,14 +260,18 @@ pub(super) fn receive_status<R: CallbackReturn>(
     call: impl FnOnce(*mut c_void, *mut FfiStringSink) -> u8,
 ) -> Result<R, CallbackError> {
     R::receive(|ret| {
-        let mut message = String::new();
-        let mut error = FfiStringSink::new(&mut message);
+        let mut text = ErrorText::default();
+        let mut error = FfiStringSink::for_error(&mut text, crate::panic::backtrace_wanted());
         let kind = match call(ret, &mut error) {
             0 => return Ok(()),
             STATUS_CANCELLED => CallbackErrorKind::Cancelled,
             _ => CallbackErrorKind::Exception,
         };
-        Err(CallbackError { kind, message })
+        Err(CallbackError {
+            kind,
+            message: text.message.unwrap_or_default(),
+            stack_trace: text.stack_trace,
+        })
     })
 }
 
@@ -531,6 +586,7 @@ mod tests {
         let err = double.clone().call(3).unwrap_err();
         assert_eq!(err.kind, CallbackErrorKind::Exception);
         assert_eq!(err.message, "System.Exception: odd");
+        assert_eq!(err.stack_trace(), None);
         assert_eq!(
             echo.call_str("héllo \u{1F980}"),
             Ok("héllo \u{1F980}".into())
@@ -552,6 +608,23 @@ mod tests {
         // SAFETY: the sink targets the live `s`; `units` holds 3 code units.
         unsafe { (sink.write)(sink.target, units.as_ptr(), units.len()) };
         assert_eq!(s, "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn error_sinks_ask_for_and_keep_the_stack_trace() {
+        for wanted in [false, true] {
+            let mut text = ErrorText::default();
+            let sink = FfiStringSink::for_error(&mut text, wanted);
+            assert_eq!(sink.target.addr() & WANTS_STACK_TRACE != 0, wanted);
+            // An empty message is still the message.
+            for s in ["", "   at Demo.Run()"] {
+                let units: Vec<u16> = s.encode_utf16().collect();
+                // SAFETY: the sink targets the live `text`; `units` lives until `write` returns.
+                unsafe { (sink.write)(sink.target, units.as_ptr(), units.len()) };
+            }
+            assert_eq!(text.message.as_deref(), Some(""));
+            assert_eq!(text.stack_trace.as_deref(), Some("   at Demo.Run()"));
+        }
     }
 
     /// Must match `FuncCallbackTests.LayoutParity` in dotnet/Taskferry.Tests.

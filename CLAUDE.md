@@ -261,7 +261,9 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
   event on `RustLibrary`. `Func<A, R>` (a separate type, so `Callback<A>` is unchanged) lowers the same way with a
   `FuncCallFn` trampoline per argument + return shape: `call(state, args, ret, error) -> u8` writes `R` through
   `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
-  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
+  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. While backtrace
+  capture is on (B16), Rust sets bit 0 of the `error` sink's `target` and .NET writes the stack trace with a second
+  `write` (`CallbackError::stack_trace`); no ABI bump, because a side that predates the bit ignores it or never sets it. `Func`
   exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
   .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. `Option<R>` (manifest 6)
   is written as an `FfiOption<R>` (`FfiOption<byte>` for `bool?`); `Option<String>` is a string sink .NET writes only
@@ -321,7 +323,8 @@ rejected; an `FfiReadOnlySlice` of handles, each AddRef'd for the call by `Objec
 `Option` of those (`T?` / `string?`), `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (`ReadOnlyMemory<T>` /
 `ReadOnlyMemory<T>?`, copied into Rust during the call), `Vec<String>` (`string[]`)),
 `AsyncFunc<A, R>` (`Func<.., CancellationToken, ValueTask<R>>`, `ValueTask` for `()`; A and R as for `Func`; awaited
-by Rust, dropping the call cancels the token; BUGS B30).
+by Rust, dropping the call cancels the token; BUGS B30),
+`Option` of each of these three (a nullable delegate; null = handle 0 = `None`, nothing registered).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), `Vec<Arc<T>>` (`T[]`;
@@ -344,7 +347,7 @@ an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamesp
 params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
 types other than objects, objects by value / in records / callbacks / as by-value slice or `Vec`
 elements (TFY008), `&[&T]` (take `&[Arc<T>]`), `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` / `AsyncFunc` returning borrowed types,
-objects, data structs, `Option<Option<..>>` or `Option<Vec<String>>`, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
+objects, data structs, `Option<Option<..>>` or `Option<Vec<String>>`, callbacks inside records / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
 

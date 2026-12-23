@@ -10,7 +10,8 @@
 //! Backtraces are captured when [`set_backtrace_capture`] says so (until
 //! [`reset_backtrace_capture`]); otherwise when
 //! `TASKFERRY_BACKTRACE` is set (`0` disables); otherwise as `std::backtrace::Backtrace::capture`
-//! decides (`RUST_LIB_BACKTRACE` / `RUST_BACKTRACE`).
+//! decides (`RUST_LIB_BACKTRACE` / `RUST_BACKTRACE`). The same setting decides whether a failed .NET
+//! callback brings its stack trace ([`CallbackError::stack_trace`](crate::CallbackError::stack_trace)).
 
 use std::any::Any;
 use std::backtrace::{Backtrace, BacktraceStatus};
@@ -58,7 +59,8 @@ fn env_flag(name: &str) -> Option<bool> {
     std::env::var_os(name).map(|v| !v.is_empty() && v != "0")
 }
 
-/// Overrides the environment: `true` captures a backtrace for every caught panic, `false` never.
+/// Overrides the environment: `true` captures a backtrace for every caught panic (and the .NET stack
+/// trace of every failed callback), `false` never.
 pub fn set_backtrace_capture(enabled: bool) {
     BACKTRACE.store(if enabled { ON } else { OFF }, Ordering::Relaxed);
 }
@@ -81,18 +83,24 @@ pub extern "C" fn taskferry_reset_backtrace_capture() {
     reset_backtrace_capture();
 }
 
+/// Whether backtraces are captured now (see the module docs). Cheap: the environment is read once.
+pub(crate) fn backtrace_wanted() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    match BACKTRACE.load(Ordering::Relaxed) {
+        ON => true,
+        OFF => false,
+        _ => *ENV.get_or_init(|| {
+            env_flag("TASKFERRY_BACKTRACE")
+                .unwrap_or_else(|| Backtrace::capture().status() != BacktraceStatus::Disabled)
+        }),
+    }
+}
+
 fn capture_backtrace() -> Option<String> {
-    static ENV: OnceLock<Option<bool>> = OnceLock::new();
-    let wanted = match BACKTRACE.load(Ordering::Relaxed) {
-        ON => Some(true),
-        OFF => Some(false),
-        _ => *ENV.get_or_init(|| env_flag("TASKFERRY_BACKTRACE")),
-    };
-    let backtrace = match wanted {
-        Some(true) => Backtrace::force_capture(),
-        Some(false) => return None,
-        None => Backtrace::capture(),
-    };
+    if !backtrace_wanted() {
+        return None;
+    }
+    let backtrace = Backtrace::force_capture();
     (backtrace.status() == BacktraceStatus::Captured).then(|| backtrace.to_string())
 }
 

@@ -202,7 +202,9 @@ freed. Tracking allocates a stack trace per owner, so use it for debugging and t
 its `Callback` is dropped (for a stored callback: when the Rust object is freed or clears it). An exception thrown
 by a delegate is raised on `RustCallbacks.UnhandledException`, or written to stderr if nothing is subscribed; it
 never reaches Rust. A `Func<A, R>` delegate's exception is different: it comes back to Rust as `Err(CallbackError)` (and
-usually surfaces as the method's `RustFfiException`), not as an `UnhandledException` event.
+usually surfaces as the method's `RustFfiException`), not as an `UnhandledException` event. To see where it was thrown,
+turn backtrace capture on (as for a [Rust panic](#finding-where-a-rust-panic-happened)) and log
+`CallbackError::stack_trace()` in Rust.
 
 ### Async calls allocate under high concurrency
 

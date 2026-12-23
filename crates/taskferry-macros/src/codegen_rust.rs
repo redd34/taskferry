@@ -26,7 +26,8 @@
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
 //!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
-//!   likewise, with a `FuncCallFn` trampoline; `AsyncFunc<A, R>` with an `AsyncFuncStartFn`;
+//!   likewise, with a `FuncCallFn` trampoline; `AsyncFunc<A, R>` with an `AsyncFuncStartFn`.
+//!   In an `Option` likewise, with a null `<name>` for `None` (nothing to release);
 //!
 //! Return values cross as `<T as IntoFfi>::Ffi` (`Option<T>` as `FfiOption`, `Vec<String>` as
 //! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s, `Vec<Arc<T>>` as an `FfiOwnedSlice` of handles).
@@ -545,7 +546,12 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 quote!(unsafe { #core::FfiReadOnlySlice::borrow_str(#n, &()) }.map(#to_owned)),
             )
         };
-        let (raw, borrow, own) = match &p.ty {
+        // `Option<Callback<A>>` ..: a callback whose handle may be null.
+        let (param, nullable) = match &p.ty {
+            Ty::Option(o) if matches!(**o, Ty::Callback { .. }) => (&**o, true),
+            other => (other, false),
+        };
+        let (raw, borrow, own) = match param {
             Ty::Callback {
                 arg, ret, awaited, ..
             } => {
@@ -584,11 +590,13 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                         __callback_arg::<#arg>();
                     };
                 ));
-                early.push(quote! {
-                    // SAFETY: .NET passes a GCHandle to the delegate together with the
-                    // trampoline generated for this argument (and return) shape and the release
-                    // function; ownership moves here, so the delegate is released exactly once.
-                    let #n = unsafe { #cb_ty::from_raw(#n, #call, #release) };
+                // SAFETY: .NET passes a GCHandle to the delegate (null only for `None`) together
+                // with the trampoline generated for this argument (and return) shape and the
+                // release function; ownership moves here, so the delegate is released exactly once.
+                let own = quote!(unsafe { #cb_ty::from_raw(#n, #call, #release) });
+                early.push(match nullable {
+                    false => quote!(let #n = #own;),
+                    true => quote!(let #n = (!#n.is_null()).then(|| #own);),
                 });
                 continue;
             }

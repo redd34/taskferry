@@ -1,0 +1,35 @@
+error: unsupported `Option` payload (expected a primitive, bool, String, Vec<T> or a #[dotnet_export] record / enum)
+ --> tests/ui/option_callback_misplaced.rs:9:34
+  |
+9 |     pub fn make(&self) -> Option<AsyncFunc<u32, u32>> {
+  |                                  ^^^^^^^^^^^^^^^^^^^
+
+error: unsupported `Option` payload (expected a primitive, bool, String, Vec<T> or a #[dotnet_export] record / enum)
+  --> tests/ui/option_callback_misplaced.rs:19:41
+   |
+19 |     pub fn each(&self, f: Option<Option<Func<u32, u32>>>) {
+   |                                         ^^^^^^^^^^^^^^
+
+error: take callbacks by value (`Callback<A>` / `Func<A, R>` / `AsyncFunc<A, R>`): it is a cheap, cloneable handle that Rust may keep
+  --> tests/ui/option_callback_misplaced.rs:29:34
+   |
+29 |     pub fn each(&self, f: Option<&Func<u32, u32>>) {
+   |                                  ^^^^^^^^^^^^^^^
+
+error: callback arguments are owned types (`String`, not `&str`); `Callback::<String>::call_str` passes a `&str` without allocating
+  --> tests/ui/option_callback_misplaced.rs:39:43
+   |
+39 |     pub fn each(&self, f: Option<Callback<&str>>) {
+   |                                           ^^^^
+
+error: unsupported field type (expected a primitive, bool, String, a #[dotnet_export(data)] struct, a #[dotnet_export] record / enum, or Option / Vec / HashMap / BTreeMap of those)
+  --> tests/ui/option_callback_misplaced.rs:46:22
+   |
+46 |     pub done: Option<Callback<u32>>,
+   |                      ^^^^^^^^^^^^^
+
+error: record fields must be integer / float primitives, bool or #[dotnet_export] records / enums
+  --> tests/ui/option_callback_misplaced.rs:52:15
+   |
+52 |     pub done: Option<Callback<u32>>,
+   |               ^^^^^^^^^^^^^^^^^^^^^

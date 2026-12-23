@@ -153,6 +153,46 @@ public class FuncCallbackTests
         public override string Message => throw new NotSupportedException();
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowBoom() => throw new InvalidOperationException("boom");
+
+    private sealed class BadStackTraceException : Exception
+    {
+        public override string? StackTrace => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn()
+    {
+        const string text = ".NET callback threw System.InvalidOperationException: boom";
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        try
+        {
+            using var ops = FuncOps.Create();
+            NativeMethods.Library.SetBacktraceCapture(false);
+            Assert.Equal([text], ops.DescribeFailure(ThrowBoom));
+
+            NativeMethods.Library.SetBacktraceCapture(true);
+            string[] failure = ops.DescribeFailure(ThrowBoom);
+            Assert.Equal(2, failure.Length);
+            Assert.Equal(text, failure[0]); // the text does not change
+            Assert.Contains($"{nameof(FuncCallbackTests)}.{nameof(ThrowBoom)}()", failure[1]);
+            Assert.Empty(ops.DescribeFailure(() => { }));
+            Assert.Equal("exception:System.InvalidOperationException: boom", ops.CheckedCall(1, _ => { ThrowBoom(); return 0; }));
+            // `?` passes on the text only.
+            var e = Assert.Throws<RustFfiException>(() => ops.SumMapped(1, _ => { ThrowBoom(); return 0; }));
+            Assert.Equal(text, e.Message);
+            Assert.Null(e.RustBacktrace);
+            // A throwing StackTrace getter: Rust still gets the text.
+            Assert.Single(ops.DescribeFailure(() => throw new BadStackTraceException()));
+        }
+        finally
+        {
+            NativeMethods.Library.ResetBacktraceCapture();
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
     [Fact]
     public async Task UndefinedEnumValues_AreAnErrInRust()
     {
@@ -379,6 +419,20 @@ public class FuncCallbackTests
             var e = await Assert.ThrowsAsync<RustFfiException>(async () =>
                 await ops.FanOutAsync(v => v == 7_777 ? throw new ArithmeticException("7777") : v, 10_000, 8));
             Assert.Contains("System.ArithmeticException: 7777", e.Message);
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
+    public async Task OptionalFunc_NullIsNone()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = FuncOps.Create())
+        {
+            Assert.Equal(42u, ops.MaybeMap(21, v => v * 2));
+            Assert.Null(ops.MaybeMap(21, null));
+            var e = Assert.Throws<RustFfiException>(() => ops.MaybeMap(1, _ => throw new FormatException("bad")));
+            Assert.Equal(".NET callback threw System.FormatException: bad", e.Message);
         }
         await AssertNoLeaks(callbacks, buffers);
     }

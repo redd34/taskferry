@@ -85,6 +85,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `callback::tests::tuple_layouts` | `FfiTuple2` / `FfiTuple3` layouts |
 | `callback::tests::tuples_and_strings_are_laid_out_in_order` | Tuple and string arguments as .NET reads them |
 | `callback::func::tests::values_errors_and_strings` | `Func` calls: values, strings, a .NET exception, an invalid `bool` |
+| `callback::func::tests::error_sinks_ask_for_and_keep_the_stack_trace` | The flag that asks .NET for a stack trace; first write is the message (also an empty one), second the stack trace |
 | `callback::func::tests::lone_surrogates_become_replacement_characters` | Lone UTF-16 surrogates in a string from .NET become U+FFFD |
 | `callback::func::tests::options_vectors_and_string_lists` | `Func` returning `Option<R>`, `Vec<T>`, `Option<Vec<T>>` and `Vec<String>`; invalid elements are an error |
 | `callback::func::tests::misaligned_vectors_are_copied` | A vector .NET passes from misaligned memory is copied to aligned memory |
@@ -142,6 +143,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::schemas_cover_the_kind_field_types_and_discriminants` | A changed field, field type, discriminant or kind (record / data struct) changes the schema symbol, also with the same layout |
 | `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items, `slice<ref<T>>` / `vec<ref<T>>` / `option<vec<ref<T>>>` parameters, `option<vec<T>>` returns |
 | `codegen_meta::tests::func_schemas` | Manifest type strings of `Func<A, R>` parameters |
+| `codegen_meta::tests::optional_callback_schemas` | `Option` of each callback type is `option<callback<..>>`, `option<func<..>>`, `option<asyncfunc<..>>` |
 | `parser::tests::make_stream_static_only_where_needed` | `+ 'static` is added only to `&self` / `&mut self` streams with no lifetime or `use<..>` bound (B29) |
 | `types_ops::tests::record_layouts` | Example record layouts, any pointer size (mirrored by `RecordLayoutParity`) |
 | `types_ops::tests::enums_validate_discriminants` | Out-of-range enum values are rejected |
@@ -185,7 +187,8 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `stream_borrowed_object`, `stream_option_borrowed`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
 `unsupported_type`, `data_fields`, `data_shape`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`, `func_option_borrowed_ret`,
 `func_unsupported_ret`, `async_func_by_ref`, `async_func_missing_ret`, `async_func_four_args`,
-`async_func_borrowed_arg`, `async_func_borrowed_ret`, `async_func_not_exported_ret`, `async_func_in_option`,
+`async_func_borrowed_arg`, `async_func_borrowed_ret`, `async_func_not_exported_ret`, `option_callback_misplaced`
+(returned, nested in another `Option`, borrowed, with a borrowed argument, as a data struct or record field),
 `async_func_returned`, `mut_self` (`&mut self` without `mutable`, sync and async), `mutable_shared_access`
 (`&T` / `Arc<T>` params, `self: Arc<Self>` and `Arc<T>` returns of a `mutable` struct), `mutable_misplaced`
 (`mutable` on a record, data struct, enum, impl block, function), `mutable_not_send`, `typed_mut_self` (`self: &mut Self`).
@@ -202,7 +205,10 @@ whose `Drop` panics does not abort), `mutable.rs`
 (`#[dotnet_export(mutable)]` with a `Send` but not `Sync` field: sync / async / blocking / stream `&mut self`, a
 sync call waiting behind an async holder, a by-value return, release mid-flight), `async_funcs.rs` (`AsyncFunc`
 on an async method, a free function and a sync method, completed inside `start` and from another thread; the
-dropped call's token is cancelled).
+dropped call's token is cancelled), `optional_callbacks.rs` (`Option` of each callback type, null and non-null: `None`
+never calls the trampoline or the release function, a delegate is released once, also when the method fails),
+`callback_stack_traces.rs` (`CallbackError::stack_trace` of a throwing `Func` and a cancelled `AsyncFunc`, capture off, on
+and off again; kind, message and `Display` do not change).
 
 ## .NET tests — `Taskferry.Tests` (185, on net8.0, net9.0, net10.0 and net11.0)
 
@@ -371,6 +377,8 @@ dropped call's token is cancelled).
 | `Arguments_RoundTrip_StringsRecordsEnumsTuplesAndUnit` | Every argument shape |
 | `Stream_OwnsItsCallback_UntilTheStreamIsDropped` | A stream holding a callback releases it when the stream is dropped |
 | `CallsThatFailOrNeverStart_StillReleaseTheCallback` | Errors, disposed objects and null delegates leave `LiveCallbacks` unchanged |
+| `OptionalDelegates_NullIsNone_AndRegistersNothing` | `Option<Callback<A>>` on sync, async and stream methods: `null` is `None` and leaves `LiveCallbacks` unchanged, also next to a required delegate |
+| `OptionalDelegates_AreReleased_WhenTheCallFailsOrNeverStarts` | A Rust error, a missing required delegate and a disposed object, each with a null and a non-null optional delegate |
 | `ReleaseAfterProcessExit_IsANoOp` | After `ProcessExit` a release from Rust leaves the handle alone (B17; flag set directly) |
 | `DelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` the generated `Action` trampoline returns without calling the delegate and the `Func` trampoline returns 1 with `ProcessExitingMessage` (B23; trampolines called directly, flag set directly) |
 
@@ -383,6 +391,7 @@ dropped call's token is cancelled).
 | `Strings_RoundTrip` | Empty, ASCII, non-ASCII and 100k-character strings both ways; borrowed `&str` arguments |
 | `Strings_NullIsAnError_LoneSurrogatesAreReplaced` | A `null` return is an `Err`; lone surrogates become U+FFFD |
 | `ThrowingDelegate_IsAnErrInRust_NotAnUnhandledException` | A throwing delegate is `Err(CallbackError)` in Rust, not `RustCallbacks.UnhandledException` |
+| `StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn` | `CallbackError::stack_trace` names the throwing method with capture on and is `None` with it off; the text and `?` do not change; a throwing `StackTrace` getter |
 | `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum returns, alone and in a record |
 | `AsyncMethods_CallFromTokioWorkers` | Calls from Tokio workers; 200 concurrent async calls |
 | `FanOut_10kConcurrentCallsFrom8Threads` | 10k calls from 8 blocking-pool threads |
@@ -390,6 +399,7 @@ dropped call's token is cancelled).
 | `VecReturns_AreCopiedIntoRust_EmptyAndLarge` | `Func` returning `Vec<T>`, `Option<Vec<T>>` and `Vec<String>`: empty, a million elements, a slice of an array; the result is a copy |
 | `InvalidOrNullVecReturns_AreAnErrInRust` | Invalid enum and `bool` elements, a throwing delegate, a `null` array or element are `Err` in Rust |
 | `VecDelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` a vector-returning trampoline reports `ProcessExitingMessage` instead of calling the delegate (B23) |
+| `OptionalFunc_NullIsNone` | `Option<Func<A, R>>` with a delegate, `null` and a throwing delegate |
 | `Stream_OwnsItsFunc_AndSurfacesItsErrors` | A stream holding a `Func`; its errors end the stream |
 
 Every test checks that live callbacks, handles and buffers return to their baseline.
@@ -403,10 +413,12 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `AsynchronousCompletion_AfterYieldDelayAndPooledSources` | Completion after `Task.Yield` / `Task.Delay` and from a pooled `IValueTaskSource` (`Channel.ReadAsync`) |
 | `ReturnsEveryCategory` | Unit, `bool`, `string` (borrowed `&str` argument), record, enum, record with enum, `Option` of a primitive / string, `Vec<u32>`, `Vec<String>` |
 | `Exceptions_SyncThrowFaultedTaskAndCancelledTask_AreErrsInRust` | Synchronous throw and faulted task are `Exception`, cancelled tasks `Cancelled`; a null string is an error; nothing on `UnhandledException` |
+| `StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn` (theory) | As for `Func`, capture off and on: a synchronous throw, a faulted and a cancelled task |
 | `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum results, alone and in a record |
 | `CancellingTheExportedCall_CancelsTheDelegatesToken` | Cancelling the exported call cancels the delegate's token and the call throws `OperationCanceledException`; a delegate ignoring its token is discarded safely |
 | `ThousandConcurrentCalls` | 1,000 exported calls each awaiting a delegate; 1,000 delegate calls pending at once in one Rust future |
 | `Stream_AwaitsOneCallPerItem_BreakAndCancelStopIt` | A stream awaiting a call per item; early break; cancelling the enumeration cancels the pending item's token; a faulted task ends the stream |
+| `OptionalAsyncFunc_NullIsNone` | `Option<AsyncFunc<A, R>>` completing synchronously and later, `null`, cancelled while pending and before the start |
 | `DisposingTheOwnerMidFlight_TheCallStillCompletes` | Disposing the object (and a compacting GC) while its call awaits the delegate |
 | `SynchronousExport_LeavesTheCallToATokioTask` | A sync method starts a call and spawns it on Tokio |
 | `DelegatesAreNotCalledAfterProcessExit` | After `ProcessExit` the start trampoline completes with `ProcessExitingMessage` without calling the delegate and token releases are skipped (B23 / B17; trampoline called directly with a fake `complete`); a pending call's late result still completes |
@@ -552,6 +564,8 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `FuncWithoutReturnType_IsAnInvalidManifest` | `func<..>` without `->` is rejected (TFY001) |
 | `AsyncFuncs_MapToValueTaskDelegates_WithStartTrampolinesAndSharedWriters` | `asyncfunc<..->..>` to `Func<.., CancellationToken, ValueTask<R>>` (`ValueTask` for unit); start trampolines named apart from `func` shapes; one writer per return type; argument structs shared with `func`; on async, sync and stream methods |
 | `AsyncFuncOfUnsupportedType_IsReported` (theory) | TFY006 / TFY008 for an `AsyncFunc` argument or return type without bindings |
+| `OptionalCallbacks_AreNullableDelegates_WithHandleZeroForNull` | `option<callback<..>>`, `option<func<..>>`, `option<asyncfunc<..>>` to nullable delegates: no null check, handle 0 for null, freed only if allocated; the trampolines are shared with required delegates |
+| `OptionalCallbackOfUnsupportedType_IsReported` (theory) | TFY006 / TFY008 as for the callback inside the `Option` |
 | `AsyncFuncWithoutReturnType_IsAnInvalidManifest` | `asyncfunc<..>` without `->` is rejected (TFY001) |
 | `ExportsResolveLazily_AMissingSymbolFailsOnlyItsOwnCall` | Lazy per-method export resolution (B1) |
 

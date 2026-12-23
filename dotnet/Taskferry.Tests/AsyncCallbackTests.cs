@@ -205,6 +205,45 @@ public class AsyncCallbackTests
         await AssertNoLeaks(callbacks, buffers);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Throw(Exception e) => throw e;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn(bool capture)
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        NativeMethods.Library.SetBacktraceCapture(capture);
+        try
+        {
+            using var ops = AsyncCallbackOps.Create();
+            foreach (var (error, text) in new (Exception, string)[]
+            {
+                (new FormatException("boom"), ".NET callback threw System.FormatException: boom"),
+                (new OperationCanceledException("stop"), ".NET callback was cancelled: System.OperationCanceledException: stop"),
+            })
+            {
+                // Thrown before the delegate returned a task, and by the task after an await.
+                Check(text, await ops.DescribeFailureAsync(ct => { Throw(error); return ValueTask.CompletedTask; }));
+                Check(text, await ops.DescribeFailureAsync(async ct => { await Task.Yield(); Throw(error); }));
+            }
+            Assert.Empty(await ops.DescribeFailureAsync(ct => ValueTask.CompletedTask));
+        }
+        finally
+        {
+            NativeMethods.Library.ResetBacktraceCapture();
+        }
+        await AssertNoLeaks(callbacks, buffers);
+
+        void Check(string text, string[] failure)
+        {
+            Assert.Equal(text, failure[0]);
+            Assert.Equal(capture ? 2 : 1, failure.Length);
+            if (capture) Assert.Contains($"{nameof(AsyncCallbackTests)}.{nameof(Throw)}(", failure[1]);
+        }
+    }
+
     [Fact]
     public async Task UndefinedEnumValues_AreAnErrInRust()
     {
@@ -342,6 +381,31 @@ public class AsyncCallbackTests
                 })) { }
             });
             Assert.Contains("System.InvalidOperationException: two", e.Message);
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
+    public async Task OptionalAsyncFunc_NullIsNone()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = AsyncCallbackOps.Create())
+        {
+            Assert.Equal(4u, await ops.MaybeMapAsync(2, (v, ct) => ValueTask.FromResult(v * 2)));
+            Assert.Equal(6u, await ops.MaybeMapAsync(2, async (v, ct) => { await Task.Yield(); return v * 3; }));
+            Assert.Null(await ops.MaybeMapAsync(2, null));
+
+            // Cancelled while the delegate runs, and before the call starts.
+            using var cts = new CancellationTokenSource();
+            ValueTask<uint?> call = ops.MaybeMapAsync(1, async (v, ct) =>
+            {
+                cts.Cancel();
+                await Task.Delay(System.Threading.Timeout.Infinite, ct);
+                return v;
+            }, cts.Token);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await call);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await ops.MaybeMapAsync(1, (v, ct) => ValueTask.FromResult(v), cts.Token));
         }
         await AssertNoLeaks(callbacks, buffers);
     }

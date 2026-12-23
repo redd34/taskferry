@@ -40,6 +40,7 @@ What `#[dotnet_export]` accepts, what it becomes in C#, and what is guaranteed. 
 | `Callback<A>` parameter | `Action<..>` (`Action` for `Callback<()>`) | same |
 | `Func<A, R>` parameter | `Func<.., R>` (`Func<R>` for `A = ()`, `Action<..>` for `R = ()`) | same |
 | `AsyncFunc<A, R>` parameter | `Func<.., CancellationToken, ValueTask<R>>` (`ValueTask` for `R = ()`) | same |
+| `Option<Callback<A>>`, `Option<Func<A, R>>`, `Option<AsyncFunc<A, R>>` parameter | the same delegate, nullable (`Action<..>?`, `Func<..>?`; `null` → `None`) | same |
 
 Methods take `&self`, `self: Arc<Self>` (e.g. a stream that keeps the object alive) or no
 receiver; free `#[dotnet_export] fn`s become static methods of `<Library>Functions` (or
@@ -59,7 +60,7 @@ method holds for its whole call, async ones across their awaits, and it cannot b
 
 Not supported yet: `Option` of `&[&str]`, `&[Arc<T>]` or a slice of data structs, `&[&T]`, overloads (TFY002),
 `Func` / `AsyncFunc` returning objects, data structs, `Option<Vec<String>>` or nested `Option`s, and callbacks inside
-records, `Option` or return types.
+records or return types.
 
 ## Data structs
 
@@ -163,6 +164,9 @@ or `Vec<String>` (`string[]`); arguments, threads, cloning and release are as fo
 
 - If the delegate throws, Rust gets `Err` with `kind: Exception` and the message `"<exception type>: <message>"`.
   The exception is *not* raised on `RustCallbacks.UnhandledException` (Rust handles it).
+- While backtrace capture is on (off by default, [below](#errors-and-panics)), `CallbackError::stack_trace()` returns
+  the .NET stack trace of a failed `Func` or `AsyncFunc` delegate. It is not part of the error's text, so `?` does not
+  pass it on.
 - An enum value with no Rust variant (also inside a record) is `Err` with `kind: InvalidReturn`. A `null`
   string, `string[]` or array element is reported as an exception.
 - A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD), and returned
@@ -222,7 +226,8 @@ How outcomes reach .NET:
 
 `RustLocation` is the panic's `file:line:col`. `RustBacktrace` is set only when capture is on:
 `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
-`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry::panic::set_backtrace_capture`).
+`NativeMethods.Library.SetBacktraceCapture(bool)` (or `taskferry::panic::set_backtrace_capture`). The same setting
+turns on `CallbackError::stack_trace()`.
 `ToString()` appends both. Caught panics are not printed to stderr; `TASKFERRY_PANIC_STDERR=1` prints them as
 well. The environment variables must be set before the process starts: .NET's
 `Environment.SetEnvironmentVariable` does not reach the native environment on Linux and macOS.

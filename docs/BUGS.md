@@ -78,7 +78,9 @@ taskferry's hook is installed before its body runs. Related details:
 - If the very first exported call ever happens while the thread is already panicking (during an unwind),
   `std::panic::take_hook` panics and the process aborts. Theoretical.
 - `SetBacktraceCapture` / `set_backtrace_capture` is process-wide: it overrides `RUST_BACKTRACE` /
-  `TASKFERRY_BACKTRACE` until `ResetBacktraceCapture` / `reset_backtrace_capture` (fixed, see below).
+  `TASKFERRY_BACKTRACE` until `ResetBacktraceCapture` / `reset_backtrace_capture` (fixed, see below). It also decides
+  whether a failed `Func` / `AsyncFunc` call brings its .NET stack trace (`CallbackError::stack_trace`), which works
+  without the hook.
 
 ### B19 — `EncodeBatch` has poor tail latency under concurrent callers
 The example's `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` run each batch on rayon's shared pool,

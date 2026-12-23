@@ -7,6 +7,7 @@ use taskferry_core::{AsyncFunc, CallbackErrorKind, RustResult};
 use taskferry_macros::dotnet_export;
 
 use crate::callback_ops::Pixel;
+use crate::func_callback_ops::describe_failure;
 use crate::types_ops::{Point, Shape};
 
 /// Awaits .NET async delegates.
@@ -134,6 +135,24 @@ impl AsyncCallbackOps {
                 };
                 format!("{kind}:{}", e.message)
             }
+        }
+    }
+
+    /// How a call of `f` failed (see `describe_failure`); empty if it did not.
+    pub async fn describe_failure_async(&self, f: AsyncFunc<(), ()>) -> Vec<String> {
+        describe_failure(f.invoke().await)
+    }
+
+    /// `f(v)`, or `None` without a delegate.
+    pub async fn maybe_map_async(
+        &self,
+        v: u32,
+        f: Option<AsyncFunc<u32, u32>>,
+    ) -> RustResult<Option<u32>> {
+        tokio::task::yield_now().await;
+        match f {
+            Some(f) => Ok(Some(f.call(v).await?)),
+            None => Ok(None),
         }
     }
 
