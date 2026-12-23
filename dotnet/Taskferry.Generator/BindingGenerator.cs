@@ -56,7 +56,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     internal static readonly DiagnosticDescriptor OrphanImpl = new(
         "TFY003", "#[dotnet_export] impl without exported struct",
-        "#[dotnet_export] impl block for '{0}' in crate '{1}' has no #[dotnet_export] struct, so its methods are not bound; add #[dotnet_export] to the struct",
+        "#[dotnet_export] impl block for '{0}' in crate '{1}' has no exported object, so its methods are not bound; the struct needs #[dotnet_export] without #[repr(C)] or 'data'",
         "Taskferry", DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
     internal static readonly DiagnosticDescriptor NoMatchingLibrary = new(

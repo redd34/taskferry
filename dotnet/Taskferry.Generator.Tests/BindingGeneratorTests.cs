@@ -310,6 +310,11 @@ public class BindingGeneratorTests
             Struct("Engine2", "app", crate: "b"), Impl("Engine", "b", M("orphan"))));
         Assert.Equal("TFY003", Assert.Single(r.GeneratorDiagnostics).Id);
         Assert.DoesNotContain("Orphan", r.Source);
+
+        // A data struct is not an object. Rust accepts such a block when no method takes `self`.
+        r = Run(Manifest(Data("Batch", ("n", "u32")), Impl("Batch", "demo", M("load", "async", self: false, ret: "Batch"))));
+        Assert.Contains("'data'", Assert.Single(r.GeneratorDiagnostics, d => d.Id == "TFY003").GetMessage());
+        Assert.Empty(r.CompileDiagnostics);
     }
 
     [Fact]
@@ -1131,6 +1136,33 @@ public class BindingGeneratorTests
         string[] visible = r.Output.GlobalNamespace.GetNamespaceMembers().Single(n => n.Name == "Demo").GetTypeMembers()
             .Where(t => t.DeclaredAccessibility == Accessibility.Public).Select(t => t.Name).Order().ToArray();
         Assert.Equal(isPublic ? ["Big", "DemoFunctions", "Engine", "Options", "Point", "Segment", "Shape"] : [], visible);
+    }
+
+    /// <summary>Internal bindings with every type of manifest version 6, mixed within one method.</summary>
+    [Fact]
+    public void InternalVisibility_CompilesWithDataDelegatesObjectsAndBoolLists()
+    {
+        (string, string)[] all =
+        [
+            ("query", "Query"), ("flags", "slice<bool>"), ("more", "option<vec<bool>>"), ("others", "slice<ref<Engine>>"),
+            ("rest", "option<vec<ref<Engine>>>"), ("pick", "func<Point,bool->option<vec<bool>>>"), ("words", "func<unit->vec<string>>"),
+            ("ask", "asyncfunc<string,Shape->option<Point>>"), ("load", "asyncfunc<unit->vec<bool>>"), ("done", "callback<bool>"),
+        ];
+        // Streams have no borrowed parameters.
+        (string, string)[] owned = [.. all.Select(p => (p.Item1, p.Item2.StartsWith("slice<") ? "vec<" + p.Item2["slice<".Length..] : p.Item2))];
+        var r = Run(Manifest([.. DataShapes(), Data("Mask", ("bits", "vec<bool>"), ("maybe", "option<vec<bool>>")),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("run", ret: "option<Query>", ps: all),
+                M("run_later", "async", ret: "vec<Mask>", ps: all),
+                M("run_each", "stream", ret: "Mask", ps: owned),
+                M("engines", ret: "option<vec<Engine>>"),
+                M("bits", "stream", ret: "vec<bool>")),
+            Function(M("run_free", "async", self: false, ret: "option<vec<Mask>>", ps: all))]),
+            taskferryVisibility: "internal");
+        AssertClean(r);
+        Assert.DoesNotContain(r.Output.GlobalNamespace.GetNamespaceMembers().Single(n => n.Name == "Demo").GetTypeMembers(),
+            t => t.DeclaredAccessibility == Accessibility.Public);
     }
 
     [Fact]

@@ -1,7 +1,8 @@
 name: Assurance
 
 # Slower, deeper checks than ci.yml: Miri over taskferry-core, the .NET suite against an AddressSanitizer build of
-# the example cdylib, and a 32-bit (win-x86) run of the Rust and .NET tests. See docs/ASSURANCE.md.
+# the example cdylib, and a 32-bit (win-x86) run of the Rust and .NET tests and the NativeAOT smoke test. See
+# docs/ASSURANCE.md.
 on:
   pull_request:
   schedule:
@@ -110,3 +111,11 @@ jobs:
         run: |
           dotnet build dotnet/Taskferry.Tests -c Release -p:TaskferryCargoProfile=i686-pc-windows-msvc/release
           dotnet test dotnet/Taskferry.Tests -c Release --no-build -p:TaskferryCargoProfile=i686-pc-windows-msvc/release
+      # As in scripts/verify.sh. NativeAOT supports win-x86 from .NET 9 on.
+      - name: NativeAOT publish + run (win-x86, net9.0 to net11.0)
+        run: |
+          for TFM in net9.0 net10.0 net11.0; do
+            AOT_OUT=target/aot-smoke/$TFM
+            dotnet publish dotnet/Taskferry.AotSmoke -c Release -f "$TFM" -r win-x86 -o "$AOT_OUT" -p:TaskferryCargoProfile=i686-pc-windows-msvc/release
+            "$AOT_OUT/Taskferry.AotSmoke"
+          done

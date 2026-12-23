@@ -3,6 +3,7 @@
 mod async_callback_ops;
 mod bool_ops;
 mod callback_ops;
+mod cross_ops;
 mod data_ops;
 mod diag_ops;
 mod edge_ops;

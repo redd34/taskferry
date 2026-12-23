@@ -79,6 +79,8 @@ The key tests were checked to fail when the property they protect is removed (do
 | `data::tests::values_survive_a_round_trip` | Data struct buffers: strings, lists, maps, options, nesting |
 | `data::tests::malformed_buffers_are_errors` | Truncated and overlong buffers, huge counts, repeated map keys, invalid bools and UTF-8 are errors, never a panic or an out-of-bounds read |
 | `data::tests::nesting_is_limited` | Deeply nested input cannot overflow the stack |
+| `data::tests::a_panicking_key_comparison_is_an_error` | A panic in a map key's own `Ord` fails the call; async shims decode outside their panic guard |
+| `data::tests::a_panicking_drop_after_encoding_is_contained` | A returned data struct whose `Drop` panics does not abort the process |
 | `elements::tests::bool_accepts_only_zero_and_one` | Bytes other than 0 / 1 are rejected as `bool` elements |
 | `elements::tests::misaligned_slices_are_copied_aligned_and_still_validated` | Misaligned slices, as 32-bit .NET can pass them, are copied to aligned memory and validated |
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
@@ -185,7 +187,8 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `old_blocking_marker`, `option_borrowed`, `option_borrowed_data`, `option_not_object`, `option_object_static`, `packed_record`, `ref_to_record`,
 `reserved_param_name`, `self_borrowing_stream`, `self_borrowing_stream_inferred` (B29), `slice_of_not_exported`, `static_slice_param`, `static_str_param`,
 `stream_borrowed_object`, `stream_option_borrowed`, `stream_optional_borrowed_object`, `stream_str_slice_param`, `unknown_helper`,
-`unsupported_type`, `data_fields`, `data_shape`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`, `func_option_borrowed_ret`,
+`unsupported_type`, `data_fields`, `data_misused` (data structs as objects, callback values or `impl` targets; `mutable` objects in
+lists and data structs), `data_shape`, `func_borrowed_ret`, `func_missing_ret`, `func_not_exported_ret`, `func_option_ret`, `func_option_borrowed_ret`,
 `func_unsupported_ret`, `async_func_by_ref`, `async_func_missing_ret`, `async_func_four_args`,
 `async_func_borrowed_arg`, `async_func_borrowed_ret`, `async_func_not_exported_ret`, `option_callback_misplaced`
 (returned, nested in another `Option`, borrowed, with a borrowed argument, as a data struct or record field),
@@ -513,6 +516,19 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `DataStructAndAsyncDelegate_WhileHoldingTheLock` | An async `&mut self` method takes and returns a data struct and awaits an `AsyncFunc`; a queued call waits for it; a failing delegate releases the lock |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
+### CrossFeatureTests (7: 6 methods, one theory with 2 cases)
+
+Data structs with `bool` lists (`Sample`) together with `mutable` objects (`Recorder`), delegates and object arrays.
+
+| Test | Verifies |
+|---|---|
+| `BoolLists_InsideDataStructs_CrossInBothDirections` | `Vec<bool>`, `Option<Vec<bool>>`, nested, optional-element and map-value lists; bytes other than 0 / 1 are normalised |
+| `MutableObject_TakesAndReturnsDataStructs` | Constructor, `&mut self` and `&self` methods with `T`, `Option<T>` and `Vec<T>` of a data struct |
+| `AsyncMethods_BorrowDataStructs_WhileTheyWaitForTheLock` | 50 calls queued for the lock keep their `&[Sample]` through a GC, and run in order; one cancelled in the queue never runs |
+| `StreamMethods_YieldDataStructs` (2 cases) | Data structs and `Option<Vec<T>>` of them as items; also when the loop stops early |
+| `DataStructs_WithDelegatesAndObjectArrays` | A data struct with a `Func`, `AsyncFunc` or `Callback` and an object array: sync, async, stream and free function |
+| `FailedCalls_ReleaseEveryArgument` | Throwing delegates and disposed objects leave no delegate, object or buffer behind |
+
 ## Generator tests — `Taskferry.Generator.Tests` (88)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
@@ -552,6 +568,7 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `DataFieldsWithoutACSharpForm_AreReported` (4 cases) | TFY008, TFY006 and TFY002 for data struct fields |
 | `DataStructs_InCallbacks_AreReportedAsTfy008` (6 cases) | A data struct as an argument or (wrapped) return value of `callback`, `func` and `asyncfunc` |
 | `Visibility_AppliesToEveryGeneratedType` (3 cases), `UnknownVisibility_IsReported` | `TaskferryVisibility` |
+| `InternalVisibility_CompilesWithDataDelegatesObjectsAndBoolLists` | Internal bindings with data structs, `Func` / `AsyncFunc`, object arrays and `bool` lists in one method |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
 | `Objects_ByValue_AreReportedAsTfy008` | Objects by value, in `Option<T>` / slice / `Vec` parameters, callbacks and records (TFY008) |
 | `Objects_ArrayParametersAndOptionalArrayReturns` | `slice<ref<T>>` / `vec<ref<T>>` parameters (`ReadOnlySpan<T>`, `T[]` on streams), `option<vec<ref<T>>>` parameters (`T[]?`), `option<vec<T>>` returns and stream items |

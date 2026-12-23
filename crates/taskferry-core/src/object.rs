@@ -49,6 +49,11 @@ pub unsafe trait FfiMutable: Send + 'static {}
 /// # Safety
 /// Only implemented by `#[dotnet_export]`: every handle of `Self` is
 /// `Arc::into_raw(Arc<<Self::Access as Access<Self>>::Cell>)`.
+#[diagnostic::on_unimplemented(
+    message = "`#[dotnet_export] impl` needs `{Self}` to be an exported object",
+    label = "not a #[dotnet_export] struct (without #[repr(C)] or `data`)",
+    note = "records and `data` structs are copied to .NET and cannot have exported methods; use exported free functions that take them"
+)]
 pub unsafe trait FfiReceiver: Sized + 'static {
     type Access: Access<Self>;
 }
