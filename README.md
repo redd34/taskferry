@@ -108,6 +108,31 @@ await foreach (uint m in scaler.Multiples(3))
 The code above is built and run in CI. [Reference](docs/REFERENCE.md) lists every supported type, including objects,
 records, [structs with strings and lists](docs/REFERENCE.md#data-structs), callbacks and typed errors.
 
+## A real example: rewriting HTML as it streams
+
+[`samples/HtmlRewriter`](samples/HtmlRewriter/README.md) puts Cloudflare's
+[`lol_html`](https://github.com/cloudflare/lol-html) behind a small C# API, with 176 lines of Rust and no hand-written
+interop. It includes an ASP.NET Core demo.
+
+```csharp
+using var rules = HtmlRules.Create();
+rules.SetAttribute("img", "loading", "lazy");
+rules.RewriteAttribute("a[href]", "href", href => "https://proxy.example" + href);
+await rules.RewriteAsync(source, destination, cancellationToken);   // Stream to Stream
+```
+
+The same change to a 1.8 MB page, on one thread of an Apple M4 Max with .NET 10:
+
+| Set two attributes | ms | Managed memory | Peak process memory |
+|---|---:|---:|---:|
+| `lol_html` through Taskferry | 4.7 | 7 KB | 43 MB |
+| AngleSharp 1.11.3 | 39 | 16 MB | 139 MB |
+| HtmlAgilityPack 1.13.2 | 66 | 46 MB | 169 MB |
+
+This compares a streaming rewriter with two DOM libraries. If you need to query or restructure a document, you need the
+DOM. The gap is smallest with a C# delegate per link on a 181 KB page: 2.8 times faster than AngleSharp.
+[All results](samples/HtmlRewriter/README.md#benchmark).
+
 ## How it compares
 
 From each project's own documentation, as read on 2026-11-26. Corrections are welcome.
@@ -178,6 +203,7 @@ Experimental (0.x): minor versions may break the API, and there are few users so
 | `dotnet/Taskferry.Tests` | xUnit tests and BenchmarkDotNet benchmarks |
 | `dotnet/Taskferry.AotSmoke` | Console app published with NativeAOT by `verify.sh` |
 | `samples/QuickStart` | Minimal console app calling the Rust tokenizer |
+| `samples/HtmlRewriter` | Streaming HTML rewriting with `lol_html`, an ASP.NET Core demo and a benchmark |
 | `samples/TokenizerShowcase` | Taskferry + HF `tokenizers` vs Microsoft.ML.Tokenizers on a real corpus ([docs/SHOWCASE.md](docs/SHOWCASE.md), `scripts/showcase.sh`) |
 | `dotnet/Taskferry.Templates` | The `dotnet new` templates |
 | `docs/` | Guides, reference, test report, known bugs |

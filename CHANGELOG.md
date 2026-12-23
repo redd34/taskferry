@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Documentation
 
+- `samples/HtmlRewriter`: streaming HTML rewriting with Cloudflare's `lol_html`, compared with AngleSharp and
+  HtmlAgilityPack.
 - Shorter README; types, callbacks and errors moved to docs/REFERENCE.md, with a pattern for Apache Arrow.
 
 ## [0.1.1] - 2026-12-23

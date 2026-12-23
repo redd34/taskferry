@@ -151,7 +151,7 @@ cloning and release are as for `Callback<A>`. `call` returns `Result<R, Callback
 
 ## Errors and panics
 
-A method that returns `RustResult<T>` throws `RustFfiException` on `Err`. A plain `?` works for any error that
+A method that returns `RustResult<T>` throws `RustFfiException` (`using Taskferry.Runtime;`) on `Err`. A plain `?` works for any error that
 implements `Display` (`ErrorCode` 0). To give .NET a code to switch on:
 
 ```rust

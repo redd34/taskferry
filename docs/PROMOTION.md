@@ -65,7 +65,7 @@ with their own rules, and should be timed for when someone can actually install 
 | 4.4 | Hacker News "Show HN" | 🟡 draft below | Needs a working install path |
 | 4.5 | awesome-rust / awesome-dotnet | ⬜ | Usually require a published, maintained package |
 | 4.6 | Answer existing questions | ⬜ | Demand list in section 7; answer with a real solution, disclose authorship |
-| 4.7 | Flagship use case: tokenizers for .NET | 🟡 reconsider | A concrete package built on the bridge gives non-interop people a reason to arrive, but Microsoft.ML.Tokenizers already has 25.7M downloads |
+| 4.7 | Flagship use case: streaming HTML rewriting | 🟡 sample done, not a package | `samples/HtmlRewriter`. Replaces the tokenizer idea: Microsoft.ML.Tokenizers is about 7x faster on one thread and has 25.7M downloads |
 
 ### Draft: Reddit (r/rust)
 
@@ -201,4 +201,4 @@ driver, DataFusionSharp, LanceDB). They are the natural first users and the best
 4. Rewrite the blog draft in your own voice and publish it.
 5. Post to r/rust (project flair) and r/dotnet; TWiR picks project news up from r/rust.
 6. Once past 50 stars or 2,000 downloads: awesome-rust PR; email dotInsights.
-7. Build a flagship package on the published crates. Reconsider tokenizers for .NET first (4.7).
+7. Turn `samples/HtmlRewriter` into its own NuGet package with the `taskferry-lib` template, if people ask for it (4.7).

@@ -192,7 +192,7 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
 
 - [x] 0.2.0 prepared (branch `release/0.2.0`, on `release/0.1.1`, not pushed or published): `dotnet build` runs cargo
   (`TaskferryCrate`), `Taskferry.Templates` (`scripts/check-templates.sh`), data structs, `TaskferryVisibility`, README
-  split into README + `docs/REFERENCE.md`. Open: the library template's workflow has never run on GitHub.
+  split into README + `docs/REFERENCE.md`, `samples/HtmlRewriter` (`lol_html`, run in CI on Linux). Open: the library template's workflow has never run on GitHub.
 
 ### Deviations from this spec (deliberate)
 
