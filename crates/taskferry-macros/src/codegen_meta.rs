@@ -675,7 +675,7 @@ mod tests {
 
     /// Stale bindings are noticed also where size and offsets stay the same.
     #[test]
-    fn schemas_cover_field_types_and_discriminants() {
+    fn schemas_cover_the_kind_field_types_and_discriminants() {
         let record = |item| crate::parser::parse_record(&item).unwrap().schema();
         assert_eq!(
             record(syn::parse_quote!(
@@ -685,7 +685,7 @@ mod tests {
                     r#type: Shape,
                 }
             )),
-            "x:u32,type:Shape"
+            "record|x:u32,type:Shape"
         );
         let data = |item| crate::parser::parse_data(&item).unwrap().schema();
         assert_eq!(
@@ -695,7 +695,21 @@ mod tests {
                     at: Option<Point>,
                 }
             )),
-            "text:string,at:option<Point>"
+            "data|text:string,at:option<Point>"
+        );
+        // The same fields cross differently as a record and as a data struct.
+        assert_ne!(
+            record(syn::parse_quote!(
+                #[repr(C)]
+                struct Sample {
+                    amount: u32,
+                }
+            )),
+            data(syn::parse_quote!(
+                struct Sample {
+                    amount: u32,
+                }
+            ))
         );
         let shape = |item| crate::parser::parse_enum(&item).unwrap().schema();
         assert_eq!(
@@ -706,7 +720,7 @@ mod tests {
                     Square = 4,
                 }
             )),
-            "u8,Circle=1,Square=4"
+            "enum|u8,Circle=1,Square=4"
         );
         let name = syn::parse_quote!(Point);
         let symbol = schema_symbol(&name, "x:u32").to_string();

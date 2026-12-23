@@ -337,8 +337,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 if (EmitRecord(spc, location, r, ns, access, types) is { } source)
                 {
                     AddSource(spc, $"{ns}.{name}.g.cs", $"{Header}\n{source}");
-                    layoutChecks.Append($"        {Rt}RecordLayout.Check(library, \"{Str(r, "layout")}\", \"{ns}.{name}\", global::{ns}.{name}.__TaskferryLayout());\n");
+                    // First: the layout check reads as many entries as the C# struct has fields.
                     SchemaCheck(r, ns);
+                    layoutChecks.Append($"        {Rt}RecordLayout.Check(library, \"{Str(r, "layout")}\", \"{ns}.{name}\", global::{ns}.{name}.__TaskferryLayout());\n");
                 }
             }
 
@@ -410,7 +411,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     {
                         var library = {{Rt}}RustLibrary.Load("{{library.Key}}", typeof({{Native}}).Assembly);
                         // Record mirrors must match the Rust layout exactly, or every call passing one corrupts memory.
-                        // The schema checks also catch a changed field type or enum value of the same size.
+                        // The schema checks come first and also catch a changed field type or enum value of the same size.
                 {{layoutChecks}}        return library;
                     }
 

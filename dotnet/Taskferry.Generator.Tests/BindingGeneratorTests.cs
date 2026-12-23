@@ -775,6 +775,9 @@ public class BindingGeneratorTests
         // Also the types it holds, whose size and layout may not show a change.
         foreach (string type in new[] { "Query", "Point", "Shape" })
             Assert.Contains($"RustData.Check(library, \"tfy_demo__{type}__schema_0123abcd\", \"Demo.{type}\");", r.Source);
+        // The layout check reads one entry per field, so the fields have to be checked first.
+        int schema = r.Source.IndexOf("tfy_demo__Point__schema_0123abcd", StringComparison.Ordinal);
+        Assert.InRange(r.Source.IndexOf("tfy_demo__Point__layout", StringComparison.Ordinal), schema, int.MaxValue);
 
         var missing = Run(Manifest(DataShapes()), userCode: "class Use { object q = new Demo.Query { Text = \"a\" }; }");
         Assert.Contains(missing.CompileDiagnostics, d => d.Id == "CS9035"); // required member not set

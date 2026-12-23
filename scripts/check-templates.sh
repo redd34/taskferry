@@ -162,18 +162,35 @@ SH
   is "pack -r $host" "$(unzip -p "$pkg" "runtimes/$host/native/$lib")" "host release"
 }
 
+# Names that need care: a space, which a package id cannot have, and the name of the demo project.
+check_names() {
+  local name id
+  for name in "My Package" Demo; do
+    id=${name// /-}
+    dotnet new taskferry-lib -n "$name" "${hive[@]}"
+    dotnet sln "$name/$id.slnx" list
+    grep -q "dotnet pack \"src/$id\"" "$name/.github/workflows/build.yml" || die "the workflow for '$name' does not pack src/$id"
+    # Without the crate: only the project files and the package id matter here.
+    dotnet pack "$name/src/$id" -o "$name/out" -p:TaskferryCrate= -p:TaskferryPackRids= --nologo -v quiet
+    [ -f "$name/out/$id.0.1.0.nupkg" ] || die "the package of '$name' is not called $id"
+  done
+}
+
 # Independent projects, so they are checked at the same time.
 echo "==> taskferry, taskferry-lib and builds for another platform"
 (set -e; check_app) > app.log 2>&1 & app=$!
 (set -e; check_lib) > lib.log 2>&1 & lib=$!
 (set -e; check_cross) > cross.log 2>&1 & cross=$!
+(set -e; check_names) > names.log 2>&1 & names=$!
 failed=0
 wait "$app" || failed=1
 wait "$lib" || failed=1
 wait "$cross" || failed=1
+wait "$names" || failed=1
 echo "--- taskferry"; cat app.log
 echo "--- taskferry-lib"; cat lib.log
 echo "--- another platform"; cat cross.log
+echo "--- names"; cat names.log
 [ "$failed" = 0 ] || die "a template check failed"
 
 echo "==> check-templates OK"

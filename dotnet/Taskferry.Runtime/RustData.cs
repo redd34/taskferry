@@ -187,7 +187,12 @@ public static class RustData
     {
         public static void Write(ref RustDataWriter writer, bool value) => writer.Take(1)[0] = value ? (byte)1 : (byte)0;
 
-        public static bool Read(ref RustDataReader reader) => reader.Take(1)[0] != 0;
+        public static bool Read(ref RustDataReader reader) => reader.Take(1)[0] switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw Mismatch(),
+        };
     }
 
     /// <summary><c>String</c>.</summary>

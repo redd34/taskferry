@@ -14,7 +14,7 @@
     "projectName": {
       "type": "derived",
       "valueSource": "name",
-      "valueTransform": "asIs",
+      "valueTransform": "packageId",
       "replaces": "TaskferryLib1",
       "fileRename": "TaskferryLib1"
     },
@@ -45,7 +45,10 @@
     }
   },
   "forms": {
-    "asIs": { "identifier": "identity" },
+    "packageId": { "identifier": "chain", "steps": [ "invalidInId", "repeatedSeparator", "outerSeparator" ] },
+    "invalidInId": { "identifier": "replace", "pattern": "[^\\w.-]+", "replacement": "-" },
+    "repeatedSeparator": { "identifier": "replace", "pattern": "([.-])[.-]+", "replacement": "$1" },
+    "outerSeparator": { "identifier": "replace", "pattern": "^[.-]+|[.-]+$", "replacement": "" },
     "crate": { "identifier": "chain", "steps": [ "splitWords", "nonWord", "leadingDigit", "lowerCaseInvariant" ] },
     "splitWords": { "identifier": "replace", "pattern": "([a-z0-9])([A-Z])", "replacement": "$1_$2" },
     "nonWord": { "identifier": "replace", "pattern": "[^A-Za-z0-9]+", "replacement": "_" },

@@ -127,7 +127,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
-| `codegen_meta::tests::schemas_cover_field_types_and_discriminants` | A changed field type or discriminant changes the schema symbol, also with the same layout |
+| `codegen_meta::tests::schemas_cover_the_kind_field_types_and_discriminants` | A changed field, field type, discriminant or kind (record / data struct) changes the schema symbol, also with the same layout |
 | `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
 | `codegen_meta::tests::func_schemas` | Manifest type strings of `Func<A, R>` parameters |
 | `parser::tests::make_stream_static_only_where_needed` | `+ 'static` is added only to `&self` streams with no lifetime or `use<..>` bound (B29) |
@@ -266,7 +266,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `KeysThatAreEqualInRust_AreAnError` (2 cases) | Map keys that differ in C# but are equal in Rust: an error, not a lost entry |
 | `InvalidText_IsAnErrorInBothDirections` | Unpaired surrogates and invalid UTF-8 are not replaced |
 | `ADictionaryThatGrowsWhileItIsCopied_IsAnError` | The count written is the count checked |
-| `MalformedBuffers_AreErrors_WithoutLargeAllocations` | Huge counts are rejected before anything is allocated; repeated map keys |
+| `MalformedBuffers_AreErrors_WithoutLargeAllocations` | Huge counts are rejected before anything is allocated; repeated map keys; bool and option bytes other than 0 / 1 |
 | `AStaleSchema_IsReported` | A record or enum whose schema symbol is missing fails when the library loads |
 
 ### TypeSurfaceTests (10)

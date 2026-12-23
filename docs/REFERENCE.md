@@ -95,8 +95,9 @@ reference where a property is an array or a dictionary. Changing the fields of a
 an enum, changes a symbol in the native library, so bindings generated for others fail when the library loads instead of
 misreading data.
 
-Copying never drops or replaces anything silently. A map whose keys are different in C# but equal in Rust (data structs
-that hold arrays), text with unpaired surrogates and a dictionary that changes during the call are errors.
+A map whose keys are different in C# but equal in Rust (data structs that hold arrays) is an error, and so is text with
+unpaired surrogates. Do not change a dictionary while it is being passed: only a different number of entries is noticed.
+Pass a copy of a dictionary that other threads change.
 
 ## Callbacks
 

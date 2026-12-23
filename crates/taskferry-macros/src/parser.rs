@@ -179,35 +179,45 @@ pub struct DataField {
     pub doc: String,
 }
 
+// What bindings are generated from. Starts with the kind, because the same fields cross by value in a
+// record and through a buffer in a data struct.
+
 impl RecordExport {
-    /// What bindings are generated from: `name:type` of every field.
+    /// `record|`, then `name:type` of every field.
     pub fn schema(&self) -> String {
-        fields_schema(self.fields.iter().map(|f| (&f.name, f.ty.schema())))
+        fields_schema(
+            "record",
+            self.fields.iter().map(|f| (&f.name, f.ty.schema())),
+        )
     }
 }
 
 impl DataExport {
+    /// `data|`, then `name:type` of every field.
     pub fn schema(&self) -> String {
-        fields_schema(self.fields.iter().map(|f| (&f.name, f.schema.clone())))
+        fields_schema(
+            "data",
+            self.fields.iter().map(|f| (&f.name, f.schema.clone())),
+        )
     }
 }
 
 impl EnumExport {
-    /// The integer type, then `name=value` of every variant.
+    /// `enum|`, the integer type, then `name=value` of every variant.
     pub fn schema(&self) -> String {
         self.variants
             .iter()
-            .fold(self.repr.to_string(), |schema, v| {
+            .fold(format!("enum|{}", self.repr), |schema, v| {
                 format!("{schema},{}={}", v.name.unraw(), v.value)
             })
     }
 }
 
-fn fields_schema<'a>(fields: impl Iterator<Item = (&'a Ident, String)>) -> String {
+fn fields_schema<'a>(kind: &str, fields: impl Iterator<Item = (&'a Ident, String)>) -> String {
     let fields: Vec<String> = fields
         .map(|(name, ty)| format!("{}:{ty}", name.unraw()))
         .collect();
-    fields.join(",")
+    format!("{kind}|{}", fields.join(","))
 }
 
 /// `#[dotnet_export(data)]` struct, copied by value.

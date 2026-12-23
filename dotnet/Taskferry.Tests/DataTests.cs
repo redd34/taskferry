@@ -190,6 +190,10 @@ public class DataTests
         }
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1_000_000);
 
+        // As in Rust, only 0 and 1 are a bool or the tag of an option.
+        Assert.Throws<InvalidDataException>(() => Read<bool, RustData.Bool>([2]));
+        Assert.Throws<InvalidDataException>(() => Read<byte?, RustData.NullableValue<byte, RustData.Blittable<byte>>>([2, 42]));
+
         Assert.Throws<InvalidDataException>(() =>
             Read<IReadOnlyDictionary<byte, bool>, RustData.Map<byte, bool, RustData.Blittable<byte>, RustData.Bool>>([.. Count(2), 7, 1, 7, 0]));
     }
