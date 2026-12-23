@@ -1,0 +1,5 @@
+error: exported methods must take `&self`, `&mut self` (on a `#[dotnet_export(mutable)]` struct) or `self: Arc<Self>`
+  --> tests/ui/typed_mut_self.rs:10:17
+   |
+10 |     pub fn bump(self: &mut Self) {
+   |                 ^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: callbacks take at most 3 arguments (`Callback<A>` for one; a record for more)
+ --> tests/ui/async_func_four_args.rs:9:43
+  |
+9 |     pub async fn each(&self, f: AsyncFunc<(u8, u8, u8, u8), ()>) {
+  |                                           ^^^^^^^^^^^^^^^^

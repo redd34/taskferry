@@ -18,7 +18,7 @@ rustup toolchain install nightly --component miri   # once
 
 The script runs four passes, all with `-Zmiri-strict-provenance`:
 
-1. **Tree Borrows**, host target: every test (in the unit tests, 47 run; 3 are ignored under Miri: `hook_child`
+1. **Tree Borrows**, host target: every test (in the unit tests, 66 run; 3 are ignored under Miri: `hook_child`
    and the two `hook_*` tests that spawn it as a child process, which Miri's isolation forbids).
 2. **Stacked Borrows**, host target: the same, minus three tests. It skips the three tests whose test streams are
    `futures::stream::unfold` with a `tokio::task::yield_now().await` inside
@@ -42,7 +42,7 @@ Only the child-process panic-hook tests carry `#[cfg_attr(miri, ignore)]`. Miri 
 runtime, its timers and blocking pool. A run took about 5 s per pass on an M1 Pro (measured with 19 tests, before
 the callback, error-reporting and runtime tests were added).
 
-**Result (2026-12-11, nightly 2026-11-28, macOS arm64, branch `next-wave`): all four passes pass. No undefined
+**Result (2026-12-24, nightly 2026-11-28, macOS arm64, branch `feature/0.2.0-wave5`): all four passes pass. No undefined
 behaviour found.**
 
 ## AddressSanitizer
@@ -115,6 +115,8 @@ the rules in `dotnet/Taskferry.Tests/Abi.cs`.
 | `FfiOutcome<FfiOption<FfiOwnedSlice>>` | 8 + 18P | `err` at 6P |
 | Callback argument tuples (example) | e.g. `(i64, String)`: 8 + 2P | see `callback_ops::tests::callback_arg_layouts` |
 | `FfiStringSink` (`Func<.., String>` returns, exception text) | 2P | `write` at P |
+| `FfiSliceSink` (`Func<.., Vec<T>>` returns) | 2P | `write` at P |
+| `FfiOption<Pixel>` (`Func<.., Option<Pixel>>` return, example) | A + size of `Pixel` | `value` at A |
 | `Segment` (example record) | round_up(A + 36, A) | `from` A, `to` A + 16, `id` A + 32 |
 
 The CI `x86` job (windows-latest) does the following:

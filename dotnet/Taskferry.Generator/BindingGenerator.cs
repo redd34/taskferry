@@ -37,6 +37,10 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private const string SkipLocalsInit = "[global::System.Runtime.CompilerServices.SkipLocalsInit]";
     private const string Callback = "delegate* unmanaged[Cdecl]<nint, void*, void>";
     private const string FuncCall = "delegate* unmanaged[Cdecl]<nint, void*, void*, global::Taskferry.Runtime.FfiStringSink*, byte>";
+    /// <summary>Rust's <c>complete(ctx, write, source)</c> for an <c>AsyncFunc</c> call.</summary>
+    private const string AsyncComplete = "delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, global::Taskferry.Runtime.FfiStringSink*, byte>, nint, void>";
+    /// <summary>An <c>AsyncFunc</c> trampoline: <c>start(state, args, ctx, complete, token)</c>.</summary>
+    private const string AsyncStart = "delegate* unmanaged[Cdecl]<nint, void*, nint, " + AsyncComplete + ", global::Taskferry.Runtime.FfiCancelToken*, void>";
     /// <summary>Holds the function pointers; deliberately not a name a Rust struct would have.</summary>
     private const string Native = "__TaskferryNative";
     private const int ManifestVersion = 6;
@@ -807,10 +811,13 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"(byte)({n} ? 1 : 0)");
                 nativeParams.Add("byte");
             }
-            else if ((Generic(type, "callback") ?? Generic(type, "func")) is { } callback)
+            else if ((Generic(type, "callback") ?? Generic(type, "func") ?? Generic(type, "asyncfunc")) is { } callback)
             {
                 bool isFunc = type.StartsWith("func<", StringComparison.Ordinal);
-                var (action, trampoline, source) = isFunc ? FuncShape(callback, types, shapes) : CallbackShape(callback, types, shapes);
+                bool isAsyncFunc = type.StartsWith("asyncfunc<", StringComparison.Ordinal);
+                var (action, trampoline, source) = isFunc ? FuncShape(callback, types, shapes)
+                    : isAsyncFunc ? AsyncFuncShape(callback, types, shapes)
+                    : CallbackShape(callback, types, shapes);
                 shapes[trampoline] = source;
                 decls.Add($"{action} {n}");
                 // Checked up front: a null second delegate must not strand the first one's handle.
@@ -821,7 +828,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 args.Add($"&{Native}.{trampoline}");
                 args.Add($"{Rt}RustCallbacks.Release");
                 nativeParams.Add("nint");
-                nativeParams.Add(isFunc ? FuncCall : Callback);
+                nativeParams.Add(isFunc ? FuncCall : isAsyncFunc ? AsyncStart : Callback);
                 nativeParams.Add("delegate* unmanaged[Cdecl]<nint, void>");
             }
             else if (Generic(type, "ref") is { } objectName)
@@ -835,6 +842,36 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 objectRefs.Add((n, $"{local}_ref", false));
                 args.Add($"{n}.DangerousGetHandle()");
                 nativeParams.Add("nint");
+            }
+            else if (ObjectArray(type) is { } arrayObject)
+            {
+                // `&[Arc<T>]` / `Vec<Arc<T>>`: the wrappers' handles, each AddRef'd until the native call
+                // returns (a null or disposed element throws first); Rust takes its own reference to each.
+                string objectType = ObjectType(arrayObject, types) ?? throw new UnknownTypeException(arrayObject);
+                if (kind == "stream")
+                {
+                    decls.Add($"{objectType}[] {n}");
+                    pres.Add($"global::System.ArgumentNullException.ThrowIfNull({n});");
+                }
+                else
+                {
+                    decls.Add($"global::System.ReadOnlySpan<{objectType}> {n}");
+                }
+                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, nameof({n}));");
+                args.Add($"{local}.Slice");
+                nativeParams.Add($"{Rt}FfiReadOnlySlice");
+            }
+            else if (OptionInner(type) is { } optionalArray && Generic(optionalArray, "vec") is { } optionalElems
+                     && Generic(optionalElems, "ref") is { } optionalArrayObject)
+            {
+                // `Option<Vec<Arc<T>>>`: as above, null for None.
+                string objectType = ObjectType(optionalArrayObject, types) ?? throw new UnknownTypeException(optionalArrayObject);
+                decls.Add($"{objectType}[]? {n}");
+                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, nameof({n}));");
+                args.Add($"(byte)({n} is null ? 0 : 1)");
+                args.Add($"{local}.Slice");
+                nativeParams.Add("byte");
+                nativeParams.Add($"{Rt}FfiReadOnlySlice");
             }
             else if (OptionInner(type) is { } optional && Generic(optional, "ref") is { } optionalObject)
             {
@@ -1077,12 +1114,17 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     private static string? OptionInner(string type) => Generic(type, "option");
 
+    /// <summary><c>T</c> of an object-array parameter <c>slice&lt;ref&lt;T&gt;&gt;</c> / <c>vec&lt;ref&lt;T&gt;&gt;</c>, else null.</summary>
+    private static string? ObjectArray(string type) =>
+        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? Generic(e, "ref") : null;
+
     /// <summary>
-    /// C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c> (a primitive, record or enum; Rust validates
-    /// enum values in place), else null. <c>slice&lt;str&gt;</c> / <c>vec&lt;string&gt;</c> are handled before this.
+    /// C# element type of <c>slice&lt;T&gt;</c> / <c>vec&lt;T&gt;</c> (a primitive, <c>bool</c>, record or enum; Rust
+    /// validates enum and <c>bool</c> values in place), else null. <c>slice&lt;str&gt;</c> / <c>vec&lt;string&gt;</c>
+    /// are handled before this. A C# <c>bool</c> element is one byte, like Rust's; Rust only ever writes 0 / 1.
     /// </summary>
     private static string? Element(string type, Dictionary<string, NamedType> types) =>
-        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? ValueType(e, types) : null;
+        (Generic(type, "slice") ?? Generic(type, "vec")) is { } e ? (e == "bool" ? "bool" : ValueType(e, types)) : null;
 
     /// <summary>A by-value type: a primitive, record or enum (also record fields and slice / vec elements).</summary>
     private static string ValueType(string type, Dictionary<string, NamedType> types) =>
@@ -1090,9 +1132,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
         {
             "record" or "enum" => t.FullName,
             "struct" => throw new UnsupportedTypeException(
-                $"'{type}' is an exported object, which is passed as &T / Arc<T> / Option<&T> / Option<Arc<T>> and returned as T / Arc<T> / Option<Arc<T>> / Vec<Arc<T>> (also as stream items), never by value as a parameter, slice element, record field or callback argument"),
+                $"'{type}' is an exported object, which is passed as &T / Arc<T> / Option<&T> / Option<Arc<T>> / &[Arc<T>] / Vec<Arc<T>> / Option<Vec<Arc<T>>> and returned as T / Arc<T> / Option<Arc<T>> / Vec<Arc<T>> / Option<Vec<Arc<T>>> (also as stream items), never by value as a parameter, slice element, record field or callback argument"),
             "data" => throw new UnsupportedTypeException(
-                $"'{type}' is a #[dotnet_export(data)] struct, which cannot be a record field or callback argument; make the record a data struct too"),
+                $"'{type}' is a #[dotnet_export(data)] struct, which cannot be a record field, callback argument or callback return value; make the record a data struct too"),
             _ => throw new UnknownTypeException(type),
         } : throw new UnknownTypeException(type));
 
@@ -1128,6 +1170,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
         // `Vec<Arc<T>>`: one wrapper per handle; handles not taken over are released with the slice.
         if (Generic(ret, "vec") is { } items && ObjectType(items, types) is { } itemObj)
             return ($"{Rt}FfiOwnedSlice", $"{itemObj}[]", $"{Rt}ObjectArrayConverter<{itemObj}, {itemObj}.__TaskferryConverter>");
+        if (OptionInner(ret) is { } optionalVec && Generic(optionalVec, "vec") is { } optItems && ObjectType(optItems, types) is { } optItemObj)
+            return ($"{Rt}FfiOption<{Rt}FfiOwnedSlice>", $"{optItemObj}[]?", $"{Rt}OptionalObjectArrayConverter<{optItemObj}, {optItemObj}.__TaskferryConverter>");
         if (DataResult(OptionInner(ret) ?? ret, types) is { } data)
         {
             return OptionInner(ret) is null
@@ -1242,11 +1286,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     /// <summary>
     /// A <c>func&lt;args-&gt;ret&gt;</c> shape (<c>args</c> as for <see cref="CallbackShape"/>; <c>ret</c> is
-    /// <c>unit</c>, a primitive, <c>bool</c>, <c>string</c>, a record or an enum): the C# delegate type
+    /// <c>unit</c>, a primitive, <c>bool</c>, <c>string</c>, a record, an enum, <c>option&lt;..&gt;</c> of one of
+    /// those, <c>vec&lt;T&gt;</c> / <c>option&lt;vec&lt;T&gt;&gt;</c> or <c>vec&lt;string&gt;</c>): the C# delegate type
     /// (<c>Func&lt;.., R&gt;</c>, or <c>Action&lt;..&gt;</c> for <c>unit</c>), the trampoline's name and source; the argument struct (2-3 arguments) goes into <paramref name="shapes"/>.
-    /// The trampoline writes the result through <c>ret</c> (a string through Rust's <c>FfiStringSink</c>)
-    /// and returns 0, or writes the exception's text into <c>error</c> and returns 1: the exception goes
-    /// to Rust as an error and is not raised on <c>RustCallbacks.UnhandledException</c>.
+    /// The trampoline writes the result through <c>ret</c> (see <see cref="FuncReturn"/>) and returns 0, or
+    /// writes the exception's text into <c>error</c> and returns 1: the exception goes to Rust as an error and
+    /// is not raised on <c>RustCallbacks.UnhandledException</c>.
     /// </summary>
     private static (string Delegate, string Name, string Source) FuncShape(string spec, Dictionary<string, NamedType> types, Dictionary<string, string> shapes)
     {
@@ -1256,25 +1301,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
         string[] parts = argSpec == "unit" ? new string[0] : argSpec.Split(',');
         var (managed, invoke) = LowerCallbackArgs(parts, "__tfy_fnargs_", types, shapes);
         // The return type is always the last name.
-        string name = "__tfy_fn_" + Mangle(parts.Append(ret));
-        string? returned = ret switch
-        {
-            "unit" => null,
-            "bool" => "bool",
-            "string" => "string",
-            _ => ValueType(ret, types),
-        };
+        string name = "__tfy_fn_" + Mangle(parts) + MangleReturn(ret);
+        var (returned, storeOf) = FuncReturn(ret, types);
         string del = returned == null
             ? (parts.Length == 0 ? "global::System.Action" : $"global::System.Action<{string.Join(", ", managed)}>")
             : $"global::System.Func<{string.Join(", ", managed.Concat(new[] { returned }))}>";
-        string call = $"{Rt}RustCallbacks.Target<{del}>(state)({invoke})";
-        string store = ret switch
-        {
-            "unit" => $"{call};",
-            "bool" => $"*(byte*)ret = {call} ? (byte)1 : (byte)0;",
-            "string" => $"{Rt}FfiStringSink.Set(({Rt}FfiStringSink*)ret, {call});",
-            _ => $"*({returned}*)ret = {call};",
-        };
+        string store = storeOf($"{Rt}RustCallbacks.Target<{del}>(state)({invoke})");
         string source = $$"""
 
                 /// <summary>Calls a <c>{{del.Replace("<", "&lt;").Replace(">", "&gt;")}}</c> for Rust; returns 1 with the exception's text in <c>error</c> if it throws, or without calling it once process exit started.</summary>
@@ -1300,6 +1332,131 @@ public sealed class BindingGenerator : IIncrementalGenerator
             """;
         return (del, name, source);
     }
+
+    /// <summary>
+    /// An <c>asyncfunc&lt;args-&gt;ret&gt;</c> shape (as for <see cref="FuncShape"/>): the C# delegate type
+    /// (<c>Func&lt;.., CancellationToken, ValueTask&lt;R&gt;&gt;</c>, <c>ValueTask</c> for <c>unit</c>), the start
+    /// trampoline's name and source; the argument struct and the writer for <c>ret</c> (shared by every shape
+    /// returning it) go into <paramref name="shapes"/>. The trampoline calls the delegate with a token and hands its
+    /// task to <c>RustCallbacks.CompleteAsyncCall</c>, which calls Rust's <c>complete</c> exactly once; the writer
+    /// then writes the task's result as a <c>Func</c> trampoline would (status 1: it faulted, 2: it was cancelled).
+    /// </summary>
+    private static (string Delegate, string Name, string Source) AsyncFuncShape(string spec, Dictionary<string, NamedType> types, Dictionary<string, string> shapes)
+    {
+        int arrow = spec.LastIndexOf("->", StringComparison.Ordinal);
+        if (arrow < 0) throw new ManifestException($"'asyncfunc<{spec}>' has no return type");
+        string argSpec = spec.Substring(0, arrow), ret = spec.Substring(arrow + 2);
+        string[] parts = argSpec == "unit" ? new string[0] : argSpec.Split(',');
+        var (managed, invoke) = LowerCallbackArgs(parts, "__tfy_fnargs_", types, shapes);
+        var (returned, storeOf) = FuncReturn(ret, types);
+        string task = returned == null ? "global::System.Threading.Tasks.ValueTask" : $"global::System.Threading.Tasks.ValueTask<{returned}>";
+        string del = $"global::System.Func<{string.Join(", ", managed.Concat(new[] { "global::System.Threading.CancellationToken", task }))}>";
+        string writer = "__tfy_afw_" + MangleReturn(ret);
+        string result = returned == null ? $"{Rt}RustCallbacks.AsyncResult(source)" : $"{Rt}RustCallbacks.AsyncResult<{returned}>(source)";
+        shapes[writer] = $$"""
+
+                /// <summary>Writes the result of a finished <c>{{Xml(task)}}</c> for Rust; returns 1 (faulted) or 2 (cancelled) with the exception's text in <c>error</c>.</summary>
+                [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
+                internal static byte {{writer}}(nint source, void* ret, {{Rt}}FfiStringSink* error)
+                {
+                    try
+                    {
+                        // SAFETY: Rust calls this once, inside its `complete`, with the finished task RustCallbacks passed
+                        // and a slot for the result, both valid until this call returns.
+                        {{storeOf(result)}}
+                        return 0;
+                    }
+                    catch (global::System.Exception e)
+                    {
+                        // Unwinding into Rust is undefined behaviour: Rust gets the exception as an error instead.
+                        return {{Rt}}RustCallbacks.SetAsyncException(error, e);
+                    }
+                }
+
+            """;
+        string name = "__tfy_afn_" + Mangle(parts) + MangleReturn(ret);
+        string args = invoke.Length == 0 ? "__source.Token" : invoke + ", __source.Token";
+        string faulted = returned == null
+            ? "global::System.Threading.Tasks.ValueTask.FromException(e)"
+            : $"global::System.Threading.Tasks.ValueTask.FromException<{returned}>(e)";
+        string source = $$"""
+
+                /// <summary>Starts a <c>{{Xml(del)}}</c> for Rust and reports its result exactly once (without calling it once process exit started).</summary>
+                [global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]
+                internal static void {{name}}(nint state, void* args, nint ctx, {{AsyncComplete}} complete, {{Rt}}FfiCancelToken* token)
+                {
+                    // .NET is shutting down: the delegate may touch torn-down state (B23).
+                    if ({{Rt}}RustCallbacks.ShutdownStarted)
+                    {
+                        {{Rt}}RustCallbacks.RefuseAfterExit(ctx, complete);
+                        return;
+                    }
+                    global::System.Threading.CancellationTokenSource __source = {{Rt}}RustCallbacks.RentCancellationSource();
+                    {{task}} __task;
+                    try
+                    {
+                        // SAFETY: Rust passes the handle from RustCallbacks.Alloc and a pointer to this shape's
+                        // arguments (strings borrowed), valid until this call returns; the delegate gets managed copies.
+                        __task = {{Rt}}RustCallbacks.Target<{{del}}>(state)({{args}});
+                    }
+                    catch (global::System.Exception e)
+                    {
+                        // A synchronous throw is reported like a faulted task.
+                        __task = {{faulted}};
+                    }
+                    // SAFETY: `ctx`, `complete` and `token` are Rust's, for this call; `complete` is called exactly once.
+                    {{Rt}}RustCallbacks.CompleteAsyncCall(__task, ctx, complete, &{{writer}}, __source, token);
+                }
+
+            """;
+        return (del, name, source);
+    }
+
+    private static string Xml(string type) => type.Replace("<", "&lt;").Replace(">", "&gt;");
+
+    /// <summary>
+    /// The C# type a <c>Func</c> delegate returns for <paramref name="ret"/> (null for <c>unit</c>), and the
+    /// statement that writes a call's result through the trampoline's <c>ret</c> pointer, as Rust's
+    /// <c>CallbackReturn</c> impl for that type reads it: the value itself (<c>bool</c> as a byte); an
+    /// <c>FfiOption&lt;T&gt;</c> for <c>option&lt;T&gt;</c>; for strings and vectors a sink whose <c>write</c> copies
+    /// the pinned .NET data into Rust (called only for non-null values of an <c>option</c>, once per element of a
+    /// <c>vec&lt;string&gt;</c>).
+    /// </summary>
+    private static (string? Managed, Func<string, string> Store) FuncReturn(string ret, Dictionary<string, NamedType> types)
+    {
+        const string strings = "(" + Rt + "FfiStringSink*)ret", slices = "(" + Rt + "FfiSliceSink*)ret";
+        switch (ret)
+        {
+            case "unit": return (null, c => $"{c};");
+            case "bool": return ("bool", c => $"*(byte*)ret = {c} ? (byte)1 : (byte)0;");
+            case "string": return ("string", c => $"{Rt}FfiStringSink.Set({strings}, {c});");
+            case "vec<string>": return ("string[]", c => $"{Rt}FfiStringSink.SetAll({strings}, {c});");
+            case "option<string>": return ("string?", c => $"if ({c} is {{ }} __v) {Rt}FfiStringSink.Set({strings}, __v);");
+            case "option<bool>":
+                return ("bool?", c => $"*({Rt}FfiOption<byte>*)ret = {c} is {{ }} __v ? new {Rt}FfiOption<byte> {{ HasValue = 1, Value = __v ? (byte)1 : (byte)0 }} : default;");
+        }
+        if (Generic(ret, "vec") is not null)
+            return ($"global::System.ReadOnlyMemory<{Element(ret, types)}>", c => $"{Rt}FfiSliceSink.Set({slices}, {c});");
+        if (OptionInner(ret) is { } inner)
+        {
+            if (Generic(inner, "vec") is not null)
+                return ($"global::System.ReadOnlyMemory<{Element(inner, types)}>?", c => $"if ({c} is {{ }} __v) {Rt}FfiSliceSink.Set({slices}, __v);");
+            string value = ValueType(inner, types);
+            return ($"{value}?", c => $"*({Rt}FfiOption<{value}>*)ret = {c} is {{ }} __v ? new {Rt}FfiOption<{value}> {{ HasValue = 1, Value = __v }} : default;");
+        }
+        string t = ValueType(ret, types);
+        return (t, c => $"*({t}*)ret = {c};");
+    }
+
+    /// <summary>
+    /// A <c>Func</c> return type in a trampoline name: <c>O</c> / <c>V</c> for each <c>option</c> / <c>vec</c>
+    /// around the length-prefixed name (<c>OV3u32</c>). A name part never starts with a letter, so these stay
+    /// distinct from argument names.
+    /// </summary>
+    private static string MangleReturn(string ret) =>
+        OptionInner(ret) is { } o ? "O" + MangleReturn(o)
+        : Generic(ret, "vec") is { } v ? "V" + MangleReturn(v)
+        : Mangle(new[] { ret });
 
     /// <summary>
     /// Arguments of a callback / func shape: their C# types, and the delegate's argument list read from

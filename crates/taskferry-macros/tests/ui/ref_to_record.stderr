@@ -2,14 +2,14 @@ error[E0277]: `Point` is not an exported object
   --> tests/ui/ref_to_record.rs:16:28
    |
 16 |     pub fn take(&self, p: &Point) -> f64 {
-   |                            ^^^^^ not a #[dotnet_export] struct (without #[repr(C)])
+   |                            ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
    |
 help: the trait `FfiObject` is not implemented for `Point`
   --> tests/ui/ref_to_record.rs:6:1
    |
  6 | pub struct Point {
    | ^^^^^^^^^^^^^^^^
-   = note: `&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
 help: the trait `FfiObject` is implemented for `Calc`
   --> tests/ui/ref_to_record.rs:10:1
    |

@@ -1,0 +1,5 @@
+error: slices / `Vec`s of borrowed objects are not supported; take `&[Arc<T>]` / `Vec<Arc<T>>` of a #[dotnet_export] struct (or `&[T]` of a record)
+  --> tests/ui/object_ref_slice_param.rs:12:32
+   |
+12 |     pub fn count(&self, all: &[&Session]) -> usize {
+   |                                ^^^^^^^^

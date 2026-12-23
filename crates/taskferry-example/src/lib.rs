@@ -1,5 +1,7 @@
 //! Reference cdylib for `taskferry`.
 
+mod async_callback_ops;
+mod bool_ops;
 mod callback_ops;
 mod data_ops;
 mod diag_ops;
@@ -8,6 +10,7 @@ mod error_ops;
 mod func_callback_ops;
 mod hardening_ops;
 mod hf_tokenizer;
+mod mutable_ops;
 mod object_ops;
 mod perf_ops;
 mod stress_ops;

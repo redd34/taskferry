@@ -33,6 +33,8 @@ pub struct ExportArgs {
     pub class: Option<LitStr>,
     /// `data`: a struct copied to and from a C# record instead of an object.
     pub data: Option<Span>,
+    /// `mutable` (opaque structs): the object lives behind a lock, so methods may take `&mut self`.
+    pub mutable: Option<Span>,
 }
 
 /// Slice / `Vec` element: a primitive or a `#[dotnet_export]` record.
@@ -69,11 +71,13 @@ pub enum Ty {
     StrSlice,
     /// `Callback<A>`: a .NET delegate. `args` is empty for `Callback<()>`, else the
     /// argument(s) (`A`, or the elements of a 2- or 3-tuple `A`); `arg` is `A` as written.
-    /// `Func<A, R>` is the same with `ret`: `R` parsed (`Ty::Unit` for `()`) and as written.
+    /// `Func<A, R>` is the same with `ret`: `R` parsed (`Ty::Unit` for `()`) and as written;
+    /// `AsyncFunc<A, R>` also sets `awaited`.
     Callback {
         args: Vec<Ty>,
         arg: Box<Type>,
         ret: Option<(Box<Ty>, Box<Type>)>,
+        awaited: bool,
     },
     Handle,
     /// `&T` / `Arc<T>` of a `#[dotnet_export]` opaque struct (a parameter). `ty` is `T`
@@ -83,11 +87,19 @@ pub enum Ty {
         ty: Box<Type>,
         arc: bool,
     },
+    /// `Vec<Arc<T>>` (`owned`) / `&[Arc<T>]` of a `#[dotnet_export]` opaque struct (a
+    /// parameter); `ty` is `T`. The shim takes a strong reference to each before the call.
+    Objects {
+        name: String,
+        ty: Box<Type>,
+        owned: bool,
+    },
     /// A `#[dotnet_export]` record or enum, passed by value; as a return type also an opaque
     /// struct (`T` or `Arc<T>`), which the macro cannot tell apart (the C# generator can).
     Named(String, Box<Type>),
     /// `Option<T>` of a primitive, bool, `String`, `Vec<T>` or named type; as a parameter
-    /// also of an object (`Option<&T>` / `Option<Arc<T>>`, `Ty::Object`).
+    /// also of an object (`Option<&T>` / `Option<Arc<T>>`, `Ty::Object`) or of `Vec<Arc<T>>`
+    /// (`Ty::Objects`).
     Option(Box<Ty>),
 }
 
@@ -104,18 +116,24 @@ impl Ty {
             Ty::Vec(e) => format!("vec<{}>", e.schema()),
             Ty::VecString => "vec<string>".into(),
             Ty::StrSlice => "slice<str>".into(),
-            Ty::Callback { args, ret, .. } => {
+            Ty::Callback {
+                args, ret, awaited, ..
+            } => {
                 let args = match args.is_empty() {
                     true => "unit".to_owned(),
                     false => args.iter().map(Ty::schema).collect::<Vec<_>>().join(","),
                 };
-                match ret {
-                    None => format!("callback<{args}>"),
-                    Some((r, _)) => format!("func<{args}->{}>", r.schema()),
+                match (ret, awaited) {
+                    (None, _) => format!("callback<{args}>"),
+                    (Some((r, _)), false) => format!("func<{args}->{}>", r.schema()),
+                    (Some((r, _)), true) => format!("asyncfunc<{args}->{}>", r.schema()),
                 }
             }
             Ty::Handle => "self".into(),
             Ty::Object { name, .. } => format!("ref<{name}>"),
+            Ty::Objects { name, owned, .. } => {
+                format!("{}<ref<{name}>>", if *owned { "vec" } else { "slice" })
+            }
             Ty::Named(n, _) => n.clone(),
             Ty::Option(t) => format!("option<{}>", t.schema()),
         }
@@ -141,6 +159,8 @@ pub struct Method {
     pub has_self: bool,
     /// `self: Arc<Self>`: the method receives its own strong reference.
     pub arc_self: bool,
+    /// `&mut self` (its span): needs a `#[dotnet_export(mutable)]` struct.
+    pub mut_self: Option<Span>,
     pub params: Vec<Param>,
     pub ret: Ty,
     /// The success type as written (inner `T` of `RustResult<T>` / stream item).
@@ -353,9 +373,7 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
     let mut fields = Vec::new();
     for f in &named.named {
         let ty = &f.ty;
-        // `bool` crosses as one byte; .NET values other than 0 / 1 are rejected by `FfiField`.
-        let is_bool = last_segment(ty).is_some_and(|s| s.ident == "bool" && s.arguments.is_none());
-        let elem = if is_bool { Some(Elem::Prim("bool".into())) } else { elem_ty(ty) }.ok_or_else(|| {
+        let elem = elem_ty(ty).ok_or_else(|| {
             Error::new_spanned(ty, "record fields must be integer / float primitives, bool or #[dotnet_export] records / enums")
         })?;
         fields.push(Field {
@@ -599,6 +617,7 @@ fn parse_sig(
 
     let mut has_self = false;
     let mut arc_self = false;
+    let mut mut_self = None;
     let mut params = Vec::new();
     for arg in &sig.inputs {
         match arg {
@@ -609,12 +628,13 @@ fn parse_sig(
                 if r.colon_token.is_some() && r.reference.is_none() && is_arc_self(&r.ty, self_name)
                 {
                     arc_self = true;
-                } else if r.colon_token.is_some() || r.reference.is_none() || r.mutability.is_some()
-                {
+                } else if r.colon_token.is_some() || r.reference.is_none() {
                     return Err(Error::new_spanned(
                         r,
-                        "exported methods must take `&self` or `self: Arc<Self>` (state is shared through an Arc; use interior mutability)",
+                        "exported methods must take `&self`, `&mut self` (on a `#[dotnet_export(mutable)]` struct) or `self: Arc<Self>`",
                     ));
+                } else if r.mutability.is_some() {
+                    mut_self = Some(r.span());
                 }
                 if let Some((_, Some(lt))) = &r.reference {
                     return Err(Error::new_spanned(
@@ -722,12 +742,16 @@ fn parse_sig(
             };
             matches!(
                 ty,
-                Ty::Slice(_) | Ty::Str | Ty::StrSlice | Ty::Object { arc: false, .. }
+                Ty::Slice(_)
+                    | Ty::Str
+                    | Ty::StrSlice
+                    | Ty::Object { arc: false, .. }
+                    | Ty::Objects { owned: false, .. }
             )
         }) {
             return Err(Error::new_spanned(
                 &sig.inputs,
-                "stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` instead of borrowed parameters",
+                "stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` / `Vec<Arc<T>>` instead of borrowed parameters",
             ));
         }
     }
@@ -737,6 +761,7 @@ fn parse_sig(
         kind,
         has_self,
         arc_self,
+        mut_self,
         params,
         ret,
         ret_syn,
@@ -797,25 +822,13 @@ const NOT_NAMED: &[&str] = &[
     "RustResult",
 ];
 
-/// `Callback<..>` / `Func<..>`: the callback types only with generic arguments, so a user
-/// `#[dotnet_export]` record or enum may be named `Callback` or `Func`.
+/// `Callback<..>` / `Func<..>` / `AsyncFunc<..>`: the callback types only with generic
+/// arguments, so a user `#[dotnet_export]` record or enum may be named like them.
 fn callback_segment(ty: &Type) -> Option<&PathSegment> {
     last_segment(ty).filter(|s| {
-        (s.ident == "Callback" || s.ident == "Func")
+        (s.ident == "Callback" || s.ident == "Func" || s.ident == "AsyncFunc")
             && matches!(s.arguments, PathArguments::AngleBracketed(_))
     })
-}
-
-/// `bool` elements have no C# mapping (a C# `bool[]` is not a Rust `[bool]`), so `&[bool]` /
-/// `Vec<bool>` get a clear error instead of the generic one.
-fn reject_bool_elem(elem: &Type) -> Result<()> {
-    if last_segment(elem).is_some_and(|s| s.ident == "bool" && s.arguments.is_none()) {
-        return Err(Error::new_spanned(
-            elem,
-            "`bool` slice / `Vec` elements are not supported; use `u8` elements (0 / 1) or a `#[dotnet_export]` record",
-        ));
-    }
-    Ok(())
 }
 
 /// A plain path type without generic arguments that may be a `#[dotnet_export]` record / enum.
@@ -828,10 +841,14 @@ fn named(ty: &Type) -> Option<String> {
     .then(|| syn::ext::IdentExt::unraw(&seg.ident).to_string())
 }
 
-/// Slice / `Vec` / record-field element.
+/// Slice / `Vec` / record-field element. `bool` crosses as one byte; .NET values other than
+/// 0 / 1 are rejected by `FfiField`.
 fn elem_ty(ty: &Type) -> Option<Elem> {
     if let Some(p) = prim(ty) {
         return Some(Elem::Prim(p));
+    }
+    if last_segment(ty).is_some_and(|s| s.ident == "bool" && s.arguments.is_none()) {
+        return Some(Elem::Prim("bool".into()));
     }
     named(ty).map(|n| Elem::Named(n, Box::new(ty.clone())))
 }
@@ -857,12 +874,11 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
             Some(Ty::VecString)
         }
         ("Vec", Some(e)) => {
-            reject_bool_elem(e)?;
             match elem_ty(e) {
                 Some(e) => Some(Ty::Vec(e)),
                 None => return Err(Error::new_spanned(
                     e,
-                    "`Vec` elements must be integer / float primitives or #[dotnet_export] records",
+                    "`Vec` elements must be integer / float primitives, bool or #[dotnet_export] records",
                 )),
             }
         }
@@ -871,12 +887,6 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
                 return Err(Error::new_spanned(
                     inner,
                     "`Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`",
-                ));
-            }
-            if object_vec(inner).is_some() {
-                return Err(Error::new_spanned(
-                    inner,
-                    "`Option<Vec<Arc<T>>>` is not supported; return a `Vec<Arc<T>>` (empty for none)",
                 ));
             }
             match owned_ty(inner)? {
@@ -929,21 +939,19 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         if let Some(obj) = object_param(inner, self_name)? {
             return Ok(Ty::Option(Box::new(obj)));
         }
+        // `Option<Vec<Arc<T>>>`: a nullable object array.
+        if let Some(objs @ Ty::Objects { owned: true, .. }) = object_elems(inner, self_name)? {
+            return Ok(Ty::Option(Box::new(objs)));
+        }
     }
-    if object_vec(ty)
-        .or_else(|| option_arg.and_then(object_vec))
-        .is_some()
-    {
-        return Err(Error::new_spanned(
-            ty,
-            "`Vec<Arc<T>>` of exported objects is only supported as a return type (or stream item); take `&T` / `Arc<T>` parameters",
-        ));
+    if let Some(objs) = object_elems(ty, self_name)? {
+        return Ok(objs);
     }
     if let Type::Reference(r) = ty {
         if callback_segment(&r.elem).is_some() {
             return Err(Error::new_spanned(
                 ty,
-                "take callbacks by value (`Callback<A>` / `Func<A, R>`): it is a cheap, cloneable handle that Rust may keep",
+                "take callbacks by value (`Callback<A>` / `Func<A, R>` / `AsyncFunc<A, R>`): it is a cheap, cloneable handle that Rust may keep",
             ));
         }
     }
@@ -965,10 +973,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
                     }
                     Some(Ty::StrSlice)
                 }
-                elem => {
-                    reject_bool_elem(elem)?;
-                    elem_ty(elem).map(Ty::Slice)
-                }
+                elem => elem_ty(elem).map(Ty::Slice),
             },
             elem => last_segment(elem)
                 .filter(|s| s.ident == "str")
@@ -979,7 +984,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
     parsed.ok_or_else(|| {
         Error::new(
             ty.span(),
-            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> / Option<&T> / Option<Arc<T>> of a #[dotnet_export] struct)",
+            "unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> / Option<&T> / Option<Arc<T>> / &[Arc<T>] / Vec<Arc<T>> / Option<Vec<Arc<T>>> of a #[dotnet_export] struct)",
         )
     })
 }
@@ -1015,6 +1020,37 @@ fn object_param(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
         ty: Box::new(inner.clone()),
         arc,
     }))
+}
+
+/// `Vec<Arc<T>>` / `&[Arc<T>]` where `T` is `Self` or a plain path type: an exported object
+/// array argument (`FfiObject`, checked by the generated shim). `&[&T]` is rejected: the shim
+/// must take its own references (async calls keep them), so it takes `Arc<T>` elements.
+fn object_elems(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
+    let (elem, owned) = match ty {
+        Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
+            Type::Slice(s) => (&*s.elem, false),
+            _ => return Ok(None),
+        },
+        _ => match last_segment(ty)
+            .filter(|s| s.ident == "Vec")
+            .and_then(first_type_arg)
+        {
+            Some(e) => (e, true),
+            None => return Ok(None),
+        },
+    };
+    match object_param(elem, self_name)? {
+        Some(Ty::Object {
+            name,
+            ty,
+            arc: true,
+        }) => Ok(Some(Ty::Objects { name, ty, owned })),
+        Some(_) => Err(Error::new_spanned(
+            elem,
+            "slices / `Vec`s of borrowed objects are not supported; take `&[Arc<T>]` / `Vec<Arc<T>>` of a #[dotnet_export] struct (or `&[T]` of a record)",
+        )),
+        None => Ok(None),
+    }
 }
 
 /// `Vec<Arc<T>>` where `T` is a plain path type: exported objects (a return type; `FfiObject`
@@ -1062,9 +1098,11 @@ fn subst_self(ty: &Type, name: &Ident) -> Type {
 
 const CALLBACK_ARGS: &str = "callback arguments must be (), a primitive, bool, String, a #[dotnet_export] record / enum, or a tuple of 2 or 3 of those";
 
-/// `Callback<A>` / `Func<A, R>`: `A` is `()`, one argument, or a 2- / 3-tuple of arguments.
+/// `Callback<A>` / `Func<A, R>` / `AsyncFunc<A, R>`: `A` is `()`, one argument, or a 2- / 3-tuple
+/// of arguments.
 fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
-    let is_func = seg.ident == "Func";
+    let awaited = seg.ident == "AsyncFunc";
+    let is_func = awaited || seg.ident == "Func";
     let type_args: Vec<&Type> = match &seg.arguments {
         PathArguments::AngleBracketed(a) => a
             .args
@@ -1084,10 +1122,11 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
         ),
         (false, _) => return Err(Error::new_spanned(ty, "expected `Callback<A>`")),
         (true, _) => {
+            let name = &seg.ident;
             return Err(Error::new_spanned(
                 ty,
-                "expected `Func<A, R>` (`Func<(), R>` for no arguments)",
-            ))
+                format!("expected `{name}<A, R>` (`{name}<(), R>` for no arguments)"),
+            ));
         }
     };
     let args = match arg {
@@ -1107,18 +1146,28 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
         args,
         arg: Box::new(arg.clone()),
         ret,
+        awaited,
     })
 }
 
-const FUNC_RET: &str = "callback return values must be (), a primitive, bool, String, or a #[dotnet_export] record / enum";
+const FUNC_RET: &str = "callback return values must be (), a primitive, bool, String, a #[dotnet_export] record / enum, an Option of one of those, Vec<T> / Option<Vec<T>> (T a primitive, bool or #[dotnet_export] record / enum), or Vec<String>";
 
-/// `R` of `Func<A, R>`.
+/// `R` of `Func<A, R>`. `owned_ty` already rejects the `Option` payloads no `Func` returns either
+/// (borrowed types, `Option<Option<..>>`, `Option<Vec<String>>`) with its own message.
 fn func_ret(ty: &Type) -> Result<Ty> {
     if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
         return Ok(Ty::Unit);
     }
-    match owned_ty(ty) {
-        Ok(Some(t @ (Ty::Prim(_) | Ty::Bool | Ty::String | Ty::Named(..)))) => Ok(t),
+    match owned_ty(ty)? {
+        Some(
+            t @ (Ty::Prim(_)
+            | Ty::Bool
+            | Ty::String
+            | Ty::Named(..)
+            | Ty::Vec(_)
+            | Ty::VecString
+            | Ty::Option(_)),
+        ) => Ok(t),
         _ => Err(Error::new_spanned(ty, FUNC_RET)),
     }
 }
@@ -1188,10 +1237,10 @@ fn stream_item(ty: &Type) -> Option<&Type> {
     })
 }
 
-/// Adds `+ 'static` to the `impl Stream<..>` a `&self` method returns. The shim boxes the stream
-/// as `'static`, but on edition 2024 an `impl Trait` return type captures the lifetime of
-/// `&self`, and only its bounds can say that the stream does not borrow from it. A stream that
-/// does is then an error on the user's own method.
+/// Adds `+ 'static` to the `impl Stream<..>` a `&self` / `&mut self` method returns. The shim
+/// boxes the stream as `'static`, but on edition 2024 an `impl Trait` return type captures the
+/// lifetime of `&self`, and only its bounds can say that the stream does not borrow from it. A
+/// stream that does is then an error on the user's own method.
 ///
 /// Not `use<>`: that is an error next to a bound that mentions a lifetime, and the macro cannot
 /// see whether a trait has an elided lifetime parameter.
@@ -1253,6 +1302,7 @@ mod tests {
             ("n: u32", plain, false),
             ("self: &Self", plain, true),
             ("&self", plain, true),
+            ("&mut self", plain, true),
             (
                 "&self",
                 "-> impl Stream<Item = RustResult<u32>> + Send",

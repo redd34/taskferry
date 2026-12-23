@@ -219,6 +219,39 @@ impl StressOps {
     }
 }
 
+/// Panics when dropped: disposing it, and freeing or cancelling its streams, must not abort
+/// the process (teardown runs under `guarded_drop`).
+#[dotnet_export]
+pub struct DropBomb;
+
+impl Drop for DropBomb {
+    fn drop(&mut self) {
+        panic!("drop boom");
+    }
+}
+
+#[dotnet_export]
+impl DropBomb {
+    pub fn new() -> Self {
+        DropBomb
+    }
+
+    pub fn ping(&self) -> u32 {
+        7
+    }
+
+    /// Yields 0, then waits forever; dropping the stream panics.
+    pub fn pending_stream(&self) -> impl Stream<Item = RustResult<u32>> {
+        let bomb = DropBomb;
+        stream::iter([Ok(0)])
+            .chain(stream::pending())
+            .map(move |item| {
+                let _ = &bomb;
+                item
+            })
+    }
+}
+
 static GATE_DROPS: AtomicU64 = AtomicU64::new(0);
 
 /// Bumped by [`Gate::open_all`]; opens every gate created before the bump.

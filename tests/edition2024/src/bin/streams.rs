@@ -84,6 +84,23 @@ impl Source {
     }
 }
 
+/// Streams of an object behind a lock, which is held only while the stream is created.
+#[dotnet_export(mutable)]
+pub struct Queue {
+    items: Vec<u32>,
+}
+
+#[dotnet_export]
+impl Queue {
+    pub fn peek(&self) -> impl Stream<Item = RustResult<u32>> {
+        stream::iter(self.items.clone()).map(Ok)
+    }
+
+    pub fn drain(&mut self) -> impl Stream<Item = RustResult<u32>> + Send {
+        stream::iter(std::mem::take(&mut self.items)).map(Ok)
+    }
+}
+
 fn main() {
     let source = Source { items: vec![1, 2] };
     drop(source.private_borrow());

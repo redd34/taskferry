@@ -4,8 +4,8 @@
 `IAsyncEnumerable<T>`, with `CancellationToken` support, and is NativeAOT-compatible. Annotate Rust with
 `#[dotnet_export]`; the source generator in this package family writes the C# bindings at compile time.
 
-- **Taskferry.Runtime**: safe handles, task and stream bridges, callbacks (`Callback<A>` parameters as
-  `Action<..>`), `RustFfiException` (with the Rust panic location and optional backtrace), runtime configuration
+- **Taskferry.Runtime**: safe handles, task and stream bridges, callbacks (`Action<..>`, `Func<..>` and
+  async delegates), `RustFfiException` (with the Rust panic location and optional backtrace), runtime configuration
   and `RustDiagnostics`. It depends on Taskferry.Generator, so one `PackageReference` is enough.
 - **Taskferry.Generator**: Roslyn source generator plus MSBuild targets that run cargo, add the bindings manifest to the build,
   copy the native library to the output (including NativeAOT publish), and can pack native libraries per RID.

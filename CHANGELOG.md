@@ -15,6 +15,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   package with native libraries for every platform, and its GitHub Actions workflow).
 - `#[dotnet_export(data)]` structs: strings, lists, maps, options and nested structs, copied to and from C# records.
 - `TaskferryVisibility=internal` keeps the generated types out of a library's public API.
+- `AsyncFunc<A, R>` parameters: Rust awaits a C# `async` delegate (`Func<.., CancellationToken, ValueTask<R>>`), and
+  dropping the call cancels its token.
+- `#[dotnet_export(mutable)]` structs may have `&mut self` methods; every exported method locks the object for its whole
+  call.
+- `Func<A, R>` delegates may return `Option<R>`, `Vec<T>`, `Option<Vec<T>>` and `Vec<String>`.
+- Lists of exported objects as parameters (`&[Arc<T>]`, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`), and
+  `Option<Vec<Arc<T>>>` returns.
+- `&[bool]` and `Vec<bool>` parameters, returns and stream items.
 - `Vec<T>` parameters of enums that are not `Clone`.
 
 ### Changed

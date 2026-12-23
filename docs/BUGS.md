@@ -109,6 +109,45 @@ the same `#[dotnet_export]` record in two modules leaves one manifest entry for 
 crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macros/src/codegen_meta.rs`,
 `insert_fragment`).
 
+### B30 — Sharp edges of `AsyncFunc` (async .NET delegates)
+- **The synchronous part of the delegate runs on the Rust thread that calls `AsyncFunc::call`** (a Tokio worker, a
+  blocking-pool thread, or the .NET caller during a sync method), up to its first incomplete `await`; slow
+  synchronous work there stalls that thread (as B15). Only the continuation after that runs on .NET threads.
+- **The token of a call that finished synchronously is reused** for the next call started on the same thread (its
+  source is `TryReset`). A delegate that keeps its token after its task finished (or registers on it and never
+  disposes the registration) may see a later, unrelated call's cancellation. Tokens of calls that went
+  asynchronous are never reused.
+- **Cancellation is a request:** dropping the Rust call cancels the token (callbacks run on the thread pool, via
+  `CancelAsync`) and discards the late result; a delegate that ignores its token keeps running until it finishes.
+  Its result still crosses into Rust (and is dropped there).
+- **Any `OperationCanceledException`** from the delegate is `CallbackErrorKind::Cancelled`, also one that has
+  nothing to do with the token Rust passed.
+- **Blocking on a call in a sync method** (`futures::executor::block_on(f.call(x))`) deadlocks when the delegate
+  needs the blocked thread, e.g. a .NET caller with a `SynchronizationContext` (a UI thread) whose delegate awaits
+  without `ConfigureAwait(false)`. Spawn the call on Tokio instead.
+- **Process exit:** after `ProcessExit` new calls complete at once with `RustCallbacks.ProcessExitingMessage`
+  (the delegate is not called, B23) and token releases are skipped (B17). A call whose task is still running at
+  exit completes into Rust normally if the task finishes before the process ends; otherwise its Rust future simply
+  never resolves.
+
+### B31 — Sharp edges of `#[dotnet_export(mutable)]` objects
+Every exported method of a `mutable` object holds its Tokio mutex for the whole call (`taskferry_core::object`):
+- **Calls are serialized**, `&self` ones included (no concurrent readers), and an async call holds the lock across
+  its awaits, so one slow `async fn(&mut self)` delays every other call on that object.
+- **A sync call blocks its thread** until the lock is free, also behind an async call. From a .NET thread that is
+  the intended mutex behaviour; from a callback running on a Tokio worker it stalls that worker too (as B15).
+- **Re-entrancy:** a sync call into an object from a callback that one of the object's own methods invoked on the
+  same thread (a sync method, or an async one while it is being polled) fails with a `RustFfiException`
+  ("re-entrant call ..."), `&self` methods included, instead of deadlocking. An *async* call made from such a
+  callback queues for the lock and runs after the outer method returns; blocking on it inside the callback
+  (`.GetAwaiter().GetResult()`) deadlocks.
+- **Lock order:** methods of two `mutable` objects that call into each other from opposite sides (through
+  callbacks or Rust code) can deadlock like any two mutexes.
+- **No poisoning:** a panic inside a `&mut self` method becomes a `RustFfiException` and releases the lock; the
+  object keeps whatever state the method left behind.
+- **Cancellation** drops a call waiting for the lock (it never runs) or running with it (the lock is released at
+  its next await). A `#[taskferry(blocking)]` body that already started keeps the lock until it finishes (B9).
+
 ## Fixed
 
 | Bug | Fix | Covered by |
@@ -152,7 +191,7 @@ crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macro
 | Cancelled stream ended silently instead of throwing | Cursor reports cancellation when the stream was dropped by `cancel` | `StreamCancellation_DuringPendingPull_ThrowsAndDropsRustStream` |
 | Parameter names `ctx` / `out` / `cancellation_token` clashed with generated locals | Generator locals are prefixed `__tfy_`; the token parameter is renamed on clash | `CancellableCall_ThatCompletes_ReturnsNormally` (`EchoAsync`) |
 | Rust parameters named `__out`, `__state`, ... clashed with shim locals | Parser rejects parameter names starting with `__` | trybuild `reserved_param_name` |
-| Methods named `clone`, `to_string`, ... resolved to `Arc`'s method in async shims | Shims call `Type::method(&*this, ..)` | — |
-| A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | — |
+| Methods named `clone`, `to_string`, ... resolved to `Arc`'s method in async shims | Shims call `Type::method(&*this, ..)` | trybuild `run/shadowed_names.rs` (async `clone`, `to_owned`, `as_ref`, `to_string`) |
+| A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | `freeing_or_cancelling_a_stream_whose_drop_panics_does_not_abort`, trybuild `run/shadowed_names.rs`, `PanickingDrop_OnDispose_DoesNotAbort`, `PanickingStreamDrop_OnEarlyBreak_DoesNotAbort`, `PanickingStreamDrop_OnCancel_DoesNotAbort` |
 | A managed exception could escape the `[UnmanagedCallersOnly]` callback | `Complete` implementations catch and route to the task/enumerator; `OnComplete` fails fast with a message only on a runtime bug | `ThrowingUnpin_FailsTaskWithoutLeakingResult` |
-| A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | — |
+| A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | `DisposedOwner_CannotBePinned` |

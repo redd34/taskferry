@@ -11,11 +11,12 @@ Status of the four phases and the deliberate deviations from the original spec a
   green on GitHub with .NET 8 and 9 (PR #2), and .NET 10 and 11 were added in PR #12. `samples/QuickStart` targets the same four: `verify.sh` runs it on each, the
   CI `packages` job runs and NativeAOT-publishes it per framework (`-f`), and the README quick start passes
   `-f net10.0`.
-- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 42
-  `trybuild` compile-fail cases (`tests/ui/`) and 5 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (69 tests over hand-written manifests).
-- **W5 — Tests without regression coverage.** Three fixes in BUGS.md ("Fixed" table, rows marked —)
-  still have no automated test.
+- **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 56
+  `trybuild` compile-fail cases (`tests/ui/`) and 9 run-pass cases (`tests/run/`).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (82 tests over hand-written manifests).
+- **W5 — Tests without regression coverage.** Done: every fix in BUGS.md ("Fixed" table) names its test;
+  the last three (methods shadowed by `Arc`, panicking `Drop` in teardown, pinning a disposed
+  `RustMemoryManager`) got tests that fail with their fix reverted.
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
   provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with three
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
@@ -27,9 +28,12 @@ Status of the four phases and the deliberate deviations from the original spec a
 
 - **F1 — More types.** Done: `Option<T>`, `#[repr(C)]` records, fieldless enums, `Vec<String>`
   returns, `Vec<String>` / `&[&str]` parameters, enums inside records and slices, `bool` record fields, exported objects as returns
-  (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async) and as `&T` / `Arc<T>` parameters, async
-  constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`). Open: `Option` of borrowed types, `bool` slice /
-  `Vec` elements (rejected with a dedicated error, F9), `&mut self` (via a lock), objects in the places F8 lists.
+  (`T`, `Arc<T>`, in `Option` / `RustResult`, sync and async, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`) and as `&T` /
+  `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` / `&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` parameters, objects as
+  stream items, async constructors (`async fn open(..) -> RustResult<Self>` → `OpenAsync`), `&mut self` methods (sync,
+  async, blocking and stream) on `#[dotnet_export(mutable)]` structs, which keep the object behind a Tokio mutex every
+  method takes (issue #10; sharp edges in BUGS B31), `bool` slice / `Vec` elements (F9), data structs (F10). Open:
+  `Option` of borrowed types, objects in the places F8 lists.
 - **F2 — Free functions.** Done (`#[dotnet_export] fn`, C# `<Library>Functions` or `class = ..`).
 - **F3 — Backtraces.** Done: `RustFfiException.RustLocation` and `RustBacktrace`. Backtrace capture follows
   `RUST_BACKTRACE` / `RUST_LIB_BACKTRACE`, overridden by `TASKFERRY_BACKTRACE` (`0` disables), overridden by
@@ -49,23 +53,34 @@ Status of the four phases and the deliberate deviations from the original spec a
   item that it must dispose; nothing enforces this. Opt-in leak tracking (`RustDiagnostics.TrackLeaks`) now reports
   undisposed owners, stream items included, with their creation stack.
 - **F7 — Callbacks.** Done for synchronous delegates: `Callback<A>` parameters as `Action<..>`, and
-  `Func<A, R>` parameters as `Func<.., R>` (R: `()`, primitive, `bool`, `String`, record, `Copy` enum; delegate
-  exceptions and invalid enum values come back to Rust as `Err(CallbackError)`). Open:
-  - **Async callbacks**: `Func<A, ValueTask>` awaited from a Rust future. Skipped as risky so far.
-  - `Func` returning `Option<R>` or `Vec<T>`.
+  `Func<A, R>` parameters as `Func<.., R>` (R: `()`, primitive, `bool`, `String`, record, `Copy` enum, `Option` of
+  those, `Vec<T>` / `Option<Vec<T>>` as `ReadOnlyMemory<T>` / `ReadOnlyMemory<T>?`, `Vec<String>` as `string[]`;
+  delegate exceptions and invalid enum values come back to Rust as `Err(CallbackError)`). Open:
+  - Resolved (#9): **async callbacks**. `AsyncFunc<A, R>` parameters as `Func<.., CancellationToken, ValueTask<R>>`
+    (the same `A` / `R` as `Func`), awaited by Rust; dropping the Rust call cancels the delegate's token. Open: a
+    delegate whose task does not finish synchronously costs a `GCHandle` to its `CancellationTokenSource` and the
+    state machine of the `async` method awaiting it (a pooled `IValueTaskSource` continuation would avoid both); a
+    source is newly allocated for every call except one per thread recycled after a synchronous completion.
+    `AsyncFunc` returning what `Func` cannot (below) is open with it.
+  - `Func` returning `Option<Vec<String>>`, objects (F8) or nested `Option`s.
+  - Resolved (#8): `Func` returning `Option<R>` and `Vec<T>` (manifest 6). Vectors are copied into Rust through an
+    `FfiSliceSink` while .NET pins its memory for the `write` call only.
   - Callbacks inside records or `Option`, and as return types.
   - A `Func` exception reaches Rust as `"type: message"` only; its stack trace is not passed.
   - Resolved: `CallbackShape` and `FuncShape` share one argument-lowering helper (`LowerCallbackArgs`) that adds
     argument structs to the shape table keyed by name, so each is emitted once per library (no CS0102 risk).
   - Resolved (B23): after `AppDomain.ProcessExit` trampolines no longer call delegates (`Func` gets an error).
-- **F8 — Objects, remaining.** Exported objects in records, in callbacks (arguments and `Func` returns), as
-  `Vec<Arc<T>>` / slice parameters, and `Option<Vec<Arc<T>>>`. Done: stream items (`T`, `Arc<T>`,
-  `Option<Arc<T>>`, `Vec<Arc<T>>`), `Option<&T>` / `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns;
-  `Taskferry.AotSmoke` exercises objects.
-- **F9 — `bool` elements.** `&[bool]` / `Vec<bool>` (parameters, returns, stream items) are rejected by the
-  parser with a dedicated message (use `u8` or a record; trybuild `bool_elements`). `IntoFfi for Vec<T: FfiField>`
-  covers `Vec<bool>` on the Rust side but there is no C# mapping; supporting it needs one (a `byte` buffer behind
-  a `bool` view, as for record fields).
+- **F8 — Objects, remaining.** Exported objects in records and in callbacks (arguments and `Func` returns);
+  `&[&T]` parameters (rejected by the parser: take `&[Arc<T>]`, since the shim must own a reference to each).
+  Done: stream items (`T`, `Arc<T>`, `Option<Arc<T>>`, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`), `Option<&T>` /
+  `Option<Arc<T>>` parameters, `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` returns, `&[Arc<T>]` / `Vec<Arc<T>>` /
+  `Option<Vec<Arc<T>>>` parameters (manifest 6: `ReadOnlySpan<T>`, `T[]` on streams, `T[]?`; every element is
+  AddRef'd for the call and Rust clones each `Arc` before the shim returns, so async calls survive .NET disposing
+  the objects mid-flight); `Taskferry.AotSmoke` exercises objects.
+- **F9 — `bool` elements.** Done (manifest 6): `&[bool]` / `Vec<bool>` parameters (also in `Option`), returns
+  (also in `Option` / `RustResult`) and stream items, as C# `bool` elements (`ReadOnlySpan<bool>` /
+  `ReadOnlyMemory<bool>` / `IMemoryOwner<bool>`; a C# `bool` is one byte). Rust validates every incoming element
+  (`FfiField for bool`: 0 / 1 only, else `RustFfiException`); gate: `BoolElementTests`.
   - Resolved: callback and `Func` shape names are length-prefixed (`__tfy_cb_1A1B` vs `__tfy_cb_4A__B`;
     `__tfy_fn_3u323i32`, return type last), so they no longer collide.
 
