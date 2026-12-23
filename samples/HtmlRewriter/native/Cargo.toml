@@ -1,0 +1,19 @@
+[package]
+name = "html-rewriter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A workspace of its own, so it builds into ./target and stays out of the taskferry workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+taskferry = { path = "../../../crates/taskferry" }
+lol_html = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1

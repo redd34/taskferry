@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- `dotnet run` builds the Rust crate (TaskferryCrate) and the app. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <TaskferryCrate>native</TaskferryCrate>
+    <!-- The crate name would give namespace HtmlRewriter, clashing with the class HtmlRewriter. -->
+    <TaskferryNamespace>LolHtml</TaskferryNamespace>
+    <!-- bench/ and aspnet/ are projects of their own. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);bench/**;aspnet/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../dotnet/Taskferry.Runtime/Taskferry.Runtime.csproj" />
+    <ProjectReference Include="../../dotnet/Taskferry.Generator/Taskferry.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="../../dotnet/Taskferry.Generator/build/Taskferry.Generator.targets" />
+</Project>
