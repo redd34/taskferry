@@ -93,6 +93,7 @@ it. `./scripts/asan.sh --filter Output_IsTheRustBuffer` then aborted with an ASa
 
 | Platform | Result |
 |---|---|
+| macOS arm64 (local, 2026-12-24, branch `feature/0.2.0-wave5`) | `Taskferry.Tests` 185/185 on net10.0, no ASan reports. |
 | macOS arm64 (local, 2026-12-11, branch `next-wave`) | `Taskferry.Tests` 84/84, no ASan reports. (Before the callback, error-reporting and runtime tests were merged: 53/53 on net9.0 and on net8.0.) |
 | Linux x64 (CI `asan` job) | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12). |
 

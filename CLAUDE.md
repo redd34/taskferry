@@ -146,8 +146,8 @@ fixture (`tests/edition2024`), `Taskferry.Tests` 185/185 on each of net8.0, net9
 `./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day:
 `./scripts/miri.sh` passes (Tree Borrows on
 aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 66 passed, 3 ignored; Stacked Borrows on
-the host with three `futures::stream::unfold` false positives skipped). `./scripts/asan.sh` last passed locally on `wave4`,
-2026-12-11 (129/129); Miri and ASan passed in CI on PR #27, with data structs but without wave 5.
+the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (net10.0, 185/185
+under ASan). Miri and ASan passed in CI on PR #27, with data structs but without wave 5.
 The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`

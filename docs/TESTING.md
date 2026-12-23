@@ -19,7 +19,7 @@ Last full run: **2026-12-24**, macOS arm64, rustc 1.100.0, .NET SDK 11.0.101 wit
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
 macOS arm64 and x64 and Windows x64, on .NET 8, 9, 10 and 11, plus package-consumer, MSRV, rustfmt and clippy
 jobs. It was green on GitHub for the 0.1.0 release commit (`a5c4cc4`, 2026-12-15). Miri and ASan: see [Assurance](#assurance) and
-[ASSURANCE.md](ASSURANCE.md) (Miri run locally on 2026-12-24, ASan on 2026-12-11, before data structs and wave 5 were added). 32-bit: the Rust layouts are verified under Miri for
+[ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-24). 32-bit: the Rust layouts are verified under Miri for
 i686; the win-x86 CI job is green on GitHub (net8.0 and net9.0, 2026-12-21).
 
 ## What each area protects
@@ -572,6 +572,7 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | `./scripts/miri.sh`, all three passes (adds the `callback::async_func` completion tests) | local, 2026-12-18 (`wave5-async-callbacks`) | Pass (core, Tree Borrows: 63 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 60 passed, 3 ignored, 3 skipped) |
 | Same, with data structs and wave 5 together | local, 2026-12-24 (`feature/0.2.0-wave5`) | Pass (core, Tree Borrows: 66 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 63 passed, 3 ignored, 3 skipped) |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
+| Same, net10.0, with data structs and wave 5 | local macOS arm64, 2026-12-24 (`feature/0.2.0-wave5`) | 185/185, no reports |
 | CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 | CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 
