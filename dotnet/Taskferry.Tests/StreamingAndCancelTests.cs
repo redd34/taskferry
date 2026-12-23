@@ -11,10 +11,11 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
     private readonly ITestOutputHelper _output = output;
 
     /// <summary>
-    /// Budget for "cancellation is prompt" (the work would otherwise take an hour). Measured
-    /// times are ~1-2 ms locally and are logged; the slack absorbs loaded CI runners.
+    /// Budget for "cancellation is prompt" (the work would otherwise take a minute or an hour).
+    /// Measured times are ~1-2 ms locally and are logged. The slack is for CI runners that run the
+    /// test processes of all target frameworks at once: 548 ms was seen on win-x86.
     /// </summary>
-    private const double PromptMs = 500;
+    private const double PromptMs = 5_000;
 
     [Fact]
     public async Task Stream_Yields10kItemsInOrder_ThenDropsRustStream()
@@ -81,7 +82,7 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
     /// <summary>
     /// The token is cancelled while a pull is provably pending inside Rust (the stream is
     /// sleeping for an hour-long item): the pending <c>MoveNextAsync</c> must throw and the
-    /// Rust stream must be dropped within 100 ms.
+    /// Rust stream must be dropped promptly.
     /// </summary>
     [Fact]
     public async Task StreamCancellation_DuringPendingPull_ThrowsAndDropsRustStream()
