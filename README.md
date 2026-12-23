@@ -125,13 +125,13 @@ The same change to a 1.8 MB page, on one thread of an Apple M4 Max with .NET 10:
 
 | Set two attributes | ms | Managed memory | Peak process memory |
 |---|---:|---:|---:|
-| `lol_html` through Taskferry | 4.7 | 7 KB | 43 MB |
-| AngleSharp 1.11.3 | 39 | 16 MB | 139 MB |
-| HtmlAgilityPack 1.13.2 | 66 | 46 MB | 169 MB |
+| `lol_html` through Taskferry | 4.9 | 7 KB | 43 MB |
+| AngleSharp 1.11.3 | 42 | 16 MB | 139 MB |
+| HtmlAgilityPack 1.13.2 | 66 | 46 MB | 158 MB |
 
 This compares a streaming rewriter with two DOM libraries. If you need to query or restructure a document, you need the
-DOM. The gap is smallest with a C# delegate per link on a 181 KB page: 2.8 times faster than AngleSharp.
-[All results](samples/HtmlRewriter/README.md#benchmark).
+DOM. The gap also shrinks on small input: on a 101-byte document it is 1.2 to 2.8 times faster, and with a C# delegate per
+link on a 181 KB page 2.6 times faster than AngleSharp. [All results](samples/HtmlRewriter/README.md#benchmark).
 
 ## How it compares
 
