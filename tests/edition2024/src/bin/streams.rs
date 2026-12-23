@@ -3,8 +3,8 @@
 
 // The macro must not add captures the user could not see.
 #![deny(impl_trait_redundant_captures)]
-// Some signatures below leave a trait's lifetime parameter out on purpose.
-#![allow(mismatched_lifetime_syntaxes)]
+// Some signatures below leave a trait's lifetime parameter out on purpose; Rust 1.85 does not know the lint.
+#![allow(unknown_lints, mismatched_lifetime_syntaxes)]
 
 use std::sync::Arc;
 

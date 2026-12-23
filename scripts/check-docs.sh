@@ -5,6 +5,8 @@
 # The tested blocks follow a `<!-- docs-check: <name> -->` line.
 # DOCS_TFM overrides the app's target framework (e.g. DOCS_TFM=net11.0).
 set -euo pipefail
+# With CDPATH set, `cd my-engine` can enter another project, whose files this script would then overwrite.
+unset CDPATH
 cd "$(dirname "$0")/.."
 REPO=$PWD
 GUIDE=docs/GETTING_STARTED.md
@@ -85,6 +87,8 @@ done
 
 if ! wait "$CARGO_PID"; then CARGO_PID=; cat "$WORK/cargo.log" >&2; die "the documented Rust crate does not build"; fi
 CARGO_PID=
+[ -f my-engine/target/release/taskferry-bindings.json ] ||
+  die "cargo did not build into target/release; if your Cargo configuration sets build.target, remove it for this check"
 
 echo "==> .NET app"
 # Taskferry.* only from the feed just packed, never the published package of the same version.

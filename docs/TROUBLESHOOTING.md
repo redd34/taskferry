@@ -62,7 +62,8 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 The compiler reports "lifetime may not live long enough" (or E0700, E0716, E0597) on a method that returns
 `impl Stream`. An exported stream must own its data, because .NET may still be reading it after the object is disposed;
 the macro adds `+ 'static` to the return type to say so. Clone or copy what the stream needs out of `self` before
-building it. Do not apply the compiler's suggestions to add `'_` or a `'static` reference.
+building it, and remove `+ '_` from the return type if you wrote it: the macro keeps a lifetime you wrote. Do not apply
+the compiler's suggestions to add `'_` or a `'static` reference.
 
 If the method returns the stream of a helper that owns its data, the helper needs `+ 'static` on edition 2024, where
 `impl Stream` otherwise borrows `&self`:

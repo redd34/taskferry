@@ -170,8 +170,8 @@ The build copies the native library next to the app; `dotnet publish -p:PublishA
   `.AsTask()` if you need to await a result more than once.
 - **Dispose the exported object** (`using var`) when done. In-flight async calls keep their own reference, so
   disposing early is safe.
-- **Rebuild Rust first.** After changing exports, run `cargo build` before `dotnet build`, so the manifest and the
-  native library match. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if they get out of step.
+- **Rebuild Rust first.** After changing exports, run `cargo build --release` before `dotnet build`, so the manifest
+  and the native library match. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if they get out of step.
 
 ## Next
 
