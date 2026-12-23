@@ -1016,6 +1016,21 @@ public class BindingGeneratorTests
     }
 
     [Theory]
+    [InlineData("callback<Query>")]
+    [InlineData("func<u32->Query>")]
+    [InlineData("func<u32->option<Query>>")]
+    [InlineData("func<u32->vec<Query>>")]
+    [InlineData("asyncfunc<Query->unit>")]
+    [InlineData("asyncfunc<u32->option<vec<Query>>>")]
+    public void DataStructs_InCallbacks_AreReportedAsTfy008(string type)
+    {
+        var r = Run(Manifest([.. DataShapes(), Function(M("each", self: false, ps: [("f", type)]))]));
+        Assert.Equal("TFY008", Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain(" Each(", r.Source);
+    }
+
+    [Theory]
     [InlineData(null, true)]
     [InlineData("public", true)]
     [InlineData("internal", false)]

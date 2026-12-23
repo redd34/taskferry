@@ -171,6 +171,34 @@ public class MutableObjectTests
     }
 
     [Fact]
+    public async Task DataStructAndAsyncDelegate_WhileHoldingTheLock()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks;
+        using var tally = Tally.Create();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var push = tally.PushBatchAsync(new Batch { Values = [1, 2, 3], Label = "odd ✓" }, async (v, ct) =>
+        {
+            await release.Task.WaitAsync(ct);
+            return v % 2 == 1 ? v * 10 : null;
+        });
+        var total = tally.TotalLaterAsync(0); // queues behind the call that waits for the delegate
+        Assert.False(push.IsCompleted);
+        Assert.False(total.IsCompleted);
+        release.SetResult();
+        Batch added = await push;
+        Assert.Equal([10L, 30L], added.Values);
+        Assert.Equal("odd ✓", added.Label);
+        Assert.Equal(40, await total);
+
+        // A failing delegate ends the call, releases the lock and adds nothing.
+        var e = await Assert.ThrowsAsync<RustFfiException>(async () => await tally.PushBatchAsync(
+            new Batch { Values = [5, 6] }, (v, ct) => v == 5 ? ValueTask.FromResult<long?>(v) : throw new InvalidOperationException("no 6")));
+        Assert.Contains("no 6", e.Message);
+        Assert.Equal(40, tally.Total());
+        Assert.True(SpinWait.SpinUntil(() => RustCallbacks.LiveCallbacks == callbacks, 5_000));
+    }
+
+    [Fact]
     public async Task StreamMethod_AndByValueReturn()
     {
         long before = MutableFunctions.LiveTallies();

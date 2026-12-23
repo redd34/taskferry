@@ -8,11 +8,11 @@ Last full run: **2026-12-24**, macOS arm64, rustc 1.100.0, .NET SDK 11.0.101 wit
 | Rust unit tests (`taskferry-core` 69, `taskferry-macros` 14, `taskferry-example` 11) | 94 | 93 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
 | `trybuild` harness (`taskferry-macros/tests/ui.rs`: 56 compile-fail + 9 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 184 | 184 |
-| `Taskferry.Tests` on net9.0 | 184 | 184 |
-| `Taskferry.Tests` on net10.0 | 184 | 184 |
-| `Taskferry.Tests` on net11.0 | 184 | 184 |
-| `Taskferry.Generator.Tests` | 82 | 82 |
+| `Taskferry.Tests` on net8.0 | 185 | 185 |
+| `Taskferry.Tests` on net9.0 | 185 | 185 |
+| `Taskferry.Tests` on net10.0 | 185 | 185 |
+| `Taskferry.Tests` on net11.0 | 185 | 185 |
+| `Taskferry.Generator.Tests` | 88 | 88 |
 | Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
 
@@ -204,7 +204,7 @@ sync call waiting behind an async holder, a by-value return, release mid-flight)
 on an async method, a free function and a sync method, completed inside `start` and from another thread; the
 dropped call's token is cancelled).
 
-## .NET tests — `Taskferry.Tests` (184, on net8.0, net9.0, net10.0 and net11.0)
+## .NET tests — `Taskferry.Tests` (185, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -474,7 +474,7 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-### MutableObjectTests (10)
+### MutableObjectTests (11)
 
 | Test | Verifies |
 |---|---|
@@ -487,9 +487,10 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `SyncCall_WaitsForAnAsyncCallHoldingTheLock` | A sync call blocks until an async holder finishes, then sees its update |
 | `Reentrancy_FromACallback_IsAnErrorNotADeadlock` | Sync re-entry from a callback (sync method, `&self` method, async method) throws "re-entrant"; an async call from the callback queues and runs afterwards |
 | `BlockingMethod_GetsExclusiveAccess` | A `#[taskferry(blocking)]` `&mut self` method takes the lock in call order |
+| `DataStructAndAsyncDelegate_WhileHoldingTheLock` | An async `&mut self` method takes and returns a data struct and awaits an `AsyncFunc`; a queued call waits for it; a failing delegate releases the lock |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
-## Generator tests — `Taskferry.Generator.Tests` (82)
+## Generator tests — `Taskferry.Generator.Tests` (88)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -525,6 +526,7 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
 | `DataStructs_AreRecords_WithOptionalOptionFields` | Data structs in every position compile; leaving out a required property does not |
 | `DataFieldsWithoutACSharpForm_AreReported` (4 cases) | TFY008, TFY006 and TFY002 for data struct fields |
+| `DataStructs_InCallbacks_AreReportedAsTfy008` (6 cases) | A data struct as an argument or (wrapped) return value of `callback`, `func` and `asyncfunc` |
 | `Visibility_AppliesToEveryGeneratedType` (3 cases), `UnknownVisibility_IsReported` | `TaskferryVisibility` |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
 | `Objects_ByValue_AreReportedAsTfy008` | Objects by value, in `Option<T>` / slice / `Vec` parameters, callbacks and records (TFY008) |

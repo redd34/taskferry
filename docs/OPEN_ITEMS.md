@@ -13,7 +13,7 @@ Status of the four phases and the deliberate deviations from the original spec a
   `-f net10.0`.
 - **W3 — Compile-fail tests for the macro.** Done: `crates/taskferry-macros/tests/ui.rs` runs 56
   `trybuild` compile-fail cases (`tests/ui/`) and 9 run-pass cases (`tests/run/`).
-- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (82 tests over hand-written manifests).
+- **W4 — Generator unit tests.** Done: `Taskferry.Generator.Tests` (88 tests over hand-written manifests).
 - **W5 — Tests without regression coverage.** Done: every fix in BUGS.md ("Fixed" table) names its test;
   the last three (methods shadowed by `Arc`, panicking `Drop` in teardown, pinning a disposed
   `RustMemoryManager`) got tests that fail with their fix reverted.

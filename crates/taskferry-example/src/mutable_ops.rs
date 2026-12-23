@@ -5,11 +5,18 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use futures::{stream, Stream};
-use taskferry_core::{Callback, RustResult};
+use taskferry_core::{AsyncFunc, Callback, RustResult};
 use taskferry_macros::dotnet_export;
 
 /// Live `Tally` values (incremented on creation, decremented on drop).
 static LIVE_TALLIES: AtomicI64 = AtomicI64::new(0);
+
+/// Values for [`Tally::push_batch`], and what it added.
+#[dotnet_export(data)]
+pub struct Batch {
+    pub values: Vec<i64>,
+    pub label: Option<String>,
+}
 
 /// A running total. Every exported method takes the object's lock for the whole call.
 #[dotnet_export(mutable)]
@@ -81,6 +88,24 @@ impl Tally {
         self.values.push(value);
         self.total = total + value;
         self.total
+    }
+
+    /// Adds every value of `batch` that `map` returns: a data struct both ways and a .NET async
+    /// delegate, awaited while holding the lock. Nothing is added if a call of `map` fails.
+    pub async fn push_batch(
+        &mut self,
+        mut batch: Batch,
+        map: AsyncFunc<i64, Option<i64>>,
+    ) -> RustResult<Batch> {
+        let mut mapped = Vec::new();
+        for v in batch.values {
+            mapped.extend(map.call(v).await?);
+        }
+        for v in &mapped {
+            self.add(*v);
+        }
+        batch.values = mapped;
+        Ok(batch)
     }
 
     /// Holds the lock for `millis` (cancellable while it waits).
