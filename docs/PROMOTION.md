@@ -14,6 +14,7 @@ Legend: ✅ done · 🟡 prepared, waiting on a decision or credential · ⬜ no
 | 1.2 | Crate metadata for crates.io | ✅ | `cargo publish --dry-run` passes for `taskferry-core`, `taskferry-macros` and the facade `taskferry` |
 | 1.3 | NuGet packages for runtime and generator | ✅ | Published: `Taskferry.Runtime`, `Taskferry.Generator` |
 | 1.4 | Decide the name | ✅ | **Taskferry** (crates `taskferry-core`, `taskferry-macros`; packages `Taskferry.Runtime`, `Taskferry.Generator`). See section 5 |
+| 1.6 | One-command start | 🟡 | `dotnet new taskferry` and `dotnet new taskferry-lib` (0.2.0, not published). Launch after 0.2.0 is on both registries |
 | 1.5 | Publish to crates.io and NuGet | ✅ | 0.1.0 released on 2026-12-15; `.github/workflows/release.yml` publishes on a `v*` tag |
 
 ### How to publish a release
@@ -41,7 +42,7 @@ already published is skipped, so a failed run can be re-run.
 | 2.1 | Repo description and topics | ✅ | topics: rust, dotnet, csharp, ffi, interop, tokio, async, nativeaot, source-generator, bindings |
 | 2.2 | README leads with search phrases | ✅ | "call async Rust from C#", Rust/.NET interop, `Task<T>`, `IAsyncEnumerable<T>` |
 | 2.3 | "Not affiliated with Tokio/Microsoft" note | ✅ | README, License section |
-| 2.4 | Runnable sample (`cargo build && dotnet run`) | ✅ | `samples/QuickStart` |
+| 2.4 | Runnable sample (`dotnet run`) | ✅ | `samples/QuickStart` |
 | 2.5 | Social preview image | ⬜ | Set in GitHub repo settings (manual upload) |
 
 ## 3. Position against existing tools
@@ -84,8 +85,9 @@ with their own rules, and should be timed for when someone can actually install 
 >
 > A source generator reads a manifest emitted by a Rust macro and generates SafeHandle-based classes:
 > `await engine.EncodeAsync(memory, ct)` returns an `IMemoryOwner<T>` over Rust's buffer (no copy),
-> `await foreach` pulls from a Rust stream with backpressure, and cancelling the token aborts the Rust
-> future. The post explains the GCHandle/pinning/pooled-`IValueTaskSource` design and why the generator
+> `await foreach` pulls from a Rust stream with backpressure, and cancelling the token drops the Rust
+> future. `dotnet build` runs cargo, and there is a template that packs a NuGet package for Linux, Alpine,
+> macOS and Windows. It needs .NET 8 or newer and is experimental. The post explains the GCHandle/pinning/pooled-`IValueTaskSource` design and why the generator
 > cannot emit `[LibraryImport]`. [link to post]
 
 ### Draft: Show HN
@@ -93,7 +95,8 @@ with their own rules, and should be timed for when someone can actually install 
 > **Title:** Show HN: Call async Rust from C# as Task and IAsyncEnumerable, zero-copy
 >
 > First comment: what it is in two sentences, what is verified (link TESTING.md), what is not
-> (link BUGS.md), and the most interesting bug (the `'static` inference use-after-free).
+> (link BUGS.md), how AI was used to build it, and the most interesting bug (the `'static` inference
+> use-after-free).
 
 ## 5. Name decision
 
@@ -120,7 +123,8 @@ above are, except the bare NuGet id `Taskferry`.
 | CI on Ubuntu, macOS, Windows | `.github/workflows/ci.yml` | Green on GitHub for the 0.1.0 release |
 | Crate metadata | `Cargo.toml`, `crates/*/Cargo.toml` | `cargo publish --dry-run` for the three published crates |
 | NuGet packaging | `dotnet/Taskferry.Runtime`, `dotnet/Taskferry.Generator` (+ `build/*.targets`) | `dotnet pack`; a consumer using only the two `.nupkg` files built, ran and AOT-published on macOS |
-| One-property consumer setup | `TaskferryCargoTargetDir` | Used by the tests, the AOT smoke app and the sample |
+| One-property consumer setup | `TaskferryCrate` | `check-docs.sh`, `check-templates.sh` |
+| `dotnet new` templates | `dotnet/Taskferry.Templates` | `check-templates.sh`; the library template's workflow has not run on GitHub |
 | Quick-start sample | `samples/QuickStart` | Run by `verify.sh` locally and in CI |
 | Comparison table | `README.md` | Sourced from the research below |
 | Blog post draft | `docs/blog/async-rust-to-dotnet.md` | Fact-checked against the code by its author; see caveat in 7.3 |
@@ -192,7 +196,9 @@ driver, DataFusionSharp, LanceDB). They are the natural first users and the best
 
 1. ~~Decide the name and rename the repo to match.~~ Done.
 2. ~~Publish to crates.io and NuGet.~~ Done: 0.1.0, 2026-12-15.
-3. Rewrite the blog draft in your own voice and publish it.
-4. Post to r/rust (project flair) and r/dotnet; TWiR picks project news up from r/rust.
-5. Once past 50 stars or 2,000 downloads: awesome-rust PR; email dotInsights.
-6. Build a flagship package on the published crates. Reconsider tokenizers for .NET first (4.7).
+3. Publish 0.2.0 (templates, `dotnet build` runs cargo, data structs), and run the library template's workflow once
+   in a real repository.
+4. Rewrite the blog draft in your own voice and publish it.
+5. Post to r/rust (project flair) and r/dotnet; TWiR picks project news up from r/rust.
+6. Once past 50 stars or 2,000 downloads: awesome-rust PR; email dotInsights.
+7. Build a flagship package on the published crates. Reconsider tokenizers for .NET first (4.7).
