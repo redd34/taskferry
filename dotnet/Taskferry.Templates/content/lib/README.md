@@ -22,7 +22,15 @@ Console.WriteLine(await greeter.GreetAsync());
 | `demo/` | A console app that uses it: `dotnet run --project demo` |
 | `.github/workflows/build.yml` | Builds every platform, packs one package, runs the demo from it on Linux, Alpine, macOS and Windows |
 
-To release: set `<Version>` in `src/TaskferryLib1/TaskferryLib1.csproj`, add a `NUGET_API_KEY` repository secret, and
-push a tag `v<version>`. Users of the package do not need Rust.
+### Releasing
+
+Once:
+
+1. On GitHub, create the environment `release` (Settings, Environments) with required reviewers and a rule that allows
+   only `v*` tags, and the repository variable `NUGET_USER` with your nuget.org user name.
+2. On nuget.org, add a trusted publishing policy for this repository, workflow `build.yml`, environment `release`.
+
+Then, for each release, set `<Version>` in `src/TaskferryLib1/TaskferryLib1.csproj` and push a tag `v<version>`.
+Users of the package do not need Rust.
 
 Built with [Taskferry](https://github.com/redd34/taskferry).
