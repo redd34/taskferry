@@ -11,10 +11,11 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
     private readonly ITestOutputHelper _output = output;
 
     /// <summary>
-    /// Budget for "cancellation is prompt" (the work would otherwise take an hour). Measured
-    /// times are ~1-2 ms locally and are logged; the slack absorbs loaded CI runners.
+    /// Budget for "cancellation is prompt" (the work would otherwise take a minute or an hour).
+    /// Measured times are ~1-2 ms locally and are logged. The slack is for CI runners that run the
+    /// test processes of all target frameworks at once: 548 ms was seen on win-x86.
     /// </summary>
-    private const double PromptMs = 500;
+    private const double PromptMs = 5_000;
 
     [Fact]
     public async Task Stream_Yields10kItemsInOrder_ThenDropsRustStream()
@@ -81,7 +82,7 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
     /// <summary>
     /// The token is cancelled while a pull is provably pending inside Rust (the stream is
     /// sleeping for an hour-long item): the pending <c>MoveNextAsync</c> must throw and the
-    /// Rust stream must be dropped within 100 ms.
+    /// Rust stream must be dropped promptly.
     /// </summary>
     [Fact]
     public async Task StreamCancellation_DuringPendingPull_ThrowsAndDropsRustStream()
@@ -89,28 +90,36 @@ public class StreamingAndCancelTests(ITestOutputHelper output)
         using var ops = StressOps.Create();
         using var cts = new CancellationTokenSource();
         var sinceCancel = new Stopwatch();
-        int seen = 0;
-        Task canceller = Task.Run(async () =>
+        double toThrowMs;
+        OperationCanceledException error;
+        // Items 0..3 are immediate; the 4th pull sleeps an hour, so only cancellation ends it. A cancelled stream stops
+        // serving buffered items, so they are consumed first.
+        var items = ops.SlowStream(fast: 3, slowMs: 3_600_000, cts.Token).GetAsyncEnumerator();
+        try
         {
-            // Wait for the consumer to drain the three buffered items too: a cancelled stream stops serving them.
-            Assert.True(await Poll.Until(() => ops.StreamWaiting() == 1 && Volatile.Read(ref seen) == 3, TimeSpan.FromSeconds(5)), "pull never reached Rust");
+            for (uint i = 0; i < 3; i++)
+            {
+                Assert.True(await items.MoveNextAsync());
+                Assert.Equal(i, items.Current);
+            }
+            Task<bool> pending = items.MoveNextAsync().AsTask();
+            Assert.True(await Poll.Until(() => ops.StreamWaiting() == 1, TimeSpan.FromSeconds(5)), "pull never reached Rust");
             sinceCancel.Start();
             cts.Cancel();
-        });
-
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            // A pull that ignores the token fails the test instead of hanging it.
+            error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(30)));
+            toThrowMs = sinceCancel.Elapsed.TotalMilliseconds;
+        }
+        finally
         {
-            // Items 0..3 are immediate; the 4th pull sleeps an hour, so only cancellation ends it.
-            await foreach (uint item in ops.SlowStream(fast: 3, slowMs: 3_600_000, cts.Token)) seen++;
-        });
-        double toThrowMs = sinceCancel.Elapsed.TotalMilliseconds;
-        await canceller;
+            cts.Cancel();
+            await items.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+        }
         bool dropped = SpinWait.SpinUntil(() => ops.StreamDrops() == 1, TimeSpan.FromMilliseconds(Math.Max(0, PromptMs - sinceCancel.Elapsed.TotalMilliseconds)));
         double toDropMs = sinceCancel.Elapsed.TotalMilliseconds;
 
         _output.WriteLine($"cancel -> OperationCanceledException {toThrowMs:F3} ms, cancel -> Rust drop {toDropMs:F3} ms");
         Assert.Equal(cts.Token, error.CancellationToken);
-        Assert.Equal(3, seen);
         Assert.True(toThrowMs < PromptMs, $"pending pull took {toThrowMs:F1} ms to observe cancellation");
         Assert.True(dropped, $"Rust stream not dropped within {PromptMs} ms of cancel ({ops.StreamDrops()} drops)");
         Assert.Equal(0ul, ops.StreamWaiting()); // the sleeping upstream future itself was dropped

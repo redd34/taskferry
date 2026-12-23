@@ -5,7 +5,7 @@
     Cargo.toml (the release workflow checks tag == Cargo version == this value).
   -->
   <PropertyGroup>
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <Authors>redd34</Authors>
     <Copyright>Copyright (c) taskferry contributors</Copyright>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>

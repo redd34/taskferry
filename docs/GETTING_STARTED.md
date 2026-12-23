@@ -1,7 +1,9 @@
 # Getting started: your own crate in five minutes
 
-This walks through a new Rust crate exported to a new .NET console app. You need Rust (stable, 1.85 or
-newer) and the .NET 10 SDK or newer. For the sample that ships with the repository, see the README's quick start.
+The quickest start is the template: `dotnet new install Taskferry.Templates`, then `dotnet new taskferry -n Hello`.
+This page builds the same kind of project by hand, which also shows how to add a crate to an app you already have. You
+need Rust (stable, 1.85 or newer) and the .NET 10 SDK or newer; the result also runs on .NET 8 and 9. .NET Framework and
+`netstandard2.0` are not supported.
 
 ```text
 my-engine/        Rust cdylib with #[dotnet_export]
@@ -71,14 +73,7 @@ impl Scaler {
 A stream must own its data: copy or clone what it needs out of `self`, as `multiples` does with `factor`.
 If the compiler reports a lifetime error, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#an-exported-stream-borrows-self).
 Exported structs must be `Send + Sync + 'static`. The supported parameter and return types are listed in the
-[README](../README.md#supported-types).
-
-```sh
-cargo build --release
-```
-
-This writes the native library and the bindings manifest next to it, in `my-engine/target/release/`
-(`taskferry-bindings.json`). Only a real build writes the manifest; `cargo check`, `clippy` and `cargo test` do not.
+[reference](REFERENCE.md#supported-types).
 
 ## 2. The .NET app
 
@@ -98,12 +93,12 @@ runtime):
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- The cargo target directory of my-engine. This one property wires everything up. -->
-    <TaskferryCargoTargetDir>../my-engine/target</TaskferryCargoTargetDir>
+    <!-- The Rust crate. The build runs cargo on it and generates the C# API. -->
+    <TaskferryCrate>../my-engine</TaskferryCrate>
   </PropertyGroup>
   <ItemGroup>
     <!-- Brings Taskferry.Generator (the source generator and its MSBuild targets) with it. -->
-    <PackageReference Include="Taskferry.Runtime" Version="0.1.1" />
+    <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
   </ItemGroup>
 </Project>
 ```
@@ -112,14 +107,19 @@ MSBuild properties you can set:
 
 | Property | Default | Meaning |
 |---|---|---|
-| `TaskferryCargoTargetDir` | (required) | Cargo target directory, absolute or relative to the project |
-| `TaskferryCargoProfile` | `release` | Cargo profile directory holding the cdylib (`debug`, `release`, or `<triple>/release` when cross-compiling) |
+| `TaskferryCrate` | (none) | Directory of the crate, relative to the project. `dotnet build` runs `cargo build` on it |
+| `TaskferryCargoTargetDir` | `<crate>/target` | Cargo target directory, e.g. a workspace's. Set it **instead of** `TaskferryCrate` if you run cargo yourself |
+| `TaskferryCargoArgs` | (none) | More `cargo build` arguments, e.g. `--locked --features simd` |
+| `TaskferryBuildCrate` | `true` | `false` uses what cargo already built |
+| `TaskferryCargoProfile` | `release` | Cargo profile directory holding the cdylib: `release`, `debug`, or `<triple>/release` for a target of your choice |
 | `TaskferryLibrary` | from the manifest | cdylib name(s), semicolon-separated; only their exports are bound |
 | `TaskferryNamespace` | PascalCase library name | C# namespace of the bindings (`#[dotnet_export(namespace = "..")]` overrides it per item) |
+| `TaskferryVisibility` | `public` | `internal` keeps the generated types out of your library's public API |
 | `TaskferryManifest` | `<target>/<profile>/taskferry-bindings.json` | Manifest path; set it only when cargo's `build-dir` is configured apart from the target dir |
 | `TaskferryPackRids` | (none) | Pack native libraries into your own NuGet package; see [PACKAGING.md](PACKAGING.md) |
 
-`AllowUnsafeBlocks` is turned on for you (the generated code uses function pointers).
+With `TaskferryCrate`, cargo builds the `release` profile unless you set another, `dotnet publish -r <rid>` builds for that
+platform's target triple, and `dotnet watch` rebuilds when a `.rs` file changes. `AllowUnsafeBlocks` is turned on for you (the generated code uses function pointers).
 
 `MyApp/Program.cs`:
 
@@ -170,10 +170,11 @@ The build copies the native library next to the app; `dotnet publish -p:PublishA
   `.AsTask()` if you need to await a result more than once.
 - **Dispose the exported object** (`using var`) when done. In-flight async calls keep their own reference, so
   disposing early is safe.
-- **Rebuild Rust first.** After changing exports, run `cargo build --release` before `dotnet build`, so the manifest
-  and the native library match. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if they get out of step.
+- **If you run cargo yourself** (`TaskferryCargoTargetDir` without `TaskferryCrate`), run `cargo build --release` before
+  `dotnet build` after changing exports. `cargo check`, `clippy` and `cargo test` do not write the bindings manifest.
 
 ## Next
 
+- Everything you can export: [REFERENCE.md](REFERENCE.md).
 - Ship it to people without a Rust toolchain: [PACKAGING.md](PACKAGING.md).
 - Something does not work: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).

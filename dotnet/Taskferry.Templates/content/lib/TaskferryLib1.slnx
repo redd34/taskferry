@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/TaskferryLib1/TaskferryLib1.csproj" />
+  <Project Path="demo/TaskferryLib1.Demo.csproj" />
+</Solution>

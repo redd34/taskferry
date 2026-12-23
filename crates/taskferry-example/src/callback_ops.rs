@@ -321,9 +321,8 @@ mod tests {
         };
         // SAFETY: as above, for the first (valid) element only.
         assert_eq!(*unsafe { first.borrow_valid(&()) }.unwrap(), [pixel]);
-        assert_eq!(
-            Pixel::from_ffi(std::mem::MaybeUninit::new(pixel)).unwrap(),
-            pixel
-        );
+        // SAFETY: a record passed by value.
+        let by_value = unsafe { Pixel::from_ffi(std::mem::MaybeUninit::new(pixel)) };
+        assert_eq!(by_value.unwrap(), pixel);
     }
 }

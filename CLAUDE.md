@@ -138,12 +138,13 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full `./scripts/verify.sh` pass: 2026-12-22, branch `release/0.1.1` (macOS arm64, rustc 1.100.1, .NET SDK
-11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (73 unit tests, 1 of them an ignored child-process
-helper; 3 runtime integration tests; 1 trybuild harness with 40 compile-fail and 5 run-pass cases), the edition 2024
-fixture (`tests/edition2024`), `Taskferry.Tests` 129/129 on each of net8.0, net9.0, net10.0 and net11.0,
-`Taskferry.Generator.Tests` 60/60, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
-`cargo clippy -D warnings` and `cargo fmt --check` clean; `cargo publish --dry-run` passes for the three crates.
+Last full pass of the `./scripts/verify.sh` steps: 2026-12-23, branch `release/0.2.0` (macOS arm64, rustc 1.100.1, .NET
+SDK 11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (77 unit tests, 1 of them an ignored child-process
+helper; 3 runtime integration tests; 1 trybuild harness with 42 compile-fail and 5 run-pass cases), the edition 2024
+fixture (`tests/edition2024`), `Taskferry.Tests` 145/145 on each of net8.0, net9.0, net10.0 and net11.0,
+`Taskferry.Generator.Tests` 69/69, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
+`./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri and ASan passed
+in CI on PR #27, with data structs.
 On 2026-12-11 on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
 aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
 the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
@@ -189,6 +190,10 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   tested README / getting-started example (`scripts/check-docs.sh`), .NET 10 and 11 in the test matrix, `net10.0`
   build of `Taskferry.Runtime`
 
+- [x] 0.2.0 prepared (branch `release/0.2.0`, on `release/0.1.1`, not pushed or published): `dotnet build` runs cargo
+  (`TaskferryCrate`), `Taskferry.Templates` (`scripts/check-templates.sh`), data structs, `TaskferryVisibility`, README
+  split into README + `docs/REFERENCE.md`, `samples/HtmlRewriter` (`lol_html`, run in CI on Linux). Open: the library template's workflow has never run on GitHub.
+
 ### Deviations from this spec (deliberate)
 
 - **No `[LibraryImport]` in generated code.** A Roslyn source generator cannot feed another one, so emitted
@@ -233,7 +238,7 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   opt-in `RustDiagnostics.TrackLeaks` reports them with their creation stack but does not free them.
   Pins are ref-counted, so disposing an owner that an async call still has pinned defers the free.
 - **The manifest is not `target/taskferry-bindings.json`.** It is written only by real builds, next to the
-  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 5), merged from
+  artifact at `<target>/[<triple>/]<profile>/taskferry-bindings.json` (manifest version 6), merged from
   per-crate fragments. Symbols are `tfy_<crate>__<Struct>__<fn>_<sighash8>`.
 - **ABI handshake:** `taskferry_abi_version` (ABI 3) is checked when `RustLibrary` loads a library.
 - **Callbacks** (not in the spec): a `Callback<A>` parameter lowers to `(state, call, release)`: a `GCHandle` to the
@@ -275,7 +280,10 @@ the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constru
 an owned slice of handles whose drop function releases the ones .NET did not take over), each optionally in
 `RustResult<_>`; `impl Stream<Item = RustResult<T>>` (also of objects `T` / `Arc<T>` / `Option<Arc<T>>` /
 `Vec<Arc<T>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
-without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 5. Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
+without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 6. Data structs (`#[dotnet_export(data)]`): named-field structs of primitives, `bool`, `String`,
+`Option`, `Vec`, `HashMap` / `BTreeMap`, records, enums and other data structs, copied through one byte buffer (format in
+`taskferry-core/src/data.rs`, mirrored by `RustData.cs`) to a C# `sealed record`; by value, in `Option`, `&[T]`, `Vec<T>`,
+returns and stream items; encoding must not panic (return values are converted outside the panic guard). Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
 `#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level

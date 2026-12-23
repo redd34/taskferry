@@ -7,7 +7,7 @@
 - **Taskferry.Runtime**: safe handles, task and stream bridges, callbacks (`Callback<A>` parameters as
   `Action<..>`), `RustFfiException` (with the Rust panic location and optional backtrace), runtime configuration
   and `RustDiagnostics`. It depends on Taskferry.Generator, so one `PackageReference` is enough.
-- **Taskferry.Generator**: Roslyn source generator plus MSBuild targets that add the bindings manifest to the build,
+- **Taskferry.Generator**: Roslyn source generator plus MSBuild targets that run cargo, add the bindings manifest to the build,
   copy the native library to the output (including NativeAOT publish), and can pack native libraries per RID.
 
 Status: experimental (0.x). The API may change between minor versions.
@@ -16,16 +16,17 @@ Status: experimental (0.x). The API may change between minor versions.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Taskferry.Runtime" Version="0.1.1" />
+  <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
 </ItemGroup>
 <PropertyGroup>
-  <!-- Cargo target directory of your #[dotnet_export] cdylib crate. -->
-  <TaskferryCargoTargetDir>../my-engine/target</TaskferryCargoTargetDir>
-  <!-- Optional: TaskferryCargoProfile (default release), TaskferryLibrary (default: from the manifest). -->
+  <!-- Your #[dotnet_export] cdylib crate: `dotnet build` runs cargo on it. -->
+  <TaskferryCrate>../my-engine</TaskferryCrate>
 </PropertyGroup>
 ```
 
-Then `cargo build --release` in the Rust crate and `dotnet build` / `dotnet run` here.
+Or start from a template: `dotnet new install Taskferry.Templates`, then `dotnet new taskferry -n Hello` (a console app)
+or `dotnet new taskferry-lib -n MyLibrary` (a NuGet package with native libraries for every platform). Needs Rust 1.85 or
+newer, and .NET 8 or newer.
 
 What crosses the boundary without a copy: `&[T]` parameters of async methods (the .NET memory is pinned until
 the call completes) and `Vec<T>` return values (handed over as an `IMemoryOwner<T>` over Rust's buffer, which you
@@ -41,8 +42,8 @@ returned `ValueTask` must be awaited once.
 - Getting started (your own crate in five minutes): https://github.com/redd34/taskferry/blob/main/docs/GETTING_STARTED.md
 - Shipping the native library in your own NuGet package: https://github.com/redd34/taskferry/blob/main/docs/PACKAGING.md
 - Runtime configuration, diagnostics and leak tracking: https://github.com/redd34/taskferry/blob/main/docs/CONFIGURATION.md
-- Troubleshooting (TASKFERRY001/002/003, TFY001–TFY009, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
-- Supported types and design: https://github.com/redd34/taskferry#readme
+- Troubleshooting (TASKFERRY001–006, TFY001–TFY009, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
+- Supported types, callbacks and errors: https://github.com/redd34/taskferry/blob/main/docs/REFERENCE.md
 - Changelog: https://github.com/redd34/taskferry/blob/main/CHANGELOG.md
 - Known issues: https://github.com/redd34/taskferry/blob/main/docs/BUGS.md
 

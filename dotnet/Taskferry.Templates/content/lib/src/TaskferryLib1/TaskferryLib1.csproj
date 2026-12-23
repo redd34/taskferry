@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>TemplateNamespace</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>TaskferryLib1</PackageId>
+    <Version>0.1.0</Version>
+    <Description>TODO: describe the package.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The Rust crate. `dotnet build` runs cargo on it and generates the C# API from its #[dotnet_export] items. -->
+    <TaskferryCrate>../../native</TaskferryCrate>
+    <TaskferryNamespace>TemplateNamespace</TaskferryNamespace>
+    <!--
+      Platforms in the package. A local `dotnet pack` holds this machine's library only; the GitHub workflow builds
+      them all and packs with AllPlatforms=true. Keep this list and the workflow's matrix in step.
+    -->
+    <TaskferryPackRids>$(NETCoreSdkPortableRuntimeIdentifier)</TaskferryPackRids>
+    <TaskferryPackRids Condition="'$(AllPlatforms)' == 'true'">linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-x64;osx-arm64;win-x64</TaskferryPackRids>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
+    <None Include="../../README.md" Pack="true" PackagePath="README.md" />
+  </ItemGroup>
+
+</Project>

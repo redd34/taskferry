@@ -109,6 +109,7 @@ public static unsafe class RecordLayout
     /// Compares <paramref name="csharp"/> (<c>[sizeof, field offsets..]</c> of the C# struct) with
     /// the table returned by the Rust <c>&lt;record&gt;__layout</c> export, and throws on any
     /// difference: a mismatched record would silently corrupt every call that passes it.
+    /// The table has one entry per Rust field, so <see cref="RustData.Check"/> must have confirmed the fields before.
     /// A missing export (stale library) is left to the lazily resolved methods to report.
     /// </summary>
     public static void Check(RustLibrary library, string symbol, string type, nuint[] csharp)

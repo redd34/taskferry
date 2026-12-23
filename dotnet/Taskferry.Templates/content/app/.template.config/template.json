@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "redd34",
+  "classifications": [ "Console", "Rust", "Native" ],
+  "identity": "Taskferry.App.CSharp",
+  "groupIdentity": "Taskferry.App",
+  "name": "Taskferry console app (C# + async Rust)",
+  "description": "A console app that calls a Rust crate: async methods as ValueTask, streams as IAsyncEnumerable. dotnet run builds both.",
+  "shortName": "taskferry",
+  "defaultName": "TaskferryApp1",
+  "sourceName": "TaskferryApp1",
+  "preferNameDirectory": true,
+  "tags": { "language": "C#", "type": "project" },
+  "symbols": {
+    "Framework": {
+      "type": "parameter",
+      "datatype": "choice",
+      "description": "The target framework.",
+      "choices": [
+        { "choice": "net8.0" },
+        { "choice": "net9.0" },
+        { "choice": "net10.0" },
+        { "choice": "net11.0" }
+      ],
+      "defaultValue": "net10.0",
+      "replaces": "net10.0"
+    },
+    "nativeName": {
+      "type": "derived",
+      "valueSource": "name",
+      "valueTransform": "crate",
+      "replaces": "native_crate_name"
+    },
+    "namespaceName": {
+      "type": "derived",
+      "valueSource": "name",
+      "valueTransform": "namespace",
+      "replaces": "TemplateNamespace"
+    }
+  },
+  "forms": {
+    "packageId": { "identifier": "chain", "steps": [ "invalidInId", "repeatedSeparator", "outerSeparator" ] },
+    "invalidInId": { "identifier": "replace", "pattern": "[^\\w.-]+", "replacement": "-" },
+    "repeatedSeparator": { "identifier": "replace", "pattern": "([.-])[.-]+", "replacement": "$1" },
+    "outerSeparator": { "identifier": "replace", "pattern": "^[.-]+|[.-]+$", "replacement": "" },
+    "namespace": { "identifier": "chain", "steps": [ "packageId", "safe_namespace", "keyword", "usedType", "globalType" ] },
+    "keyword": { "identifier": "replace", "pattern": "(?<=^|\\.)(abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|virtual|void|volatile|while)(?=\\.|$)", "replacement": "$1App" },
+    "usedType": { "identifier": "replace", "pattern": "(?<=^|\\.)Greeter(?=\\.|$)", "replacement": "GreeterApp" },
+    "globalType": { "identifier": "replace", "pattern": "^(Console|Program)(?=\\.|$)", "replacement": "$1App" },
+    "crate": { "identifier": "chain", "steps": [ "splitWords", "nonWord", "leadingDigit", "lowerCaseInvariant" ] },
+    "splitWords": { "identifier": "replace", "pattern": "([a-z0-9])([A-Z])", "replacement": "$1_$2" },
+    "nonWord": { "identifier": "replace", "pattern": "[^A-Za-z0-9]+", "replacement": "_" },
+    "leadingDigit": { "identifier": "replace", "pattern": "^([0-9])", "replacement": "n$1" }
+  }
+}

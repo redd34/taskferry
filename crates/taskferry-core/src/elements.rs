@@ -40,6 +40,17 @@ macro_rules! always_valid {
             const ALWAYS_VALID: bool = true;
             unsafe fn validate(_: *const $t) -> RustResult<()> { Ok(()) }
         }
+        impl FfiElement for $t {
+            type Raw = $t;
+            unsafe fn borrow_slice(slice: FfiReadOnlySlice<$t>, scope: &()) -> RustResult<SliceParam<'_, $t>> {
+                // SAFETY: forwarded caller contract.
+                unsafe { slice.borrow_valid(scope) }
+            }
+            unsafe fn decode_vec(slice: FfiReadOnlySlice<$t>) -> RustResult<Vec<$t>> {
+                // SAFETY: forwarded caller contract.
+                unsafe { slice.copy_valid() }
+            }
+        }
     )*};
 }
 always_valid!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize, f32, f64);
@@ -81,8 +92,35 @@ impl<T> std::ops::Deref for SliceParam<'_, T> {
     }
 }
 
+/// What `&[T]` / `Vec<T>` parameters may hold: [`FfiField`] types, read in place, and
+/// `#[dotnet_export(data)]` structs, decoded from one buffer. Implemented by `#[dotnet_export]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be a slice / Vec element across the .NET boundary",
+    label = "not a primitive or a #[dotnet_export] record / enum / data struct",
+    note = "slice / Vec elements must be integer or float primitives, #[dotnet_export] #[repr(C)] #[derive(Clone, Copy)] structs, #[dotnet_export] enums or #[dotnet_export(data)] structs"
+)]
+pub trait FfiElement: Sized {
+    /// What the slice .NET passes points to.
+    type Raw;
+
+    /// The elements of a `&[T]` argument, in place where possible, for no longer than `scope`.
+    ///
+    /// # Safety
+    /// As for [`FfiReadOnlySlice::borrow_valid`].
+    unsafe fn borrow_slice(
+        slice: FfiReadOnlySlice<Self::Raw>,
+        scope: &(),
+    ) -> RustResult<SliceParam<'_, Self>>;
+
+    /// The elements of a `Vec<T>` argument. Copies them, so nothing refers to .NET memory afterwards.
+    ///
+    /// # Safety
+    /// As for [`FfiReadOnlySlice::borrow_valid`], for the duration of this call.
+    unsafe fn decode_vec(slice: FfiReadOnlySlice<Self::Raw>) -> RustResult<Vec<Self>>;
+}
+
 impl<T: Clone> SliceParam<'_, T> {
-    /// The elements as an owned `Vec` (`Vec<T>` parameters); copies only when borrowed.
+    /// The elements as an owned `Vec`; copies only when borrowed.
     pub fn into_vec(self) -> Vec<T> {
         match self {
             SliceParam::Borrowed(s) => s.to_vec(),
@@ -108,7 +146,7 @@ impl<T: FfiField> FfiReadOnlySlice<T> {
         check_null(self.ptr, self.len)?;
         if !self.ptr.is_aligned() {
             // SAFETY: forwarded caller contract (readable bytes); no alignment needed to copy.
-            return unsafe { copy_aligned(self.ptr, self.len) }.map(SliceParam::Copied);
+            return unsafe { copy_elements(self.ptr, self.len) }.map(SliceParam::Copied);
         }
         if !T::ALWAYS_VALID {
             for i in 0..self.len {
@@ -122,15 +160,29 @@ impl<T: FfiField> FfiReadOnlySlice<T> {
             std::slice::from_raw_parts(self.ptr, self.len)
         }))
     }
+
+    /// As [`borrow_valid`](Self::borrow_valid), copied into a `Vec`. The bytes in .NET memory are
+    /// not a Rust value that owns anything, so `T` need not be `Clone`.
+    ///
+    /// # Safety
+    /// As for [`borrow_valid`](Self::borrow_valid), for the duration of this call.
+    pub unsafe fn copy_valid(self) -> RustResult<Vec<T>> {
+        if self.len == 0 {
+            return Ok(Vec::new());
+        }
+        check_null(self.ptr, self.len)?;
+        // SAFETY: non-null; the rest is the caller contract.
+        unsafe { copy_elements(self.ptr, self.len) }
+    }
 }
 
-/// Copies `len` elements from a misaligned `src` into an aligned `Vec`, validating each one
-/// in the aligned buffer before it is treated as a `T`.
+/// Copies `len` elements from `src`, which may be misaligned, into an aligned `Vec`, validating
+/// each one in the aligned buffer before it is treated as a `T`.
 ///
 /// # Safety
 /// `src` must be non-null and point to `len * size_of::<T>()` readable bytes whose
 /// non-padding bytes are initialized.
-unsafe fn copy_aligned<T: FfiField>(src: *const T, len: usize) -> RustResult<Vec<T>> {
+unsafe fn copy_elements<T: FfiField>(src: *const T, len: usize) -> RustResult<Vec<T>> {
     let mut buf: Vec<std::mem::MaybeUninit<T>> = Vec::with_capacity(len);
     // SAFETY: `buf` has capacity for `len` elements and cannot overlap .NET memory; a byte
     // copy has no alignment requirement and `src` is readable for these bytes (caller).
@@ -252,11 +304,13 @@ mod tests {
             .unwrap_err()
             .message
             .contains("7 is not a Flag"));
+        assert!(unsafe { slice.copy_valid() }.is_err());
         let null = FfiReadOnlySlice::<u32> {
             ptr: std::ptr::null(),
             len: 1,
         };
         assert!(unsafe { null.borrow_valid(&scope) }.is_err());
+        assert!(unsafe { null.copy_valid() }.is_err());
     }
 
     #[test]
@@ -282,6 +336,7 @@ mod tests {
         assert!(matches!(param, SliceParam::Copied(_)));
         assert_eq!(*param, values);
         assert_eq!(param.into_vec(), values);
+        assert_eq!(unsafe { slice.copy_valid() }.unwrap(), values);
 
         // Aligned input stays zero-copy.
         let aligned = FfiReadOnlySlice {

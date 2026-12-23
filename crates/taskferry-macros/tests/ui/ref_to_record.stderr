@@ -9,7 +9,7 @@ help: the trait `FfiObject` is not implemented for `Point`
    |
  6 | pub struct Point {
    | ^^^^^^^^^^^^^^^^
-   = note: `&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records and enums are passed by value
+   = note: `&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value
 help: the trait `FfiObject` is implemented for `Calc`
   --> tests/ui/ref_to_record.rs:10:1
    |

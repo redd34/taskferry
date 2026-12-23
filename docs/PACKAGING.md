@@ -6,10 +6,22 @@ for every platform you support, under `runtimes/<rid>/native/`. NuGet and the .N
 time (`RustLibrary.Load` calls `NativeLibrary.Load(name, assembly, null)`, which searches those paths), and
 `dotnet publish -r <rid>`, including NativeAOT, copies it next to the app.
 
-Taskferry.Generator's MSBuild targets do this for you, opt-in. Verified on macOS arm64: a package packed this way
-was consumed from a local feed by a console app with no Rust toolchain configured, under `dotnet run` (no RID) and
-under a NativeAOT `dotnet publish`. CI covers the in-repo packages on Linux, macOS and Windows; the multi-RID recipe
-below is not run by this repository's CI.
+The quickest way is the template, which sets up everything on this page:
+
+```sh
+dotnet new install Taskferry.Templates
+dotnet new taskferry-lib -n MyEngine
+```
+
+| Path | Contents |
+|---|---|
+| `native/` | The Rust crate |
+| `src/MyEngine/` | The .NET library that becomes the package |
+| `demo/` | A console app that uses it, from the project or from the packed package |
+| `.github/workflows/build.yml` | Builds the native library for seven platforms, packs one package, runs the demo from it on Linux, Alpine, macOS and Windows, and publishes on a `v*` tag |
+
+`scripts/check-templates.sh` in this repository creates that project, packs it for the machine it runs on and runs the
+demo from the package with no cargo available.
 
 ## The library project
 
@@ -19,12 +31,12 @@ below is not run by this repository's CI.
     <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
     <PackageId>MyEngine</PackageId>
     <Version>1.0.0</Version>
-    <TaskferryCargoTargetDir>../my-engine/target</TaskferryCargoTargetDir>
+    <TaskferryCrate>../my-engine</TaskferryCrate>
     <!-- RIDs to pack; each is read from <target>/<triple>/release (a cargo build for that target triple). -->
     <TaskferryPackRids>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</TaskferryPackRids>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Taskferry.Runtime" Version="0.1.1" />
+    <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
   </ItemGroup>
 </Project>
 ```
@@ -45,6 +57,9 @@ taskferry-specific runs in their builds.
 Related properties:
 
 - `TaskferryPackCargoProfile` (default `release`): the profile directory under each `<triple>/`.
+- With `TaskferryCrate`, `dotnet pack` runs cargo for one platform: the triple in `TaskferryCargoProfile` if there is one,
+  else the `RuntimeIdentifier`, else the machine's own. That library is packed from where cargo put it; the others must
+  already be in `<triple>/release/`.
 - `TaskferryLibrary` must name exactly one cdylib when `TaskferryPackRids` is used.
 
 For other layouts or RIDs, list the files yourself (this works with or without `TaskferryPackRids`):
@@ -69,76 +84,29 @@ runtimes/win-x64/native/my_engine.dll
 ...
 ```
 
-## Multi-RID CI recipe (GitHub Actions)
+The machine that packs rarely has every library, so local packs usually list only its own platform; the template does
+this with an `AllPlatforms` property that its workflow sets.
 
-Build the cdylib once per RID on a matching runner, collect the outputs into one cargo target directory, and pack
-once. Pin the actions to commit SHAs in real use, as this repository's workflows do.
+## Building every platform in CI
 
-```yaml
-jobs:
-  native:
-    strategy:
-      matrix:
-        include:
-          - { os: ubuntu-latest,    triple: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu }
-          - { os: macos-latest,     triple: aarch64-apple-darwin }
-          - { os: macos-latest,     triple: x86_64-apple-darwin }      # cross-compiled on Apple silicon
-          - { os: windows-latest,   triple: x86_64-pc-windows-msvc }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.triple }}
-      - run: cargo build --release --locked --target ${{ matrix.triple }}
-        working-directory: my-engine
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-${{ matrix.triple }}
-          # The native library plus the bindings manifest, keeping their paths under target/.
-          path: |
-            my-engine/target/${{ matrix.triple }}/release/*my_engine.so
-            my-engine/target/${{ matrix.triple }}/release/*my_engine.dylib
-            my-engine/target/${{ matrix.triple }}/release/my_engine.dll
-            my-engine/target/**/taskferry-bindings.json
+Use the template's
+[build.yml](https://github.com/redd34/taskferry/blob/main/dotnet/Taskferry.Templates/content/lib/.github/workflows/build.yml),
+also for an existing project. It has four jobs:
 
-  pack:
-    needs: native
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: native-*
-          path: my-engine/target
-          merge-multiple: true
-      - run: find my-engine/target -type f   # check the layout: target/<triple>/release/<lib>
-      # The build half (bindings + output copy) reads the host's cross-compiled output.
-      - run: >
-          dotnet pack MyEngine -c Release -o artifacts
-          -p:TaskferryCargoProfile=x86_64-unknown-linux-gnu/release
-      - uses: actions/upload-artifact@v7
-        with:
-          name: nupkg
-          path: artifacts/*.nupkg
-```
+1. **native** builds the crate with `cargo build --release --target <triple>` on a matching runner. The Linux builds run
+   in containers: manylinux_2_28 for glibc, so the library loads on distributions with glibc 2.28 or newer, and Alpine
+   for musl. Each job uploads `<triple>/release/` with the library and the bindings manifest.
+2. **pack** downloads them all into `native/target/` and packs once, with `TaskferryBuildCrate=false` (cargo does not run
+   again) and `TaskferryCargoProfile=x86_64-unknown-linux-gnu/release` (the manifest the C# is generated from).
+3. **test** runs the demo from the package on Linux, Alpine, macOS and Windows.
+4. **publish** pushes the package on a `v*` tag, with nuget.org trusted publishing instead of a stored key.
 
 Notes:
 
-- All RIDs must be built from the same commit: the bindings are generated from one manifest, and every library
-  must export the symbols it lists.
-- `upload-artifact` keeps paths relative to the deepest common directory of the matched files. Run the `find` step
-  once and adjust `path:` (or the download `path:`) until the libraries land in
-  `my-engine/target/<triple>/release/`.
-- Each `cargo build --target <triple>` writes its bindings manifest next to the library, in
-  `target/<triple>/release/taskferry-bindings.json`. The pack job reads the one under `TaskferryCargoProfile`
-  (above: the Linux x64 build) and reports **TASKFERRY001** if it is not there. The symbols carry a signature
-  hash, so a library built from a different commit fails loudly (`EntryPointNotFoundException`) instead of
-  being called with the wrong ABI.
-- Linux `-gnu` libraries link against the build machine's glibc. Build on the oldest distribution you support
-  (or use `cargo zigbuild`, or the `-musl` triples) for wide compatibility.
+- All libraries must be built from the same commit. Symbols carry a hash of their signature, so a library built from
+  another one fails with an `EntryPointNotFoundException` instead of being called wrongly.
+- Without `TaskferryCrate`, or with another layout, make sure each library lands in `<target>/<triple>/release/`, or list
+  the files with `TaskferryNativeAsset`.
 - macOS libraries are unsigned. If your users need notarized binaries, sign them in the `native` job.
+- To keep the generated classes out of your public API and write your own, set
+  `<TaskferryVisibility>internal</TaskferryVisibility>`.

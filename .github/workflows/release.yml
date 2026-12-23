@@ -64,7 +64,9 @@ jobs:
           test "$tag" = "$crate"
           test "$tag" = "$nuget"
           # The GitHub Release notes come from this section; fail before anything is published.
-          grep -q "^## \[$tag\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$tag]' section"; exit 1; }
+          # The same literal match as in the github-release job; the section must not be empty.
+          awk -v v="## [$tag]" 'index($0, v) == 1 { on = 1; next } /^## \[/ { on = 0 } on && NF { found = 1 } END { exit !found }' \
+            CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$tag]' section, or it is empty"; exit 1; }
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify (tests, sample, NativeAOT)
@@ -72,6 +74,9 @@ jobs:
 
       - name: Build and run the documented example
         run: ./scripts/check-docs.sh
+
+      - name: Build and run the templates
+        run: ./scripts/check-templates.sh
 
       - name: cargo publish --dry-run
         run: |
@@ -82,6 +87,7 @@ jobs:
         run: |
           dotnet pack dotnet/Taskferry.Generator -c Release -o artifacts/nuget
           dotnet pack dotnet/Taskferry.Runtime -c Release -o artifacts/nuget
+          dotnet pack dotnet/Taskferry.Templates -c Release -o artifacts/nuget
           unzip -p artifacts/nuget/Taskferry.Runtime.*.nupkg Taskferry.Runtime.nuspec | grep -q 'dependency id="Taskferry.Generator"'
           ls -l artifacts/nuget
 

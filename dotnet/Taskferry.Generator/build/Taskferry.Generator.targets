@@ -2,8 +2,12 @@
   <!--
     Wires a cargo build of a #[dotnet_export] crate into a .NET project.
 
-    Set in the consuming project:
-      TaskferryCargoTargetDir  cargo target directory (absolute or relative to the project). Required.
+    Set one of these in the consuming project:
+      TaskferryCrate           directory of the #[dotnet_export] crate (absolute or relative to the project). The build
+                               then runs `cargo build` itself, and TaskferryCargoTargetDir defaults to <crate>/target.
+      TaskferryCargoTargetDir  cargo target directory of a crate you build yourself. With TaskferryCrate: where the
+                               build puts cargo's output (e.g. a workspace's shared target directory).
+    Optional:
       TaskferryCargoProfile    target subdirectory holding the cdylib: release, debug, <triple>/release, ...
                                Default: release.
       TaskferryLibrary         cdylib name(s), semicolon-separated. Only exports of these libraries get
@@ -11,9 +15,17 @@
                                Default: the manifest's "default_library" (first cdylib with exports).
       TaskferryNamespace       default C# namespace of the generated bindings (#[dotnet_export(namespace = ..)]
                                overrides it per item). Default: the PascalCase library name.
+      TaskferryVisibility      "internal" keeps the generated types out of your library's public API.
+                               Default: public.
       TaskferryManifest        bindings manifest path. Default: <target>/<profile>/taskferry-bindings.json
                                (written by `cargo build`, never by check / clippy / test / rust-analyzer).
                                Set it only when cargo's build-dir is configured apart from the target dir.
+    Only with TaskferryCrate:
+      TaskferryBuildCrate      false skips the cargo build (e.g. a CI job that packs prebuilt libraries). Default: true.
+      TaskferryCargoArgs       extra `cargo build` arguments, e.g. "locked" or "features" flags.
+      TaskferryCargo           the cargo executable. Default: cargo (from PATH, then ~/.cargo/bin).
+    With a RuntimeIdentifier other than the SDK's own, cargo builds for the matching target triple, unless
+    TaskferryCargoProfile names one.
 
     Then (AllowUnsafeBlocks is set to true, as the generated code needs it):
       - the manifest is added to AdditionalFiles for Taskferry.Generator,
@@ -22,20 +34,44 @@
     Both are resolved when the build runs, not at evaluation, so a cargo build Exec'd from an earlier
     target of the same build (e.g. BeforeTargets="BeforeBuild") is picked up on the first clean build.
   -->
+  <PropertyGroup>
+    <!-- The platforms with a known cargo target (also used by Taskferry.Pack.targets). -->
+    <_TaskferryRids>;linux-x64=x86_64-unknown-linux-gnu;linux-arm64=aarch64-unknown-linux-gnu;linux-musl-x64=x86_64-unknown-linux-musl;linux-musl-arm64=aarch64-unknown-linux-musl;osx-x64=x86_64-apple-darwin;osx-arm64=aarch64-apple-darwin;win-x64=x86_64-pc-windows-msvc;win-arm64=aarch64-pc-windows-msvc;win-x86=i686-pc-windows-msvc;</_TaskferryRids>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TaskferryCrate)' != ''">
+    <_TaskferryCrateDir>$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory), $(TaskferryCrate)))</_TaskferryCrateDir>
+    <TaskferryCargoTargetDir Condition="'$(TaskferryCargoTargetDir)' == ''">$(_TaskferryCrateDir)target</TaskferryCargoTargetDir>
+    <TaskferryBuildCrate Condition="'$(TaskferryBuildCrate)' == ''">true</TaskferryBuildCrate>
+    <TaskferryCargo Condition="'$(TaskferryCargo)' == ''">cargo</TaskferryCargo>
+    <!-- The native library depends on the platform, so a referencing app has to pass its RuntimeIdentifier on. -->
+    <IsRidAgnostic>false</IsRidAgnostic>
+    <!-- A crate inside the project folder: keep cargo's output out of the default item globs. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);$([MSBuild]::MakeRelative($(MSBuildProjectDirectory), $(_TaskferryCrateDir)))target/**</DefaultItemExcludes>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(TaskferryCargoTargetDir)' != ''">
     <!-- The generated bindings use pointers (the SDK defaults this to false, so it is forced on). -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TaskferryCargoProfile Condition="'$(TaskferryCargoProfile)' == ''">release</TaskferryCargoProfile>
+    <!-- TaskferryCargoProfile is [<triple>/]<profile directory>. -->
+    <_TaskferryProfileDir>$([System.IO.Path]::GetFileName('$(TaskferryCargoProfile)'))</_TaskferryProfileDir>
+    <_TaskferryTriple>$([System.IO.Path]::GetDirectoryName('$(TaskferryCargoProfile)'))</_TaskferryTriple>
+    <!-- Cross builds (dotnet publish -r <another platform>). Building for the SDK's own platform needs no triple. -->
+    <_TaskferryCrossRid Condition="'$(TaskferryCrate)' != '' And '$(_TaskferryTriple)' == '' And '$(RuntimeIdentifier)' != '$(NETCoreSdkPortableRuntimeIdentifier)' And '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'">$(RuntimeIdentifier)</_TaskferryCrossRid>
+    <_TaskferryTriple Condition="'$(_TaskferryCrossRid)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_TaskferryRids)', ';$(_TaskferryCrossRid)=([^;]+);').Groups[1].Value)</_TaskferryTriple>
+    <_TaskferryCargoOutput>$(_TaskferryProfileDir)</_TaskferryCargoOutput>
+    <_TaskferryCargoOutput Condition="'$(_TaskferryTriple)' != ''">$(_TaskferryTriple)/$(_TaskferryProfileDir)</_TaskferryCargoOutput>
     <_TaskferryTargetDir>$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory), $(TaskferryCargoTargetDir)))</_TaskferryTargetDir>
-    <_TaskferryNativeDir>$([MSBuild]::NormalizeDirectory($(_TaskferryTargetDir), $(TaskferryCargoProfile)))</_TaskferryNativeDir>
+    <_TaskferryNativeDir>$([MSBuild]::NormalizeDirectory($(_TaskferryTargetDir), $(_TaskferryCargoOutput)))</_TaskferryNativeDir>
     <TaskferryManifest Condition="'$(TaskferryManifest)' == ''">$(_TaskferryNativeDir)taskferry-bindings.json</TaskferryManifest>
     <_TaskferryManifest>$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(TaskferryManifest)))</_TaskferryManifest>
 
-    <!-- Native file naming follows the target RID when set, else the build host. -->
-    <_TaskferryOs Condition="'$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">win</_TaskferryOs>
-    <_TaskferryOs Condition="'$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX'))">osx</_TaskferryOs>
-    <_TaskferryOs Condition="$(RuntimeIdentifier.StartsWith('win'))">win</_TaskferryOs>
-    <_TaskferryOs Condition="$(RuntimeIdentifier.StartsWith('osx'))">osx</_TaskferryOs>
+    <!-- Native file naming follows the target triple, else the target RID, else the build host. -->
+    <_TaskferryOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">win</_TaskferryOs>
+    <_TaskferryOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</_TaskferryOs>
+    <_TaskferryOs Condition="'$(RuntimeIdentifier)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(RuntimeIdentifier)', '^(win|osx)').Value)</_TaskferryOs>
+    <_TaskferryOs Condition="'$(_TaskferryTriple)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_TaskferryTriple)', 'windows|apple').Value.Replace('windows', 'win').Replace('apple', 'osx'))</_TaskferryOs>
     <_TaskferryPrefix>lib</_TaskferryPrefix>
     <_TaskferryPrefix Condition="'$(_TaskferryOs)' == 'win'"></_TaskferryPrefix>
     <_TaskferrySuffix>.so</_TaskferrySuffix>
@@ -47,13 +83,60 @@
     <!-- The generator filters the manifest to these libraries (build_property.TaskferryLibrary). -->
     <CompilerVisibleProperty Include="TaskferryLibrary" />
     <CompilerVisibleProperty Include="TaskferryNamespace" />
+    <CompilerVisibleProperty Include="TaskferryVisibility" />
   </ItemGroup>
+
+  <!-- `dotnet watch` and Visual Studio's up-to-date check rebuild when the Rust sources change. -->
+  <ItemGroup Condition="'$(TaskferryCrate)' != '' And '$(TaskferryBuildCrate)' == 'true'">
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.toml;$(_TaskferryCrateDir)build.rs;$(_TaskferryCrateDir)src/**/*.rs" />
+    <Watch Include="@(_TaskferryRustSource)" />
+    <UpToDateCheckInput Include="@(_TaskferryRustSource)" />
+  </ItemGroup>
+
+  <Target Name="_TaskferryCheckRid" Condition="'$(_TaskferryCrossRid)' != '' And '$(_TaskferryTriple)' == ''">
+    <Error Code="TASKFERRY007"
+           Text="taskferry: no cargo target is known for RuntimeIdentifier '$(_TaskferryCrossRid)'. Set TaskferryCargoProfile to &lt;triple&gt;/$(_TaskferryProfileDir), with the cargo target triple to build for." />
+  </Target>
+
+  <!--
+    cargo decides what is out of date, so this runs on every build (a no-op cargo build takes well under a second).
+    Design-time builds (IDE IntelliSense) skip it and use the last manifest.
+  -->
+  <Target Name="TaskferryCargoBuild"
+          Condition="'$(TaskferryCrate)' != '' And '$(TaskferryBuildCrate)' == 'true' And '$(DesignTimeBuild)' != 'true' And '$(NoBuild)' != 'true'">
+    <PropertyGroup>
+      <!-- The dev profile's directory is "debug". -->
+      <_TaskferryProfileName>$(_TaskferryProfileDir)</_TaskferryProfileName>
+      <_TaskferryProfileName Condition="'$(_TaskferryProfileDir)' == 'debug'">dev</_TaskferryProfileName>
+      <_TaskferryCargoCommand>"$(TaskferryCargo)" build --manifest-path "$(_TaskferryCrateDir)Cargo.toml" --target-dir "$(_TaskferryTargetDir.TrimEnd('\/'))" --profile $(_TaskferryProfileName)</_TaskferryCargoCommand>
+      <_TaskferryCargoCommand Condition="'$(_TaskferryTriple)' != ''">$(_TaskferryCargoCommand) --target $(_TaskferryTriple)</_TaskferryCargoCommand>
+      <_TaskferryCargoCommand>$(_TaskferryCargoCommand) $(TaskferryCargoArgs)</_TaskferryCargoCommand>
+      <!-- IDEs started from a desktop often lack ~/.cargo/bin in PATH. -->
+      <_TaskferryCargoHome>$(CARGO_HOME)</_TaskferryCargoHome>
+      <_TaskferryCargoHome Condition="'$(_TaskferryCargoHome)' == ''">$([System.Environment]::GetFolderPath(SpecialFolder.UserProfile))/.cargo</_TaskferryCargoHome>
+      <_TaskferryPath>$(PATH)$([System.IO.Path]::PathSeparator)$(_TaskferryCargoHome)/bin</_TaskferryPath>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_TaskferryCrateDir)Cargo.toml')" Code="TASKFERRY004"
+           Text="taskferry: no Cargo.toml in '$(_TaskferryCrateDir)'. Set TaskferryCrate to the directory of the #[dotnet_export] crate, relative to the project." />
+    <!-- Run from the crate, so its rust-toolchain.toml and .cargo/config.toml apply. -->
+    <Exec Command="$(_TaskferryCargoCommand)" WorkingDirectory="$(_TaskferryCrateDir)"
+          EnvironmentVariables="PATH=$([MSBuild]::Escape($(_TaskferryPath)))"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="high" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_TaskferryCargoExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_TaskferryCargoOutput" />
+    </Exec>
+    <!-- 127: sh, 9009 / 1 with no cargo output: cmd.exe -->
+    <Error Condition="'$(_TaskferryCargoExit)' == '127' Or '$(_TaskferryCargoExit)' == '9009'" Code="TASKFERRY005"
+           Text="taskferry: cargo was not found. Install Rust from https://rustup.rs, or set TaskferryCargo to the cargo executable." />
+    <Error Condition="'$(_TaskferryCargoExit)' != '0'" Code="TASKFERRY006" File="$(_TaskferryCrateDir)Cargo.toml"
+           Text="taskferry: cargo build failed (exit code $(_TaskferryCargoExit)):%0A@(_TaskferryCargoOutput, '%0A')" />
+  </Target>
 
   <!--
     Runs before the analyzer config is generated (it carries TaskferryLibrary to the generator),
     before AssignTargetPaths (native library copy) and before CoreCompile (AdditionalFiles).
   -->
-  <Target Name="_TaskferryResolve" Condition="'$(TaskferryCargoTargetDir)' != ''"
+  <Target Name="_TaskferryResolve" DependsOnTargets="_TaskferryCheckRid;TaskferryCargoBuild" Condition="'$(TaskferryCargoTargetDir)' != ''"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;AssignTargetPaths;CoreCompile">
     <PropertyGroup>
       <_TaskferryManifestExists>false</_TaskferryManifestExists>
@@ -77,7 +160,7 @@
     </ItemGroup>
     <Warning Condition="!$(_TaskferryManifestExists)"
              Code="TASKFERRY001"
-             Text="taskferry: bindings manifest '$(_TaskferryManifest)' not found, so no bindings will be generated. Run `cargo build --release` (or the cargo build matching TaskferryCargoProfile '$(TaskferryCargoProfile)', with --target for a &lt;triple&gt;/ profile) on the #[dotnet_export] crate first - cargo check, clippy and cargo test do not write it - or fix TaskferryCargoTargetDir / TaskferryCargoProfile." />
+             Text="taskferry: bindings manifest '$(_TaskferryManifest)' not found, so no bindings will be generated. Run `cargo build --release` (or the cargo build matching TaskferryCargoProfile '$(_TaskferryCargoOutput)', with --target for a &lt;triple&gt;/ profile) on the #[dotnet_export] crate first - cargo check, clippy and cargo test do not write it - or fix TaskferryCargoTargetDir / TaskferryCargoProfile." />
     <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == ''"
              Code="TASKFERRY002"
              Text="taskferry: no native library name found in '$(_TaskferryManifest)'. Set TaskferryLibrary to the cdylib name." />

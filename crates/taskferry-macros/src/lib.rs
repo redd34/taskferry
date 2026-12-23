@@ -5,6 +5,8 @@
 //!   `#[dotnet_export] impl` block's `pub` methods are bound.
 //! * A `#[repr(C)] #[derive(Clone, Copy)]` struct of primitives / records is a record,
 //!   passed by value (a C# `struct` with the same layout).
+//! * A `#[dotnet_export(data)]` struct is copied by value and may hold strings, lists, maps,
+//!   options and other data (a C# `record` class).
 //! * A fieldless enum with an explicit integer `#[repr]` becomes a C# `enum`.
 //! * A free `fn` becomes a static method of a C# static class.
 //!
@@ -31,6 +33,7 @@ mod parser;
 
 use proc_macro::TokenStream;
 use quote::quote;
+use syn::spanned::Spanned;
 use syn::{parse_macro_input, ImplItem, Item, LitStr};
 
 use parser::ExportArgs;
@@ -54,6 +57,10 @@ fn is_ident(s: &str) -> bool {
 pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut args = ExportArgs::default();
     let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("data") {
+            args.data = Some(meta.path.span());
+            return Ok(());
+        }
         let slot = if meta.path.is_ident("library") {
             &mut args.library
         } else if meta.path.is_ident("namespace") {
@@ -62,7 +69,7 @@ pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
             &mut args.class
         } else {
             return Err(meta.error(
-                "unsupported #[dotnet_export] argument; expected `library = \"..\"`, `namespace = \"..\"` or `class = \"..\"`",
+                "unsupported #[dotnet_export] argument; expected `data`, `library = \"..\"`, `namespace = \"..\"` or `class = \"..\"`",
             ));
         };
         let lit: LitStr = meta.value()?.parse()?;
@@ -125,10 +132,18 @@ fn expand(item: &mut Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenS
 }
 
 fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream> {
+    if let (Some(span), false) = (args.data, matches!(item, Item::Struct(_))) {
+        return Err(syn::Error::new(span, "`data` only applies to structs"));
+    }
     match item {
         Item::Struct(s) => {
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
-            if parser::is_record(s)? {
+            if args.data.is_some() {
+                parser::parse_data(s).and_then(|export| {
+                    codegen_meta::emit_data(&export, args)?;
+                    Ok(codegen_rust::data_shims(&export))
+                })
+            } else if parser::is_record(s)? {
                 parser::parse_record(s).and_then(|export| {
                     codegen_meta::emit_record(&export, args)?;
                     Ok(codegen_rust::record_shims(&export))

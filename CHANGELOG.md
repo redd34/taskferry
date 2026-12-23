@@ -1,9 +1,32 @@
 # Changelog
 
 All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-macros`) and the NuGet packages
-(`Taskferry.Runtime`, `Taskferry.Generator`) are listed here. They share one version number.
+(`Taskferry.Runtime`, `Taskferry.Generator`, `Taskferry.Templates`) are listed here. They share one version number.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
+
+## [0.2.0] - Unreleased
+
+### Added
+
+- `dotnet build` runs cargo: set `TaskferryCrate` to the crate's directory. `dotnet watch` follows `.rs` files, and
+  `dotnet publish -r <rid>` builds for that platform.
+- `Taskferry.Templates`: `dotnet new taskferry` (a console app with a crate) and `dotnet new taskferry-lib` (a NuGet
+  package with native libraries for every platform, and its GitHub Actions workflow).
+- `#[dotnet_export(data)]` structs: strings, lists, maps, options and nested structs, copied to and from C# records.
+- `TaskferryVisibility=internal` keeps the generated types out of a library's public API.
+- `Vec<T>` parameters of enums that are not `Clone`.
+
+### Changed
+
+- Manifest version 6: use the same version of the crates and the NuGet packages.
+- `taskferry_core::FfiValue::from_ffi` is an `unsafe fn`. This only affects code that calls it directly.
+
+### Documentation
+
+- `samples/HtmlRewriter`: streaming HTML rewriting with Cloudflare's `lol_html`, compared with AngleSharp and
+  HtmlAgilityPack.
+- Shorter README; types, callbacks and errors moved to docs/REFERENCE.md, with a pattern for Apache Arrow.
 
 ## [0.1.1] - 2026-12-23
 

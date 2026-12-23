@@ -31,6 +31,8 @@ pub struct ExportArgs {
     pub namespace: Option<LitStr>,
     /// C# static class holding a free function.
     pub class: Option<LitStr>,
+    /// `data`: a struct copied to and from a C# record instead of an object.
+    pub data: Option<Span>,
 }
 
 /// Slice / `Vec` element: a primitive or a `#[dotnet_export]` record.
@@ -166,6 +168,62 @@ pub struct Field {
 pub struct RecordExport {
     pub name: Ident,
     pub fields: Vec<Field>,
+    pub doc: String,
+}
+
+pub struct DataField {
+    pub name: Ident,
+    pub ty: Type,
+    /// The field's type in the manifest, e.g. `option<vec<string>>`.
+    pub schema: String,
+    pub doc: String,
+}
+
+// What bindings are generated from. Starts with the kind, because the same fields cross by value in a
+// record and through a buffer in a data struct.
+
+impl RecordExport {
+    /// `record|`, then `name:type` of every field.
+    pub fn schema(&self) -> String {
+        fields_schema(
+            "record",
+            self.fields.iter().map(|f| (&f.name, f.ty.schema())),
+        )
+    }
+}
+
+impl DataExport {
+    /// `data|`, then `name:type` of every field.
+    pub fn schema(&self) -> String {
+        fields_schema(
+            "data",
+            self.fields.iter().map(|f| (&f.name, f.schema.clone())),
+        )
+    }
+}
+
+impl EnumExport {
+    /// `enum|`, the integer type, then `name=value` of every variant.
+    pub fn schema(&self) -> String {
+        self.variants
+            .iter()
+            .fold(format!("enum|{}", self.repr), |schema, v| {
+                format!("{schema},{}={}", v.name.unraw(), v.value)
+            })
+    }
+}
+
+fn fields_schema<'a>(kind: &str, fields: impl Iterator<Item = (&'a Ident, String)>) -> String {
+    let fields: Vec<String> = fields
+        .map(|(name, ty)| format!("{}:{ty}", name.unraw()))
+        .collect();
+    format!("{kind}|{}", fields.join(","))
+}
+
+/// `#[dotnet_export(data)]` struct, copied by value.
+pub struct DataExport {
+    pub name: Ident,
+    pub fields: Vec<DataField>,
     pub doc: String,
 }
 
@@ -318,6 +376,100 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
         fields,
         doc: doc(&item.attrs),
     })
+}
+
+pub fn parse_data(item: &ItemStruct) -> Result<DataExport> {
+    no_helpers(&item.attrs, "structs")?;
+    if !item.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &item.generics,
+            "#[dotnet_export(data)] structs cannot be generic",
+        ));
+    }
+    if let Some((_, span)) = reprs(&item.attrs)?.first() {
+        return Err(Error::new(
+            *span,
+            "#[dotnet_export(data)] structs are copied field by field: remove #[repr(..)], or remove `data` to pass a #[repr(C)] record as is",
+        ));
+    }
+    let Fields::Named(named) = &item.fields else {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "#[dotnet_export(data)] structs need named fields",
+        ));
+    };
+    let fields = named
+        .named
+        .iter()
+        .map(|f| {
+            no_helpers(&f.attrs, "fields")?;
+            Ok(DataField {
+                name: f.ident.clone().expect("named field"),
+                ty: f.ty.clone(),
+                schema: data_schema(&f.ty)?,
+                doc: doc(&f.attrs),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if fields.is_empty() {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "#[dotnet_export(data)] structs need at least one field",
+        ));
+    }
+    Ok(DataExport {
+        name: item.ident.clone(),
+        fields,
+        doc: doc(&item.attrs),
+    })
+}
+
+/// Manifest type of a data field. Whether a named type is data is checked by `FfiData`.
+fn data_schema(ty: &Type) -> Result<String> {
+    let unsupported = || {
+        Error::new_spanned(
+            ty,
+            "unsupported field type (expected a primitive, bool, String, a #[dotnet_export(data)] struct, a #[dotnet_export] record / enum, or Option / Vec / HashMap / BTreeMap of those)",
+        )
+    };
+    if let Some(p) = prim(ty) {
+        return Ok(p);
+    }
+    let seg = last_segment(ty).ok_or_else(unsupported)?;
+    let args: Vec<&Type> = match &seg.arguments {
+        PathArguments::AngleBracketed(a) => a
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                GenericArgument::Type(t) => Some(t),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    match (seg.ident.to_string().as_str(), args.as_slice()) {
+        ("bool", []) => Ok("bool".into()),
+        ("String", []) => Ok("string".into()),
+        ("Option", [t]) => match data_schema(t)? {
+            inner if inner.starts_with("option<") => Err(Error::new_spanned(
+                ty,
+                "`Option<Option<T>>` has no C# type: `null` cannot tell the two apart",
+            )),
+            inner => Ok(format!("option<{inner}>")),
+        },
+        ("Vec", [t]) => Ok(format!("vec<{}>", data_schema(t)?)),
+        ("HashMap" | "BTreeMap", [k, v, ..]) => {
+            let key = data_schema(k)?;
+            if key.contains('<') {
+                return Err(Error::new_spanned(
+                    k,
+                    "map keys must be String, a primitive, or a #[dotnet_export] type",
+                ));
+            }
+            Ok(format!("map<{key},{}>", data_schema(v)?))
+        }
+        _ => named(ty).ok_or_else(unsupported),
+    }
 }
 
 pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {

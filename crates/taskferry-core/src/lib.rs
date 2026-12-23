@@ -2,6 +2,7 @@
 //! used by `#[dotnet_export]`-generated shims.
 
 pub mod callback;
+pub mod data;
 pub mod elements;
 pub mod memory;
 pub mod panic;
@@ -10,10 +11,11 @@ pub mod stream_bridge;
 pub mod task_bridge;
 
 pub use callback::{Callback, CallbackArg, CallbackError, CallbackErrorKind, CallbackReturn, Func};
-pub use elements::FfiField;
+pub use data::FfiData;
+pub use elements::{FfiElement, FfiField};
 pub use memory::{
     ErrorCode, FfiBytes, FfiError, FfiObject, FfiOption, FfiOutcome, FfiOwnedSlice, FfiPrimitive,
-    FfiReadOnlySlice, FfiSlice, FfiString, FfiValue, IntoFfi, RustError, RustResult,
+    FfiReadOnlySlice, FfiSlice, FfiString, FfiValue, IntoFfi, IntoFfiVec, RustError, RustResult,
 };
 pub use task_bridge::{spawn_task, CompletionCallback, CompletionGuard};
 

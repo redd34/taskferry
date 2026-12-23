@@ -1,25 +1,25 @@
 # Test report
 
-Last full run: **2026-12-22**, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 with the .NET 8.0.34, 9.0.23 and
-10.0.16 runtimes, via `./scripts/verify.sh`, on branch `release/0.1.1`. Result: all checks passed.
+Last full run: **2026-12-23**, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 with the .NET 8.0.34, 9.0.23 and
+10.0.16 runtimes, the steps of `./scripts/verify.sh`, on branch `release/0.2.0`. Result: all checks passed.
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 50, `taskferry-macros` 12, `taskferry-example` 11) | 73 | 72 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 53, `taskferry-macros` 13, `taskferry-example` 11) | 77 | 76 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
-| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 40 compile-fail + 5 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 129 | 129 |
-| `Taskferry.Tests` on net9.0 | 129 | 129 |
-| `Taskferry.Tests` on net10.0 | 129 | 129 |
-| `Taskferry.Tests` on net11.0 | 129 | 129 |
-| `Taskferry.Generator.Tests` | 60 | 60 |
+| `trybuild` harness (`taskferry-macros/tests/ui.rs`: 42 compile-fail + 5 run-pass cases) | 1 | 1 |
+| `Taskferry.Tests` on net8.0 | 145 | 145 |
+| `Taskferry.Tests` on net9.0 | 145 | 145 |
+| `Taskferry.Tests` on net10.0 | 145 | 145 |
+| `Taskferry.Tests` on net11.0 | 145 | 145 |
+| `Taskferry.Generator.Tests` | 69 | 69 |
 | Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
 macOS arm64 and x64 and Windows x64, on .NET 8, 9, 10 and 11, plus package-consumer, MSRV, rustfmt and clippy
 jobs. It was green on GitHub for the 0.1.0 release commit (`a5c4cc4`, 2026-12-15). Miri and ASan: see [Assurance](#assurance) and
-[ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-11). 32-bit: the Rust layouts are verified under Miri for
+[ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-11, before data structs were added). 32-bit: the Rust layouts are verified under Miri for
 i686; the win-x86 CI job is green on GitHub (net8.0 and net9.0, 2026-12-21).
 
 ## What each area protects
@@ -61,7 +61,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (73)
+## Rust unit tests (77)
 
 | Test | Verifies |
 |---|---|
@@ -75,6 +75,9 @@ The key tests were checked to fail when the property they protect is removed (do
 | `memory::slice_tests::object_vec_releases_the_handles_left_in_it` | `Vec<Arc<T>>` returns: freeing the slice releases the handles .NET did not take over (zeroed slots) |
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
+| `data::tests::values_survive_a_round_trip` | Data struct buffers: strings, lists, maps, options, nesting |
+| `data::tests::malformed_buffers_are_errors` | Truncated and overlong buffers, huge counts, repeated map keys, invalid bools and UTF-8 are errors, never a panic or an out-of-bounds read |
+| `data::tests::nesting_is_limited` | Deeply nested input cannot overflow the stack |
 | `elements::tests::bool_accepts_only_zero_and_one` | Bytes other than 0 / 1 are rejected as `bool` elements |
 | `elements::tests::misaligned_slices_are_copied_aligned_and_still_validated` | Misaligned slices, as 32-bit .NET can pass them, are copied to aligned memory and validated |
 | `callback::tests::clones_share_one_release_and_calls_cross_threads` | `release` runs once, after the last clone; calls from other threads |
@@ -124,6 +127,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
+| `codegen_meta::tests::schemas_cover_the_kind_field_types_and_discriminants` | A changed field, field type, discriminant or kind (record / data struct) changes the schema symbol, also with the same layout |
 | `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
 | `codegen_meta::tests::func_schemas` | Manifest type strings of `Func<A, R>` parameters |
 | `parser::tests::make_stream_static_only_where_needed` | `+ 'static` is added only to `&self` streams with no lifetime or `use<..>` bound (B29) |
@@ -169,7 +173,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
 
-## .NET tests — `Taskferry.Tests` (129, on net8.0, net9.0, net10.0 and net11.0)
+## .NET tests — `Taskferry.Tests` (145, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -244,6 +248,26 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `AlreadyCancelledToken_CompletesAsCancelled` | Pre-cancelled token returns `ValueTask.FromCanceled` without native work |
 | `AbiVersion_MatchesLoadedLibrary` | A2: handshake with the real library |
 | `AbiVersion_MismatchOrMissing_Throws` | A2: mismatch and missing export throw a clear error |
+
+### DataTests (16)
+
+`#[dotnet_export(data)]` structs (`data_ops.rs`).
+
+| Test | Verifies |
+|---|---|
+| `EveryFieldKind_SurvivesARoundTrip` (2 cases) | Every supported field kind, set and empty / null, comes back unchanged |
+| `Rust_SeesTheValuesThatWereSet` | Rust's `Debug` output of what C# encoded |
+| `OptionsAndLists_CrossInBothDirections` | `Option<T>`, `Option<Vec<T>>`, `&[T]`, `Vec<T>` |
+| `AsyncAndBlockingCalls_KeepTheirArguments` | 200 concurrent calls whose bodies read borrowed data after an await or on the blocking pool |
+| `Streams_YieldData_AndFreeWhatIsNotConsumed` (2 cases) | Data stream items, to the end and with an early break |
+| `InvalidInput_ThrowsBeforeRustIsCalled` | Null arguments and fields; an undefined enum value is an error from Rust |
+| `Nesting_IsLimitedInBothDirections` | 128 levels; deeper or cyclic data throws instead of overflowing the stack |
+| `Nesting_CountsDataStructsOnly` | Records inside data structs do not count, so C# and Rust stop at the same depth |
+| `KeysThatAreEqualInRust_AreAnError` (2 cases) | Map keys that differ in C# but are equal in Rust: an error, not a lost entry |
+| `InvalidText_IsAnErrorInBothDirections` | Unpaired surrogates and invalid UTF-8 are not replaced |
+| `ADictionaryThatGrowsWhileItIsCopied_IsAnError` | The count written is the count checked |
+| `MalformedBuffers_AreErrors_WithoutLargeAllocations` | Huge counts are rejected before anything is allocated; repeated map keys; bool and option bytes other than 0 / 1 |
+| `AStaleSchema_IsReported` | A record or enum whose schema symbol is missing fails when the library loads |
 
 ### TypeSurfaceTests (10)
 
@@ -378,7 +402,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-## Generator tests — `Taskferry.Generator.Tests` (60)
+## Generator tests — `Taskferry.Generator.Tests` (69)
 
 Snapshot-style tests over hand-written manifests; generated code is compiled with Roslyn.
 
@@ -405,13 +429,16 @@ Snapshot-style tests over hand-written manifests; generated code is compiled wit
 | `DuplicateType_ReportsTfy007` | TFY007 |
 | `SameNameInTwoNamespaces_ReportsTfy009_AndBindsNothingThatUsesIt` | B21: two records named alike in different namespaces report TFY009; neither they nor a record field, parameter or `vec<..>` return using the name is generated |
 | `SameNameAcrossKindsAndCrates_ReportsTfy009` | B21: an object in another crate and an enum with the same name |
-| `MalformedManifest_ReportsTfy001WithLocation` (9 cases) | Truncated / invalid JSON, wrong manifest version (versions other than 5 are rejected), missing fields |
+| `MalformedManifest_ReportsTfy001WithLocation` (9 cases) | Truncated / invalid JSON, wrong manifest version (versions other than 6 are rejected), missing fields |
 | `Callbacks_MapToActions_WithOneTrampolinePerShape` | `Callback<A>` to `Action<..>`; one trampoline and one argument struct per shape; `ThrowIfNull` before the first handle is allocated; no delegate call after `ProcessExit` (B23) |
 | `CallbackOfUnknownType_ReportsTfy006_AndEmitsNoTrampoline` | TFY006 for a callback argument that is not exported |
 | `StringArrays_AreSpansOrArrays_EncodedForTheCallOnly` | `ReadOnlySpan<string>` / `string[]` lowering |
 | `SyncShims_SkipZeroingTheOutcomeAndStackBuffers` | Sync methods and stream opens are `[SkipLocalsInit]` with an `Unsafe.SkipInit` outcome; async methods are not (H3) |
 | `TypesNamedFuncOrCallback_AreOrdinaryParameters` | A record `Func` and an enum `Callback` bind as value types next to `callback<..>` / `func<..>` (B27) |
 | `EnumsInRecordsAndSlices_AreBlittableMirrors` | Enum record fields and enum slices |
+| `DataStructs_AreRecords_WithOptionalOptionFields` | Data structs in every position compile; leaving out a required property does not |
+| `DataFieldsWithoutACSharpForm_AreReported` (4 cases) | TFY008, TFY006 and TFY002 for data struct fields |
+| `Visibility_AppliesToEveryGeneratedType` (3 cases), `UnknownVisibility_IsReported` | `TaskferryVisibility` |
 | `Objects_ReturnAndPassWrappers_AndAsyncConstructors` | Object returns (`option<..>` too), `ref<..>` parameters AddRef'd for the call, async constructors (`new` -> `CreateAsync`) |
 | `Objects_ByValue_AreReportedAsTfy008` | Objects by value, in `Option<T>` / slice parameters, callbacks, records and `Option<Vec<..>>` returns (TFY008) |
 | `Objects_StreamItemsOptionalParametersAndVecs` | Object stream items (plain, optional, `Vec`), `option<ref<T>>` parameters (null = handle 0, no AddRef), `vec<T>` object returns |
