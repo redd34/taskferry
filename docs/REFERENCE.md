@@ -91,8 +91,12 @@ Hit[] hits = await index.SearchAsync(new SearchOptions
 These nest, and a data struct may contain itself through `Vec` or a map (up to 128 levels). Data is **copied** through
 one buffer in both directions; for large blocks of numbers use a `Vec<T>` or a slice, which are not. Data structs
 cannot be record fields or callback arguments, and cannot hold exported objects. C# compares two such records by
-reference where a property is an array or a dictionary. Changing the fields changes a symbol in the native library, so
-bindings generated for other fields fail when the library loads instead of misreading data.
+reference where a property is an array or a dictionary. Changing the fields of a data struct or record, or the values of
+an enum, changes a symbol in the native library, so bindings generated for others fail when the library loads instead of
+misreading data.
+
+Copying never drops or replaces anything silently. A map whose keys are different in C# but equal in Rust (data structs
+that hold arrays), text with unpaired surrogates and a dictionary that changes during the call are errors.
 
 ## Callbacks
 

@@ -36,7 +36,7 @@ use syn::ext::IdentExt;
 use syn::LitStr;
 
 use crate::codegen_rust::{
-    data_symbol, free_symbol, function_symbol, layout_symbol, method_symbol,
+    free_symbol, function_symbol, layout_symbol, method_symbol, schema_symbol,
 };
 use crate::parser::{
     DataExport, EnumExport, ExportArgs, ImplExport, Kind, Method, RecordExport, StructExport,
@@ -195,7 +195,7 @@ pub fn signature_hash(m: &Method) -> String {
         params.join(","),
         m.ret.schema()
     );
-    format!("{:08x}", fnv1a(sig.as_bytes()) as u32)
+    hash8(&sig)
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -251,25 +251,20 @@ pub fn emit_record(export: &RecordExport, args: &ExportArgs) -> syn::Result<()> 
         })
         .collect();
     let json = format!(
-        r#"{{"kind":"record",{},"name":"{}","layout":"{}","fields":[{}],"doc":"{}"}}"#,
+        r#"{{"kind":"record",{},"name":"{}","layout":"{}","check":"{}","fields":[{}],"doc":"{}"}}"#,
         library_fields(args),
         name,
         layout_symbol(&export.name),
+        schema_symbol(&export.name, &export.schema()),
         fields.join(","),
         escape(&export.doc)
     );
     write_fragment(&type_stem(&name), &json, &export.name)
 }
 
-/// 8 hex digits over a data struct's fields: part of its check symbol, so bindings generated for
-/// other fields are reported instead of misreading the buffer.
-pub fn data_hash(export: &DataExport) -> String {
-    let fields: Vec<String> = export
-        .fields
-        .iter()
-        .map(|f| format!("{}:{}", f.name.unraw(), f.schema))
-        .collect();
-    format!("{:08x}", fnv1a(fields.join(",").as_bytes()) as u32)
+/// 8 hex digits, to tell a stale symbol from a current one.
+pub fn hash8(text: &str) -> String {
+    format!("{:08x}", fnv1a(text.as_bytes()) as u32)
 }
 
 pub fn emit_data(export: &DataExport, args: &ExportArgs) -> syn::Result<()> {
@@ -290,7 +285,7 @@ pub fn emit_data(export: &DataExport, args: &ExportArgs) -> syn::Result<()> {
         r#"{{"kind":"data",{},"name":"{}","check":"{}","fields":[{}],"doc":"{}"}}"#,
         library_fields(args),
         name,
-        data_symbol(export),
+        schema_symbol(&export.name, &export.schema()),
         fields.join(","),
         escape(&export.doc)
     );
@@ -313,9 +308,10 @@ pub fn emit_enum(export: &EnumExport, args: &ExportArgs) -> syn::Result<()> {
         })
         .collect();
     let json = format!(
-        r#"{{"kind":"enum",{},"name":"{}","repr":"{}","variants":[{}],"doc":"{}"}}"#,
+        r#"{{"kind":"enum",{},"name":"{}","check":"{}","repr":"{}","variants":[{}],"doc":"{}"}}"#,
         library_fields(args),
         name,
+        schema_symbol(&export.name, &export.schema()),
         export.repr,
         variants.join(","),
         escape(&export.doc)
@@ -675,6 +671,50 @@ mod tests {
             free_symbol(&other).to_string(),
             free_symbol(&export.name).to_string()
         );
+    }
+
+    /// Stale bindings are noticed also where size and offsets stay the same.
+    #[test]
+    fn schemas_cover_field_types_and_discriminants() {
+        let record = |item| crate::parser::parse_record(&item).unwrap().schema();
+        assert_eq!(
+            record(syn::parse_quote!(
+                #[repr(C)]
+                struct Point {
+                    x: u32,
+                    r#type: Shape,
+                }
+            )),
+            "x:u32,type:Shape"
+        );
+        let data = |item| crate::parser::parse_data(&item).unwrap().schema();
+        assert_eq!(
+            data(syn::parse_quote!(
+                struct Query {
+                    text: String,
+                    at: Option<Point>,
+                }
+            )),
+            "text:string,at:option<Point>"
+        );
+        let shape = |item| crate::parser::parse_enum(&item).unwrap().schema();
+        assert_eq!(
+            shape(syn::parse_quote!(
+                #[repr(u8)]
+                enum Shape {
+                    Circle = 1,
+                    Square = 4,
+                }
+            )),
+            "u8,Circle=1,Square=4"
+        );
+        let name = syn::parse_quote!(Point);
+        let symbol = schema_symbol(&name, "x:u32").to_string();
+        assert_eq!(
+            symbol,
+            format!("tfy_{}__Point__schema_{}", crate_name(), hash8("x:u32"))
+        );
+        assert_ne!(symbol, schema_symbol(&name, "x:f32").to_string());
     }
 
     #[test]

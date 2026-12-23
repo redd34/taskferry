@@ -179,6 +179,37 @@ pub struct DataField {
     pub doc: String,
 }
 
+impl RecordExport {
+    /// What bindings are generated from: `name:type` of every field.
+    pub fn schema(&self) -> String {
+        fields_schema(self.fields.iter().map(|f| (&f.name, f.ty.schema())))
+    }
+}
+
+impl DataExport {
+    pub fn schema(&self) -> String {
+        fields_schema(self.fields.iter().map(|f| (&f.name, f.schema.clone())))
+    }
+}
+
+impl EnumExport {
+    /// The integer type, then `name=value` of every variant.
+    pub fn schema(&self) -> String {
+        self.variants
+            .iter()
+            .fold(self.repr.to_string(), |schema, v| {
+                format!("{schema},{}={}", v.name.unraw(), v.value)
+            })
+    }
+}
+
+fn fields_schema<'a>(fields: impl Iterator<Item = (&'a Ident, String)>) -> String {
+    let fields: Vec<String> = fields
+        .map(|(name, ty)| format!("{}:{ty}", name.unraw()))
+        .collect();
+    fields.join(",")
+}
+
 /// `#[dotnet_export(data)]` struct, copied by value.
 pub struct DataExport {
     pub name: Ident,
@@ -369,7 +400,13 @@ pub fn parse_data(item: &ItemStruct) -> Result<DataExport> {
                 doc: doc(&f.attrs),
             })
         })
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    if fields.is_empty() {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "#[dotnet_export(data)] structs need at least one field",
+        ));
+    }
     Ok(DataExport {
         name: item.ident.clone(),
         fields,

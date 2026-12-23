@@ -139,9 +139,9 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 ## Status
 
 Last full pass of the `./scripts/verify.sh` steps: 2026-12-23, branch `release/0.2.0` (macOS arm64, rustc 1.100.1, .NET
-SDK 11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (76 unit tests, 1 of them an ignored child-process
+SDK 11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (77 unit tests, 1 of them an ignored child-process
 helper; 3 runtime integration tests; 1 trybuild harness with 42 compile-fail and 5 run-pass cases), the edition 2024
-fixture (`tests/edition2024`), `Taskferry.Tests` 138/138 on each of net8.0, net9.0, net10.0 and net11.0,
+fixture (`tests/edition2024`), `Taskferry.Tests` 145/145 on each of net8.0, net9.0, net10.0 and net11.0,
 `Taskferry.Generator.Tests` 69/69, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
 `./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri and ASan have not been
 run since data structs were added.

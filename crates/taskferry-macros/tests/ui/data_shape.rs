@@ -10,6 +10,9 @@ pub struct WithRepr {
 pub struct Tuple(u32);
 
 #[dotnet_export(data)]
+pub struct Empty {}
+
+#[dotnet_export(data)]
 pub struct Generic<T> {
     pub value: T,
 }

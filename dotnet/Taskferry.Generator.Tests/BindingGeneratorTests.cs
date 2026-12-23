@@ -31,13 +31,13 @@ public class BindingGeneratorTests
         $"\"crate\":\"{library}\",\"library\":\"{library}\",\"library_attr\":false,\"cdylib\":true,\"namespace\":\"{ns}\"";
 
     private static string Record(string name, string ns = "", params (string Name, string Type)[] fields) =>
-        $$"""{"kind":"record",{{Lib("demo", ns)}},"name":"{{name}}","layout":"tfy_demo__{{name}}__layout","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":"field <doc>"}"""))}}],"doc":"A record"}""";
+        $$"""{"kind":"record",{{Lib("demo", ns)}},"name":"{{name}}","layout":"tfy_demo__{{name}}__layout","check":"tfy_demo__{{name}}__schema_0123abcd","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":"field <doc>"}"""))}}],"doc":"A record"}""";
 
     private static string Enum(string name, string repr, string ns = "", params (string Name, string Value)[] variants) =>
-        $$"""{"kind":"enum",{{Lib("demo", ns)}},"name":"{{name}}","repr":"{{repr}}","variants":[{{string.Join(",", variants.Select(v => $$"""{"name":"{{v.Name}}","value":"{{v.Value}}","doc":""}"""))}}],"doc":""}""";
+        $$"""{"kind":"enum",{{Lib("demo", ns)}},"name":"{{name}}","check":"tfy_demo__{{name}}__schema_0123abcd","repr":"{{repr}}","variants":[{{string.Join(",", variants.Select(v => $$"""{"name":"{{v.Name}}","value":"{{v.Value}}","doc":""}"""))}}],"doc":""}""";
 
     private static string Data(string name, params (string Name, string Type)[] fields) =>
-        $$"""{"kind":"data",{{Lib("demo", "")}},"name":"{{name}}","check":"tfy_demo__{{name}}__data_0123abcd","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":""}"""))}}],"doc":"Some <data>"}""";
+        $$"""{"kind":"data",{{Lib("demo", "")}},"name":"{{name}}","check":"tfy_demo__{{name}}__schema_0123abcd","fields":[{{string.Join(",", fields.Select(f => $$"""{"name":"{{f.Name}}","type":"{{f.Type}}","doc":""}"""))}}],"doc":"Some <data>"}""";
 
     private static string Function(string method, string ns = "", string cls = "", string library = "demo") =>
         $$"""{"kind":"function",{{Lib(library, ns)}},"class":"{{cls}}","method":{{method}}}""";
@@ -772,7 +772,9 @@ public class BindingGeneratorTests
         AssertClean(r);
         // Decoded by the Rust future: the buffer has to outlive the native call.
         Assert.Contains("__tfy_ctx.Pin(__p_queries)", r.Source);
-        Assert.Contains("RustData.Check(library, \"tfy_demo__Query__data_0123abcd\", \"Demo.Query\");", r.Source);
+        // Also the types it holds, whose size and layout may not show a change.
+        foreach (string type in new[] { "Query", "Point", "Shape" })
+            Assert.Contains($"RustData.Check(library, \"tfy_demo__{type}__schema_0123abcd\", \"Demo.{type}\");", r.Source);
 
         var missing = Run(Manifest(DataShapes()), userCode: "class Use { object q = new Demo.Query { Text = \"a\" }; }");
         Assert.Contains(missing.CompileDiagnostics, d => d.Id == "CS9035"); // required member not set

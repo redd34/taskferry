@@ -8,10 +8,16 @@
   "description": "A NuGet package around a Rust crate, with a demo app and a GitHub Actions workflow that builds it for Linux, macOS and Windows.",
   "shortName": "taskferry-lib",
   "defaultName": "TaskferryLib1",
-  "sourceName": "TaskferryLib1",
   "preferNameDirectory": true,
   "tags": { "language": "C#", "type": "solution" },
   "symbols": {
+    "projectName": {
+      "type": "derived",
+      "valueSource": "name",
+      "valueTransform": "asIs",
+      "replaces": "TaskferryLib1",
+      "fileRename": "TaskferryLib1"
+    },
     "Framework": {
       "type": "parameter",
       "datatype": "choice",
@@ -39,6 +45,7 @@
     }
   },
   "forms": {
+    "asIs": { "identifier": "identity" },
     "crate": { "identifier": "chain", "steps": [ "splitWords", "nonWord", "leadingDigit", "lowerCaseInvariant" ] },
     "splitWords": { "identifier": "replace", "pattern": "([a-z0-9])([A-Z])", "replacement": "$1_$2" },
     "nonWord": { "identifier": "replace", "pattern": "[^A-Za-z0-9]+", "replacement": "_" },

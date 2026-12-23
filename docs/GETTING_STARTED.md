@@ -111,7 +111,7 @@ MSBuild properties you can set:
 | `TaskferryCargoTargetDir` | `<crate>/target` | Cargo target directory, e.g. a workspace's. Set it **instead of** `TaskferryCrate` if you run cargo yourself |
 | `TaskferryCargoArgs` | (none) | More `cargo build` arguments, e.g. `--locked --features simd` |
 | `TaskferryBuildCrate` | `true` | `false` uses what cargo already built |
-| `TaskferryCargoProfile` | `release` | Cargo profile directory holding the cdylib (`debug`, `release`, or `<triple>/release` when cross-compiling) |
+| `TaskferryCargoProfile` | `release` | Cargo profile directory holding the cdylib: `release`, `debug`, or `<triple>/release` for a target of your choice |
 | `TaskferryLibrary` | from the manifest | cdylib name(s), semicolon-separated; only their exports are bound |
 | `TaskferryNamespace` | PascalCase library name | C# namespace of the bindings (`#[dotnet_export(namespace = "..")]` overrides it per item) |
 | `TaskferryVisibility` | `public` | `internal` keeps the generated types out of your library's public API |

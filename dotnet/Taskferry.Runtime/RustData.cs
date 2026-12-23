@@ -45,7 +45,7 @@ public ref struct RustDataWriter
         return span;
     }
 
-    /// <summary>Called by generated code around the fields of a struct.</summary>
+    /// <summary>Called by generated code around the fields of a <c>#[dotnet_export(data)]</c> struct (not of a record).</summary>
     public void Enter()
     {
         if (++_depth > RustData.MaxDepth)
@@ -69,7 +69,7 @@ public ref struct RustDataReader(ReadOnlySpan<byte> bytes)
     private ReadOnlySpan<byte> _rest = bytes;
     private int _depth;
 
-    internal readonly bool AtEnd => _rest.IsEmpty;
+    internal readonly int Remaining => _rest.Length;
 
     internal ReadOnlySpan<byte> Take(int count)
     {
@@ -79,7 +79,7 @@ public ref struct RustDataReader(ReadOnlySpan<byte> bytes)
         return span;
     }
 
-    /// <summary>Called by generated code around the fields of a struct.</summary>
+    /// <summary>Called by generated code around the fields of a <c>#[dotnet_export(data)]</c> struct (not of a record).</summary>
     public void Enter()
     {
         if (++_depth > RustData.MaxDepth)
@@ -95,6 +95,9 @@ public static class RustData
 {
     /// <summary>Nesting allowed in either direction; same value as <c>MAX_DEPTH</c> in taskferry-core.</summary>
     public const int MaxDepth = 128;
+
+    /// <summary>Reports invalid text instead of replacing it: Rust does the same, and replacing could make two map keys equal.</summary>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>Encodes an argument into a pooled buffer.</summary>
     public static RustDataWriter Encode<T, TCodec>(T value) where TCodec : IRustData<T>
@@ -135,7 +138,7 @@ public static class RustData
         return writer.Bytes.ToArray();
     }
 
-    /// <summary>Checks that the library was built with the fields the bindings were generated for.</summary>
+    /// <summary>Checks that the library was built with the fields or enum values the bindings were generated for.</summary>
     public static void Check(RustLibrary library, string symbol, string type)
     {
         try
@@ -145,7 +148,7 @@ public static class RustData
         catch (EntryPointNotFoundException e)
         {
             throw new InvalidOperationException(
-                $"taskferry: the fields of '{type}' do not match the Rust struct in the loaded library. " +
+                $"taskferry: '{type}' does not match the Rust type in the loaded library. " +
                 "The bindings were generated from a manifest that does not match it; " +
                 "rebuild the Rust crate (cargo build) and then this project.", e);
         }
@@ -163,8 +166,12 @@ public static class RustData
     private static void WriteCount(ref RustDataWriter writer, int count) =>
         MemoryMarshal.Write(writer.Take(sizeof(uint)), (uint)count);
 
-    private static int ReadCount(ref RustDataReader reader) =>
-        checked((int)MemoryMarshal.Read<uint>(reader.Take(sizeof(uint))));
+    /// <summary>A number of items (or bytes) that follow. Each takes at least one byte, so a larger count is invalid.</summary>
+    private static int ReadCount(ref RustDataReader reader)
+    {
+        uint count = MemoryMarshal.Read<uint>(reader.Take(sizeof(uint)));
+        return count <= (uint)reader.Remaining ? (int)count : throw Mismatch();
+    }
 
     /// <summary>Integers, floats and enums.</summary>
     public readonly struct Blittable<T> : IRustData<T> where T : unmanaged
@@ -189,12 +196,23 @@ public static class RustData
         public static void Write(ref RustDataWriter writer, string value)
         {
             ArgumentNullException.ThrowIfNull(value);
-            int count = Encoding.UTF8.GetByteCount(value);
+            int count = StrictUtf8.GetByteCount(value);
             WriteCount(ref writer, count);
-            Encoding.UTF8.GetBytes(value, writer.Take(count));
+            StrictUtf8.GetBytes(value, writer.Take(count));
         }
 
-        public static string Read(ref RustDataReader reader) => Encoding.UTF8.GetString(reader.Take(ReadCount(ref reader)));
+        public static string Read(ref RustDataReader reader)
+        {
+            var bytes = reader.Take(ReadCount(ref reader));
+            try
+            {
+                return StrictUtf8.GetString(bytes);
+            }
+            catch (DecoderFallbackException e)
+            {
+                throw new InvalidDataException("taskferry: data returned by Rust holds a string that is not valid UTF-8", e);
+            }
+        }
     }
 
     /// <summary><c>Option&lt;T&gt;</c> of a value type.</summary>
@@ -254,7 +272,9 @@ public static class RustData
         public static T[] Read(ref RustDataReader reader)
         {
             int count = ReadCount(ref reader);
-            var bytes = reader.Take(checked(count * Unsafe.SizeOf<T>()));
+            long length = (long)count * Unsafe.SizeOf<T>();
+            if (length > reader.Remaining) throw Mismatch();
+            var bytes = reader.Take((int)length);
             var items = new T[count];
             bytes.CopyTo(MemoryMarshal.AsBytes(items.AsSpan()));
             return items;
@@ -270,15 +290,16 @@ public static class RustData
         public static void Write(ref RustDataWriter writer, IReadOnlyDictionary<TKey, TValue> value)
         {
             ArgumentNullException.ThrowIfNull(value);
-            WriteCount(ref writer, value.Count);
-            int written = 0;
+            // Read once: a concurrent dictionary may grow before it is enumerated.
+            int expected = value.Count, written = 0;
+            WriteCount(ref writer, expected);
             foreach (var (key, item) in value)
             {
                 TKeyCodec.Write(ref writer, key);
                 TValueCodec.Write(ref writer, item);
                 written++;
             }
-            if (written != value.Count) throw new InvalidOperationException("taskferry: a dictionary passed to Rust changed while it was copied");
+            if (written != expected) throw new InvalidOperationException("taskferry: a dictionary passed to Rust changed while it was copied");
         }
 
         public static IReadOnlyDictionary<TKey, TValue> Read(ref RustDataReader reader)
@@ -288,7 +309,8 @@ public static class RustData
             for (int i = 0; i < count; i++)
             {
                 var key = TKeyCodec.Read(ref reader);
-                map[key] = TValueCodec.Read(ref reader);
+                if (!map.TryAdd(key, TValueCodec.Read(ref reader)))
+                    throw new InvalidDataException("taskferry: a map returned by Rust has two keys that are equal in C#");
             }
             return map;
         }
@@ -305,7 +327,7 @@ public readonly unsafe struct RustDataConverter<T, TCodec> : IFfiConverter<FfiOw
             // SAFETY: Rust-owned buffer of Len bytes, valid until Free() below.
             var reader = new RustDataReader(new ReadOnlySpan<byte>((byte*)value.Ptr, checked((int)value.Len)));
             T result = TCodec.Read(ref reader);
-            return reader.AtEnd ? result : throw RustData.Mismatch();
+            return reader.Remaining == 0 ? result : throw RustData.Mismatch();
         }
         finally
         {

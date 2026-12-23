@@ -127,6 +127,7 @@ Done in `wave4-dotnet`:
   are in the README and [TESTING.md](TESTING.md).
 - **P6 — Native libraries in downstream packages.** `TaskferryPackRids` / `TaskferryNativeAsset` pack
   `runtimes/<rid>/native/` (docs/PACKAGING.md), and `dotnet new taskferry-lib` sets it up.
-  `check-templates.sh` runs the packed package without cargo. Its Linux arm64 builds (glibc, musl) ran in their
+  `check-templates.sh` runs the packed package without cargo, and checks with a stand-in for cargo that cross builds and
+  packs use the right target. Its Linux arm64 builds (glibc, musl) ran in their
   containers. The template's GitHub Actions workflow has not been run on GitHub yet.
 - **P7 — `cargo fmt --check`.** Resolved: the workspace is formatted (`cargo fmt --all --check` passes).

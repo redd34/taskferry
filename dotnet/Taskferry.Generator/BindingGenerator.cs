@@ -75,7 +75,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         "'{0}' maps to the C# type '{1}', which is already generated; rename it in Rust or move it with #[dotnet_export(namespace = \"..\")]",
         "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
-    internal static readonly DiagnosticDescriptor UnsupportedObjectUse = new(
+    internal static readonly DiagnosticDescriptor UnsupportedTypeUse = new(
         "TFY008", "Exported type used where it is not supported",
         "'{0}' is not bound: {1}",
         "Taskferry", DiagnosticSeverity.Error, isEnabledByDefault: true);
@@ -95,7 +95,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
     }
 
     /// <summary>An exported object (opaque struct) where only records / enums / primitives work.</summary>
-    private sealed class UnsupportedObjectException(string reason) : Exception(reason);
+    private sealed class UnsupportedTypeException(string reason) : Exception(reason);
 
     /// <summary>Members of <c>object</c>: a generated member with one of these names would hide it.</summary>
     private static readonly HashSet<string> ObjectMembers = new(StringComparer.Ordinal)
@@ -276,6 +276,8 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
             var native = new StringBuilder();
             var layoutChecks = new StringBuilder();
+            void SchemaCheck(Dictionary<string, object?> type, string ns) =>
+                layoutChecks.Append($"        {Rt}RustData.Check(library, \"{Str(type, "check")}\", \"{ns}.{Str(type, "name")}\");\n");
             // Callback trampolines already emitted into the native class, by shape.
             var callbackShapes = new HashSet<string>(StringComparer.Ordinal);
             foreach (var s in structs.Where(library.Contains).Where(Bound))
@@ -336,6 +338,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 {
                     AddSource(spc, $"{ns}.{name}.g.cs", $"{Header}\n{source}");
                     layoutChecks.Append($"        {Rt}RecordLayout.Check(library, \"{Str(r, "layout")}\", \"{ns}.{name}\", global::{ns}.{name}.__TaskferryLayout());\n");
+                    SchemaCheck(r, ns);
                 }
             }
 
@@ -346,7 +349,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 if (EmitData(spc, location, data, ns, access, types) is { } source)
                 {
                     AddSource(spc, $"{ns}.{name}.g.cs", $"{Header}\n{source}");
-                    layoutChecks.Append($"        {Rt}RustData.Check(library, \"{Str(data, "check")}\", \"{ns}.{name}\");\n");
+                    SchemaCheck(data, ns);
                 }
             }
 
@@ -355,6 +358,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 string name = Str(e, "name"), ns = NamespaceOf(e);
                 if (!Claim(ns, name, name)) continue;
                 AddSource(spc, $"{ns}.{name}.g.cs", $"{Header}\n{EmitEnum(e, ns, access)}");
+                SchemaCheck(e, ns);
             }
 
             // Free functions: one static class per (namespace, class).
@@ -406,6 +410,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     {
                         var library = {{Rt}}RustLibrary.Load("{{library.Key}}", typeof({{Native}}).Assembly);
                         // Record mirrors must match the Rust layout exactly, or every call passing one corrupts memory.
+                        // The schema checks also catch a changed field type or enum value of the same size.
                 {{layoutChecks}}        return library;
                     }
 
@@ -467,9 +472,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 if (!IsAmbiguous(e.Type, types)) spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, rust, e.Type));
                 continue;
             }
-            catch (UnsupportedObjectException e)
+            catch (UnsupportedTypeException e)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedObjectUse, location, rust, e.Message));
+                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedTypeUse, location, rust, e.Message));
                 continue;
             }
             body.Append(sb);
@@ -519,12 +524,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 if (!IsAmbiguous(e.Type, types)) spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
                 return null;
             }
-            catch (UnsupportedObjectException e)
+            catch (UnsupportedTypeException e)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedObjectUse, location, $"{name}.{rust}", e.Message));
+                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedTypeUse, location, $"{name}.{rust}", e.Message));
                 return null;
             }
-            string codec = Data(Str(f, "type"), types).Codec;
+            string codec = ResolveDataType(Str(f, "type"), types).Codec;
             dataWrite.Append($"            {codec}.Write(ref writer, value.{prop});\n");
             dataRead.Add($"{codec}.Read(ref reader)");
             string storage = isBool ? "byte" : type;
@@ -577,18 +582,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                     return new nuint[] { {{string.Join(", ", offsets)}} };
                 }
 
-                /// <summary>Copies the fields to and from Rust inside a <c>#[dotnet_export(data)]</c> struct.</summary>
-                internal readonly struct __TaskferryData : {{Rt}}IRustData<{{self}}>
-                {
-                    public static void Write(ref {{Rt}}RustDataWriter writer, {{self}} value)
-                    {
-            {{dataWrite}}        }
-
-                    // Arguments are evaluated left to right, i.e. in declaration order.
-                    public static {{self}} Read(ref {{Rt}}RustDataReader reader) =>
-                        new({{string.Join(", ", dataRead)}});
-                }
-            }
+            {{EmitCodec(self, dataWrite, $"new({string.Join(", ", dataRead)})", isData: false)}}            }
 
             """;
     }
@@ -606,7 +600,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         var props = new HashSet<string> { name };
         var properties = new List<string>();
         var write = new StringBuilder();
-        var read = new StringBuilder();
+        var read = new List<string>();
         foreach (var f in Objects(d["fields"]))
         {
             string rust = Str(f, "name"), prop = Pascal(rust);
@@ -619,16 +613,16 @@ public sealed class BindingGenerator : IIncrementalGenerator
             DataType type;
             try
             {
-                type = Data(Str(f, "type"), types);
+                type = ResolveDataType(Str(f, "type"), types);
             }
             catch (UnknownTypeException e)
             {
                 if (!IsAmbiguous(e.Type, types)) spc.ReportDiagnostic(Diagnostic.Create(UnknownType, location, $"{name}.{rust}", e.Type));
                 return null;
             }
-            catch (UnsupportedObjectException e)
+            catch (UnsupportedTypeException e)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedObjectUse, location, $"{name}.{rust}", e.Message));
+                spc.ReportDiagnostic(Diagnostic.Create(UnsupportedTypeUse, location, $"{name}.{rust}", e.Message));
                 return null;
             }
             // An `Option` field may be left out; every other field has to be set.
@@ -636,7 +630,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             string value = $"value.{prop}";
             if (type.IsReference && !type.IsOption) value += $" ?? throw new global::System.ArgumentException(\"{name}.{prop} is null\")";
             write.Append($"            {type.Codec}.Write(ref writer, {value});\n");
-            read.Append($"                {prop} = {type.Codec}.Read(ref reader),\n");
+            read.Add($"{prop} = {type.Codec}.Read(ref reader)");
         }
         return $$"""
             namespace {{ns}};
@@ -644,27 +638,35 @@ public sealed class BindingGenerator : IIncrementalGenerator
             {{Doc(Str(d, "doc"), "")}}{{access}} sealed partial record {{name}}
             {
             {{string.Join("\n", properties)}}
-                /// <summary>Copies the fields, in declaration order, to and from Rust.</summary>
+            {{EmitCodec(self, write, $"new {self} {{ {string.Join(", ", read)} }}", isData: true)}}            }
+
+            """;
+    }
+
+    /// <summary>
+    /// The nested codec of a data struct or record. <paramref name="read"/> constructs the value; C# evaluates its
+    /// arguments or initializers left to right, i.e. in declaration order. Only data structs can contain themselves, so only
+    /// they count towards the nesting limit; the macro applies the same rule (<c>data_impl</c> in codegen_rust.rs).
+    /// </summary>
+    private static string EmitCodec(string self, StringBuilder write, string read, bool isData)
+    {
+        string check = isData ? "            global::System.ArgumentNullException.ThrowIfNull(value);\n" : "";
+        string enter(string buffer) => isData ? $"            {buffer}.Enter();\n" : "";
+        string leave(string buffer) => isData ? $"            {buffer}.Leave();\n" : "";
+        return $$"""
+                /// <summary>Copies the fields to and from Rust inside a <c>#[dotnet_export(data)]</c> struct.</summary>
                 internal readonly struct __TaskferryData : {{Rt}}IRustData<{{self}}>
                 {
                     public static void Write(ref {{Rt}}RustDataWriter writer, {{self}} value)
                     {
-                        global::System.ArgumentNullException.ThrowIfNull(value);
-                        writer.Enter();
-            {{write}}            writer.Leave();
-                    }
+            {{check}}{{enter("writer")}}{{write}}{{leave("writer")}}        }
 
                     public static {{self}} Read(ref {{Rt}}RustDataReader reader)
                     {
-                        reader.Enter();
-                        var value = new {{self}}
-                        {
-            {{read}}            };
-                        reader.Leave();
-                        return value;
+            {{enter("reader")}}            {{self}} value = {{read}};
+            {{leave("reader")}}            return value;
                     }
                 }
-            }
 
             """;
     }
@@ -680,37 +682,38 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     private const string Codecs = Rt + "RustData.";
 
-    private static DataType Data(string type, Dictionary<string, NamedType> types)
+    /// <summary>The C# type and codec for a manifest type inside a data struct, e.g. <c>option&lt;vec&lt;string&gt;&gt;</c>.</summary>
+    private static DataType ResolveDataType(string schema, Dictionary<string, NamedType> namedTypes)
     {
-        if (type == "bool") return new("bool", $"{Codecs}Bool", false);
-        if (type == "string") return new("string", $"{Codecs}Utf8", true);
-        if (BlittableData(type, types) is { } blittable) return new(blittable, $"{Codecs}Blittable<{blittable}>", false);
-        if (OptionInner(type) is { } inner)
+        if (schema == "bool") return new("bool", $"{Codecs}Bool", false);
+        if (schema == "string") return new("string", $"{Codecs}Utf8", true);
+        if (BlittableData(schema, namedTypes) is { } blittable) return new(blittable, $"{Codecs}Blittable<{blittable}>", false);
+        if (OptionInner(schema) is { } inner)
         {
-            var item = Data(inner, types);
+            var item = ResolveDataType(inner, namedTypes);
             string codec = item.IsReference ? "NullableReference" : "NullableValue";
             return new($"{item.Managed}?", $"{Codecs}{codec}<{item.Managed}, {item.Codec}>", item.IsReference, isOption: true);
         }
-        if (Generic(type, "vec") is { } element)
+        if (Generic(schema, "vec") is { } element)
         {
-            if (BlittableData(element, types) is { } e) return new($"{e}[]", $"{Codecs}BlittableList<{e}>", true);
-            var item = Data(element, types);
+            if (BlittableData(element, namedTypes) is { } e) return new($"{e}[]", $"{Codecs}BlittableList<{e}>", true);
+            var item = ResolveDataType(element, namedTypes);
             return new($"{item.Managed}[]", $"{Codecs}List<{item.Managed}, {item.Codec}>", true);
         }
-        if (Generic(type, "map") is { } pair)
+        if (Generic(schema, "map") is { } pair)
         {
             // Keys are never generic, so the first comma ends the key.
             int comma = pair.IndexOf(',');
-            if (comma < 0) throw new ManifestException($"'{type}' has no value type");
-            var key = Data(pair.Substring(0, comma), types);
-            var value = Data(pair.Substring(comma + 1), types);
+            if (comma < 0) throw new ManifestException($"'{schema}' has no value type");
+            var key = ResolveDataType(pair.Substring(0, comma), namedTypes);
+            var value = ResolveDataType(pair.Substring(comma + 1), namedTypes);
             return new($"global::System.Collections.Generic.IReadOnlyDictionary<{key.Managed}, {value.Managed}>",
                 $"{Codecs}Map<{key.Managed}, {value.Managed}, {key.Codec}, {value.Codec}>", true);
         }
-        if (types.TryGetValue(type, out var t) && t.Kind is "data" or "record")
+        if (namedTypes.TryGetValue(schema, out var t) && t.Kind is "data" or "record")
             return new(t!.FullName, $"{t.FullName}.__TaskferryData", t.Kind == "data");
-        ValueType(type, types); // throws: unknown, ambiguous or an object
-        throw new UnknownTypeException(type);
+        ValueType(schema, namedTypes); // throws: unknown, ambiguous or an object
+        throw new UnknownTypeException(schema);
     }
 
     /// <summary>A primitive or enum: one block of bytes that is the same on both sides.</summary>
@@ -1085,9 +1088,9 @@ public sealed class BindingGenerator : IIncrementalGenerator
         PrimOrNull(type) ?? (types.TryGetValue(type, out var t) ? t.Kind switch
         {
             "record" or "enum" => t.FullName,
-            "struct" => throw new UnsupportedObjectException(
+            "struct" => throw new UnsupportedTypeException(
                 $"'{type}' is an exported object, which is passed as &T / Arc<T> / Option<&T> / Option<Arc<T>> and returned as T / Arc<T> / Option<Arc<T>> / Vec<Arc<T>> (also as stream items), never by value as a parameter, slice element, record field or callback argument"),
-            "data" => throw new UnsupportedObjectException(
+            "data" => throw new UnsupportedTypeException(
                 $"'{type}' is a #[dotnet_export(data)] struct, which cannot be a record field or callback argument; make the record a data struct too"),
             _ => throw new UnknownTypeException(type),
         } : throw new UnknownTypeException(type));
@@ -1102,7 +1105,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
     /// <summary>A returned data struct or <c>Vec</c> of them, else null.</summary>
     private static DataType? DataResult(string type, Dictionary<string, NamedType> types) =>
-        DataClass(type, types) != null || DataClass(Generic(type, "vec") ?? "", types) != null ? Data(type, types) : null;
+        DataClass(type, types) != null || DataClass(Generic(type, "vec") ?? "", types) != null ? ResolveDataType(type, types) : null;
 
     private const string MemoryOwner = "global::System.Buffers.IMemoryOwner";
 
@@ -1172,7 +1175,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
         }
         else if (DataResult(inner, types) is not null)
         {
-            var optional = Data($"option<{inner}>", types);
+            var optional = ResolveDataType($"option<{inner}>", types);
             decls.Add($"{optional.Managed} {n}");
             // Encoded with its has-value byte, which is passed separately.
             pres.Add($"using var {local} = {Codecs}Encode<{optional.Managed}, {optional.Codec}>({n});");

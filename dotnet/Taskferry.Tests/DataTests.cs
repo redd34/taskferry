@@ -1,3 +1,4 @@
+using System.Collections;
 using Taskferry.Runtime;
 using TaskferryExample;
 using Xunit;
@@ -129,5 +130,110 @@ public class DataTests
         self[0] = F("loop", self);
         Assert.Throws<ArgumentException>(() => TaskferryExampleFunctions.EchoOptionalFilter(self[0]));
         Assert.Throws<InvalidDataException>(() => TaskferryExampleFunctions.NestedFilter(RustData.MaxDepth + 1));
+    }
+
+    /// <summary>Records inside data structs do not count, so both sides stop at the same depth.</summary>
+    [Fact]
+    public void Nesting_CountsDataStructsOnly()
+    {
+        static TreeNode Nest(int depth) => Enumerable.Range(1, depth - 1).Aggregate(
+            new TreeNode { At = new Point(1, 2), Children = [] }, (child, _) => new TreeNode { At = new Point(3, 4), Children = [child] });
+
+        Assert.Equal(new Point(3, 4), TaskferryExampleFunctions.EchoTree(Nest(RustData.MaxDepth)).At);
+        Assert.Throws<ArgumentException>(() => TaskferryExampleFunctions.EchoTree(Nest(RustData.MaxDepth + 1)));
+    }
+
+    /// <summary>Two C# keys that Rust considers equal: an error, not a lost entry.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void KeysThatAreEqualInRust_AreAnError(bool hashed)
+    {
+        static Dictionary<TermKey, uint> Map(params uint[][] keys) =>
+            keys.Select((terms, i) => (terms, i)).ToDictionary(k => new TermKey { Terms = k.terms }, k => (uint)k.i);
+        static TermCounts Counts(bool hashed, Dictionary<TermKey, uint> map) =>
+            new() { Hashed = hashed ? map : Map(), Sorted = hashed ? Map() : map };
+
+        var got = TaskferryExampleFunctions.EchoTermCounts(Counts(hashed, Map([1], [1, 2])));
+        Assert.Equal(2, (hashed ? got.Hashed : got.Sorted).Count);
+
+        var e = Assert.Throws<RustFfiException>(() => TaskferryExampleFunctions.EchoTermCounts(Counts(hashed, Map([1, 2], [1, 2]))));
+        Assert.Contains("the same key twice", e.Message);
+    }
+
+    [Fact]
+    public void InvalidText_IsAnErrorInBothDirections()
+    {
+        // Replacing the unpaired surrogates would make these keys equal.
+        var headers = new Dictionary<string, string> { ["\uD800"] = "a", ["\uD801"] = "b" };
+        Assert.ThrowsAny<ArgumentException>(() => TaskferryExampleFunctions.EchoOptions(Full() with { Headers = headers }));
+        Assert.Throws<InvalidDataException>(() => Read<string, RustData.Utf8>([.. Count(1), 0xFF]));
+    }
+
+    [Fact]
+    public void ADictionaryThatGrowsWhileItIsCopied_IsAnError() =>
+        Assert.Throws<InvalidOperationException>(() => TaskferryExampleFunctions.EchoOptions(Full() with { Headers = new GrowingDictionary() }));
+
+    /// <summary>Counts and maps from a buffer that does not match the bindings.</summary>
+    [Fact]
+    public void MalformedBuffers_AreErrors_WithoutLargeAllocations()
+    {
+        byte[] huge = Count(100_000_000), tooLarge = Count(uint.MaxValue);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        foreach (byte[] bytes in new[] { huge, tooLarge })
+        {
+            Assert.Throws<InvalidDataException>(() => Read<string[], RustData.List<string, RustData.Utf8>>(bytes));
+            Assert.Throws<InvalidDataException>(() => Read<long[], RustData.BlittableList<long>>(bytes));
+            Assert.Throws<InvalidDataException>(() => Read<string, RustData.Utf8>(bytes));
+            Assert.Throws<InvalidDataException>(() =>
+                Read<IReadOnlyDictionary<byte, bool>, RustData.Map<byte, bool, RustData.Blittable<byte>, RustData.Bool>>(bytes));
+        }
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1_000_000);
+
+        Assert.Throws<InvalidDataException>(() =>
+            Read<IReadOnlyDictionary<byte, bool>, RustData.Map<byte, bool, RustData.Blittable<byte>, RustData.Bool>>([.. Count(2), 7, 1, 7, 0]));
+    }
+
+    /// <summary>Bindings generated for other fields or enum values, although the layout may be the same.</summary>
+    [Fact]
+    public void AStaleSchema_IsReported()
+    {
+        var e = Assert.Throws<InvalidOperationException>(() =>
+            RustData.Check(NativeMethods.Library, "tfy_taskferry_example__Point__schema_00000000", "Point"));
+        Assert.Contains("'Point' does not match", e.Message);
+    }
+
+    private static byte[] Count(uint count) => BitConverter.GetBytes(count);
+
+    private static T Read<T, TCodec>(byte[] bytes) where TCodec : IRustData<T>
+    {
+        var reader = new RustDataReader(bytes);
+        return TCodec.Read(ref reader);
+    }
+
+    /// <summary>Reports one entry, then two, like a concurrent dictionary that grows between the calls.</summary>
+    private sealed class GrowingDictionary : IReadOnlyDictionary<string, string>
+    {
+        private int _reads;
+
+        public int Count => _reads++ == 0 ? 1 : 2;
+
+        public IEnumerator<KeyValuePair<string, string>> GetEnumerator()
+        {
+            yield return new("a", "1");
+            yield return new("b", "2");
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public IEnumerable<string> Keys => ["a", "b"];
+
+        public IEnumerable<string> Values => ["1", "2"];
+
+        public string this[string key] => throw new NotSupportedException();
+
+        public bool ContainsKey(string key) => throw new NotSupportedException();
+
+        public bool TryGetValue(string key, out string value) => throw new NotSupportedException();
     }
 }

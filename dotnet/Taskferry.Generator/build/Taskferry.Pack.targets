@@ -13,7 +13,8 @@
       - TaskferryPackCargoProfile defaults to release. It is separate from TaskferryCargoProfile, which a build of
         cross-compiled output sets to <triple>/release to find the manifest and the library it copies to the output.
       - TaskferryLibrary must name a single cdylib here.
-      - Known RIDs are mapped below; for any other RID use a TaskferryNativeAsset item.
+      - Known RIDs are mapped in Taskferry.Generator.targets; for any other RID use a TaskferryNativeAsset item.
+      - With TaskferryCrate, the RID this build runs cargo for is packed from where that build put it.
     See docs/PACKAGING.md for a multi-RID CI recipe.
 
     `dotnet pack` fails with TASKFERRY003 if a listed file does not exist.
@@ -21,19 +22,6 @@
   <PropertyGroup>
     <TaskferryPackCargoProfile Condition="'$(TaskferryPackCargoProfile)' == ''">release</TaskferryPackCargoProfile>
   </PropertyGroup>
-
-  <ItemGroup Condition="'$(TaskferryPackRids)' != '' And '$(TaskferryCargoTargetDir)' != ''">
-    <_TaskferryPackRid Include="$(TaskferryPackRids)" />
-    <_TaskferryPackRid Update="linux-x64" RuntimeIdentifier="linux-x64" Triple="x86_64-unknown-linux-gnu" Prefix="lib" Suffix=".so" />
-    <_TaskferryPackRid Update="linux-arm64" RuntimeIdentifier="linux-arm64" Triple="aarch64-unknown-linux-gnu" Prefix="lib" Suffix=".so" />
-    <_TaskferryPackRid Update="linux-musl-x64" RuntimeIdentifier="linux-musl-x64" Triple="x86_64-unknown-linux-musl" Prefix="lib" Suffix=".so" />
-    <_TaskferryPackRid Update="linux-musl-arm64" RuntimeIdentifier="linux-musl-arm64" Triple="aarch64-unknown-linux-musl" Prefix="lib" Suffix=".so" />
-    <_TaskferryPackRid Update="osx-x64" RuntimeIdentifier="osx-x64" Triple="x86_64-apple-darwin" Prefix="lib" Suffix=".dylib" />
-    <_TaskferryPackRid Update="osx-arm64" RuntimeIdentifier="osx-arm64" Triple="aarch64-apple-darwin" Prefix="lib" Suffix=".dylib" />
-    <_TaskferryPackRid Update="win-x64" RuntimeIdentifier="win-x64" Triple="x86_64-pc-windows-msvc" Prefix="" Suffix=".dll" />
-    <_TaskferryPackRid Update="win-arm64" RuntimeIdentifier="win-arm64" Triple="aarch64-pc-windows-msvc" Prefix="" Suffix=".dll" />
-    <_TaskferryPackRid Update="win-x86" RuntimeIdentifier="win-x86" Triple="i686-pc-windows-msvc" Prefix="" Suffix=".dll" />
-  </ItemGroup>
 
   <!--
     Added from an inner (per target framework) build, because the outer build of a multi-targeted project does
@@ -45,14 +33,25 @@
   </PropertyGroup>
 
   <Target Name="TaskferryPackNativeAssets" DependsOnTargets="_TaskferryResolve"
-          Condition="('@(TaskferryNativeAsset)' != '' Or '@(_TaskferryPackRid)' != '') And ('$(TargetFrameworks)' == '' Or '$(TargetFramework)' == '$(_TaskferryFirstTfm)')">
+          Condition="('@(TaskferryNativeAsset)' != '' Or ('$(TaskferryPackRids)' != '' And '$(TaskferryCargoTargetDir)' != '')) And ('$(TargetFrameworks)' == '' Or '$(TargetFramework)' == '$(_TaskferryFirstTfm)')">
     <!-- Built here, not at evaluation: TaskferryLibrary may default from the manifest in _TaskferryResolve. -->
-    <ItemGroup>
-      <!-- With TaskferryCrate, this build has just built the SDK's own platform, without a target triple. -->
-      <_TaskferryBuiltRid Include="@(_TaskferryPackRid)" Condition="'$(TaskferryBuildCrate)' == 'true' And '%(Identity)' == '$(NETCoreSdkPortableRuntimeIdentifier)' And '$(RuntimeIdentifier)' == ''" />
-      <_TaskferryPackRid Remove="@(_TaskferryBuiltRid)" />
-      <TaskferryNativeAsset Include="@(_TaskferryBuiltRid->'$(_TaskferryNativeDir)%(Prefix)$(TaskferryLibrary)%(Suffix)')" />
-      <TaskferryNativeAsset Include="@(_TaskferryPackRid->'$(_TaskferryTargetDir)%(Triple)/$(TaskferryPackCargoProfile)/%(Prefix)$(TaskferryLibrary)%(Suffix)')" />
+    <PropertyGroup Condition="'$(TaskferryCrate)' != '' And '$(TaskferryBuildCrate)' == 'true'">
+      <!-- What this build has just run cargo for: the platform of the target triple, else the SDK's own. -->
+      <_TaskferryBuiltRid>$(NETCoreSdkPortableRuntimeIdentifier)</_TaskferryBuiltRid>
+      <_TaskferryBuiltRid Condition="'$(_TaskferryTriple)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_TaskferryRids)', ';([^;=]+)=$(_TaskferryTriple);').Groups[1].Value)</_TaskferryBuiltRid>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(TaskferryCargoTargetDir)' != ''">
+      <_TaskferryPackRid Include="$(TaskferryPackRids)" />
+      <_TaskferryPackRid>
+        <Dir>$(_TaskferryTargetDir)$([System.Text.RegularExpressions.Regex]::Match('$(_TaskferryRids)', ';%(Identity)=([^;]+);').Groups[1].Value)/$(TaskferryPackCargoProfile)/</Dir>
+        <RuntimeIdentifier Condition="$(_TaskferryRids.Contains(';%(Identity)='))">%(Identity)</RuntimeIdentifier>
+        <Prefix>lib</Prefix>
+        <Suffix>.so</Suffix>
+      </_TaskferryPackRid>
+      <_TaskferryPackRid Condition="'%(Identity)' == '$(_TaskferryBuiltRid)'" Dir="$(_TaskferryNativeDir)" RuntimeIdentifier="%(Identity)" />
+      <_TaskferryPackRid Condition="$([System.String]::Copy('%(Identity)').StartsWith('osx'))" Suffix=".dylib" />
+      <_TaskferryPackRid Condition="$([System.String]::Copy('%(Identity)').StartsWith('win'))" Prefix="" Suffix=".dll" />
+      <TaskferryNativeAsset Include="@(_TaskferryPackRid->'%(Dir)%(Prefix)$(TaskferryLibrary)%(Suffix)')" />
     </ItemGroup>
     <Error Condition="'%(TaskferryNativeAsset.RuntimeIdentifier)' == ''"
            Code="TASKFERRY003"

@@ -38,7 +38,7 @@ Only with `TaskferryPackRids` or `TaskferryNativeAsset` items (see [PACKAGING.md
 does not exist, or a RID is not one `TaskferryPackRids` knows. Build that target, or list the file explicitly with
 a `RuntimeIdentifier`.
 
-### TASKFERRY004, 005, 006: building the crate failed
+### TASKFERRY004, 005, 006, 007: building the crate failed
 
 Only with `TaskferryCrate`:
 
@@ -47,6 +47,8 @@ Only with `TaskferryCrate`:
   `TaskferryCargo` to the executable.
 - **TASKFERRY006**: `cargo build` failed; its output is in the message. For a `RuntimeIdentifier` other than your own
   platform's, cargo needs that target (`rustup target add <triple>`) and a linker for it.
+- **TASKFERRY007**: the `RuntimeIdentifier` is not one of the platforms in [PACKAGING.md](PACKAGING.md). Set
+  `TaskferryCargoProfile` to `<triple>/release` with the cargo target you want.
 
 ### TFY001: invalid taskferry manifest
 

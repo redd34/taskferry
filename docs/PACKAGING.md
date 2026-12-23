@@ -57,6 +57,9 @@ taskferry-specific runs in their builds.
 Related properties:
 
 - `TaskferryPackCargoProfile` (default `release`): the profile directory under each `<triple>/`.
+- With `TaskferryCrate`, `dotnet pack` runs cargo for one platform: the triple in `TaskferryCargoProfile` if there is one,
+  else the `RuntimeIdentifier`, else the machine's own. That library is packed from where cargo put it; the others must
+  already be in `<triple>/release/`.
 - `TaskferryLibrary` must name exactly one cdylib when `TaskferryPackRids` is used.
 
 For other layouts or RIDs, list the files yourself (this works with or without `TaskferryPackRids`):

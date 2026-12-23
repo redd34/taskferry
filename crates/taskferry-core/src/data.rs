@@ -9,6 +9,10 @@
 //! * `Vec<T>`, maps: `u32` item count, then the items (a map's as key, value)
 //! * `Option<T>`: one byte, 0 or 1, then the value if 1
 //! * structs: their fields in declaration order
+//!
+//! No value is empty (a struct has at least one field), so a count larger than the number of bytes left is
+//! invalid. `#[dotnet_export(data)]` structs count towards the nesting limit; records do not, as they cannot
+//! contain themselves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hash};
@@ -38,12 +42,7 @@ pub trait FfiData: Sized {
     }
     #[doc(hidden)]
     fn decode_items(count: usize, input: &mut DataReader<'_>) -> RustResult<Vec<Self>> {
-        // An item may take no bytes, but a count larger than the input is never worth reserving.
-        let mut items = Vec::with_capacity(count.min(input.bytes.len()));
-        for _ in 0..count {
-            items.push(Self::decode(input)?);
-        }
-        Ok(items)
+        (0..count).map(|_| Self::decode(input)).collect()
     }
 }
 
@@ -55,10 +54,7 @@ pub struct DataReader<'a> {
 
 impl<'a> DataReader<'a> {
     fn take(&mut self, len: usize) -> RustResult<&'a [u8]> {
-        let (head, tail) = self
-            .bytes
-            .split_at_checked(len)
-            .ok_or_else(|| invalid("it ends too early"))?;
+        let (head, tail) = self.bytes.split_at_checked(len).ok_or_else(ends_early)?;
         self.bytes = tail;
         Ok(head)
     }
@@ -69,11 +65,16 @@ impl<'a> DataReader<'a> {
         Ok(out)
     }
 
+    /// A number of items (or bytes) that follow, each at least one byte long.
     fn count(&mut self) -> RustResult<usize> {
-        Ok(u32::from_ne_bytes(self.array()?) as usize)
+        let count = u32::from_ne_bytes(self.array()?) as usize;
+        if count > self.bytes.len() {
+            return Err(ends_early());
+        }
+        Ok(count)
     }
 
-    /// Decodes the fields of a struct (called by generated code).
+    /// Decodes the fields of a `#[dotnet_export(data)]` struct (called by generated code).
     #[doc(hidden)]
     pub fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> RustResult<T>) -> RustResult<T> {
         if self.depth == MAX_DEPTH {
@@ -84,6 +85,10 @@ impl<'a> DataReader<'a> {
         self.depth -= 1;
         value
     }
+}
+
+fn ends_early() -> RustError {
+    invalid("it ends too early")
 }
 
 fn invalid(reason: &str) -> RustError {
@@ -213,12 +218,18 @@ fn encode_map<'a, K: FfiData + 'a, V: FfiData + 'a>(
     }
 }
 
-fn decode_map<K: FfiData, V: FfiData, M: FromIterator<(K, V)>>(
+/// `insert` returns the value that was there before, as the maps' own `insert` does. .NET may consider
+/// keys different that are equal in Rust (records that hold arrays); neither entry may be lost.
+fn decode_map<K: FfiData, V: FfiData>(
     input: &mut DataReader<'_>,
-) -> RustResult<M> {
-    (0..input.count()?)
-        .map(|_| Ok((K::decode(input)?, V::decode(input)?)))
-        .collect()
+    mut insert: impl FnMut(K, V) -> Option<V>,
+) -> RustResult<()> {
+    for _ in 0..input.count()? {
+        if insert(K::decode(input)?, V::decode(input)?).is_some() {
+            return Err(invalid("a map has the same key twice"));
+        }
+    }
+    Ok(())
 }
 
 impl<K: FfiData + Eq + Hash, V: FfiData, S: BuildHasher + Default> FfiData for HashMap<K, V, S> {
@@ -226,7 +237,9 @@ impl<K: FfiData + Eq + Hash, V: FfiData, S: BuildHasher + Default> FfiData for H
         encode_map(self.iter(), out);
     }
     fn decode(input: &mut DataReader<'_>) -> RustResult<Self> {
-        decode_map(input)
+        let mut map = Self::default();
+        decode_map(input, |key, value| map.insert(key, value))?;
+        Ok(map)
     }
 }
 
@@ -235,7 +248,9 @@ impl<K: FfiData + Ord, V: FfiData> FfiData for BTreeMap<K, V> {
         encode_map(self.iter(), out);
     }
     fn decode(input: &mut DataReader<'_>) -> RustResult<Self> {
-        decode_map(input)
+        let mut map = Self::default();
+        decode_map(input, |key, value| map.insert(key, value))?;
+        Ok(map)
     }
 }
 
@@ -325,6 +340,7 @@ mod tests {
         assert!(read::<Vec<Node>>(&huge).is_err());
         assert!(read::<String>(&huge).is_err());
         assert!(read::<bool>(&[2]).is_err());
+        assert!(read::<BTreeMap<u8, bool>>(&[2, 0, 0, 0, 7, 1, 7, 0]).is_err());
         assert!(read::<String>(&[1, 0, 0, 0, 0xFF]).is_err());
     }
 

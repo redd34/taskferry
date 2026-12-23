@@ -5,13 +5,13 @@ Last full run: **2026-12-23**, macOS arm64, rustc 1.100.1, .NET SDK 11.0.101 wit
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 53, `taskferry-macros` 12, `taskferry-example` 11) | 76 | 75 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 53, `taskferry-macros` 13, `taskferry-example` 11) | 77 | 76 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
 | `trybuild` harness (`taskferry-macros/tests/ui.rs`: 42 compile-fail + 5 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 138 | 138 |
-| `Taskferry.Tests` on net9.0 | 138 | 138 |
-| `Taskferry.Tests` on net10.0 | 138 | 138 |
-| `Taskferry.Tests` on net11.0 | 138 | 138 |
+| `Taskferry.Tests` on net8.0 | 145 | 145 |
+| `Taskferry.Tests` on net9.0 | 145 | 145 |
+| `Taskferry.Tests` on net10.0 | 145 | 145 |
+| `Taskferry.Tests` on net11.0 | 145 | 145 |
 | `Taskferry.Generator.Tests` | 69 | 69 |
 | Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
@@ -61,7 +61,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (73)
+## Rust unit tests (77)
 
 | Test | Verifies |
 |---|---|
@@ -76,7 +76,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `elements::tests::borrow_valid_checks_every_element` | Slices of enums / records are validated element by element |
 | `elements::tests::borrow_strs_validates_pointers_and_utf8` | `&[&str]` arguments: null / misaligned pointers and invalid UTF-8 rejected |
 | `data::tests::values_survive_a_round_trip` | Data struct buffers: strings, lists, maps, options, nesting |
-| `data::tests::malformed_buffers_are_errors` | Truncated and overlong buffers, huge counts, invalid bools and UTF-8 are errors, never a panic or an out-of-bounds read |
+| `data::tests::malformed_buffers_are_errors` | Truncated and overlong buffers, huge counts, repeated map keys, invalid bools and UTF-8 are errors, never a panic or an out-of-bounds read |
 | `data::tests::nesting_is_limited` | Deeply nested input cannot overflow the stack |
 | `elements::tests::bool_accepts_only_zero_and_one` | Bytes other than 0 / 1 are rejected as `bool` elements |
 | `elements::tests::misaligned_slices_are_copied_aligned_and_still_validated` | Misaligned slices, as 32-bit .NET can pass them, are copied to aligned memory and validated |
@@ -127,6 +127,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | `codegen_meta::tests::publish_merges_fragments_under_a_lock` | Concurrent crates merge their fragments without losing entries |
 | `codegen_meta::tests::same_stem_with_other_content_is_a_clash` | A second export with a used name is a clash, re-expanding the same item is not (B21) |
 | `codegen_meta::tests::callback_and_string_array_schemas` | Manifest 4 type strings `callback<..>`, `slice<str>`, `vec<string>` |
+| `codegen_meta::tests::schemas_cover_field_types_and_discriminants` | A changed field type or discriminant changes the schema symbol, also with the same layout |
 | `codegen_meta::tests::object_schemas` | Object type strings: `ref<T>`, `option<ref<T>>` parameters, `vec<T>` for `Vec<Arc<T>>`, `option<T>` stream items |
 | `codegen_meta::tests::func_schemas` | Manifest type strings of `Func<A, R>` parameters |
 | `parser::tests::make_stream_static_only_where_needed` | `+ 'static` is added only to `&self` streams with no lifetime or `use<..>` bound (B29) |
@@ -172,7 +173,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, a stream of objects), `named_like_callbacks.rs`
 (a record named `Func` and an enum named `Callback` as parameters next to a real `Func<A, R>`; B27).
 
-## .NET tests — `Taskferry.Tests` (138, on net8.0, net9.0, net10.0 and net11.0)
+## .NET tests — `Taskferry.Tests` (145, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (6)
 
@@ -248,7 +249,7 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `AbiVersion_MatchesLoadedLibrary` | A2: handshake with the real library |
 | `AbiVersion_MismatchOrMissing_Throws` | A2: mismatch and missing export throw a clear error |
 
-### DataTests (9)
+### DataTests (16)
 
 `#[dotnet_export(data)]` structs (`data_ops.rs`).
 
@@ -261,6 +262,12 @@ Each is its own test binary in `crates/taskferry-core/tests/`, so the global run
 | `Streams_YieldData_AndFreeWhatIsNotConsumed` (2 cases) | Data stream items, to the end and with an early break |
 | `InvalidInput_ThrowsBeforeRustIsCalled` | Null arguments and fields; an undefined enum value is an error from Rust |
 | `Nesting_IsLimitedInBothDirections` | 128 levels; deeper or cyclic data throws instead of overflowing the stack |
+| `Nesting_CountsDataStructsOnly` | Records inside data structs do not count, so C# and Rust stop at the same depth |
+| `KeysThatAreEqualInRust_AreAnError` (2 cases) | Map keys that differ in C# but are equal in Rust: an error, not a lost entry |
+| `InvalidText_IsAnErrorInBothDirections` | Unpaired surrogates and invalid UTF-8 are not replaced |
+| `ADictionaryThatGrowsWhileItIsCopied_IsAnError` | The count written is the count checked |
+| `MalformedBuffers_AreErrors_WithoutLargeAllocations` | Huge counts are rejected before anything is allocated; repeated map keys |
+| `AStaleSchema_IsReported` | A record or enum whose schema symbol is missing fails when the library loads |
 
 ### TypeSurfaceTests (10)
 

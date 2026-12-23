@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Creates a project from each `dotnet new` template and runs it, using the crates and NuGet packages of this checkout.
 # Also packs the library template's package and runs its demo from that package without cargo.
+# Then checks builds for another platform with a stand-in for cargo.
 # TEMPLATE_TFM overrides the target framework (default: the template's own).
 set -euo pipefail
 unset CDPATH CARGO_BUILD_TARGET CARGO_TARGET_DIR
@@ -91,15 +92,88 @@ check_lib() {
   (cd .. && expect package.out "the library template's package")
 }
 
+# Builds for another platform than this machine's: which target cargo gets, and which library ends up where. A stand-in for
+# cargo writes the target and profile it was called with into the "library", so no cross toolchain is needed.
+check_cross() {
+  # A dash in the name, and the newest framework this SDK can build.
+  dotnet new taskferry-lib -n Fancy-Engine --Framework "net$(dotnet --version | cut -d. -f1).0" "${hive[@]}"
+  cd Fancy-Engine
+  dotnet build --nologo -v quiet
+
+  # The workflow's SDK must be able to build every framework the template offers.
+  newest=$(grep -oE '"choice": "net[0-9]+' "$REPO/$content/lib/.template.config/template.json" | grep -oE '[0-9]+$' | sort -n | tail -1)
+  sdks=$(grep -oE '(dotnet-version: |dotnet/sdk:)[0-9]+' .github/workflows/build.yml | grep -oE '[0-9]+$' | sort -u)
+  [ "$sdks" = "$newest" ] || die "the library template's workflow uses .NET SDK $sdks, but net$newest.0 can be chosen"
+
+  local os lib host other other_triple host_triple
+  host=$(dotnet msbuild demo -getProperty:NETCoreSdkPortableRuntimeIdentifier)
+  case $host in
+    osx-*) os=osx; lib=libfancy_engine_native.dylib ;;
+    linux-*) os=linux; lib=libfancy_engine_native.so ;;
+    *) echo "skipping the cross-platform checks: the stand-in for cargo is a shell script"; return ;;
+  esac
+  triple() { case $1 in
+    osx-x64) echo x86_64-apple-darwin ;; osx-arm64) echo aarch64-apple-darwin ;;
+    linux-x64) echo x86_64-unknown-linux-gnu ;; linux-arm64) echo aarch64-unknown-linux-gnu ;;
+  esac; }
+  case $host in *-x64) other=$os-arm64 ;; *) other=$os-x64 ;; esac
+  host_triple=$(triple "$host") other_triple=$(triple "$other")
+
+  cp native/target/release/taskferry-bindings.json "$WORK/manifest.json"
+  cat > "$WORK/cargo" <<SH
+#!/bin/sh
+target=
+while [ \$# -gt 0 ]; do
+  case \$1 in --target-dir) dir=\$2 ;; --profile) profile=\$2 ;; --target) target=\$2 ;; esac
+  shift
+done
+out=\$dir/\${target:+\$target/}\$(echo "\$profile" | sed 's/^dev\$/debug/')
+mkdir -p "\$out"
+cp "$WORK/manifest.json" "\$out/taskferry-bindings.json"
+echo "\${target:-host} \$profile" > "\$out/$lib"
+SH
+  chmod +x "$WORK/cargo"
+  local fake=("-p:TaskferryCargo=$WORK/cargo" --nologo -v quiet) src=src/Fancy-Engine pkg=out/Fancy-Engine.0.1.0.nupkg
+  is() { [ "$2" = "$3" ] || die "$1: expected the library '$3', got '$2'"; }
+  fails() { # <code> <command..>
+    local code=$1; shift
+    if "$@" > fails.log 2>&1; then die "expected $code from: $*"; fi
+    grep -q "$code" fails.log || { cat fails.log; die "expected $code from: $*"; }
+  }
+  fresh() { rm -rf out native/target src/*/bin src/*/obj demo/bin demo/obj; }
+
+  fresh # The platform reaches the library through the app's project reference.
+  dotnet publish demo -r "$other" --no-self-contained -o out "${fake[@]}"
+  is "publish -r $other" "$(cat "out/$lib")" "$other_triple release"
+  fresh # Another profile does not change the platform.
+  dotnet build "$src" -r "$other" -p:TaskferryCargoProfile=debug -o out "${fake[@]}"
+  is "build -r $other, debug" "$(cat "out/$lib")" "$other_triple dev"
+  fails TASKFERRY007 dotnet msbuild "$src" -t:TaskferryNativeLibrary -p:RuntimeIdentifier=linux-s390x "${fake[@]}"
+
+  local both="-p:TaskferryPackRids=\"$host;$other\"" cross="-p:TaskferryCargoProfile=$other_triple/release"
+  fresh # Built for the other platform only: this machine's library is missing, not replaced by it.
+  fails "TASKFERRY003.*for RID '$host'" dotnet pack "$src" -o out "$both" "$cross" "${fake[@]}"
+  "$WORK/cargo" --target-dir native/target --profile release --target "$host_triple"
+  dotnet pack "$src" -o out "$both" "$cross" "${fake[@]}"
+  is "pack, $host" "$(unzip -p "$pkg" "runtimes/$host/native/$lib")" "$host_triple release"
+  is "pack, $other" "$(unzip -p "$pkg" "runtimes/$other/native/$lib")" "$other_triple release"
+  fresh # Naming this machine's platform changes nothing.
+  dotnet pack "$src" -o out -p:RuntimeIdentifier="$host" "${fake[@]}"
+  is "pack -r $host" "$(unzip -p "$pkg" "runtimes/$host/native/$lib")" "host release"
+}
+
 # Independent projects, so they are checked at the same time.
-echo "==> taskferry and taskferry-lib"
+echo "==> taskferry, taskferry-lib and builds for another platform"
 (set -e; check_app) > app.log 2>&1 & app=$!
 (set -e; check_lib) > lib.log 2>&1 & lib=$!
+(set -e; check_cross) > cross.log 2>&1 & cross=$!
 failed=0
 wait "$app" || failed=1
 wait "$lib" || failed=1
+wait "$cross" || failed=1
 echo "--- taskferry"; cat app.log
 echo "--- taskferry-lib"; cat lib.log
+echo "--- another platform"; cat cross.log
 [ "$failed" = 0 ] || die "a template check failed"
 
 echo "==> check-templates OK"

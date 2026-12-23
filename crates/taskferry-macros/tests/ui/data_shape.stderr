@@ -10,14 +10,20 @@ error: #[dotnet_export(data)] structs need named fields
 10 | pub struct Tuple(u32);
    |            ^^^^^
 
-error: #[dotnet_export(data)] structs cannot be generic
-  --> tests/ui/data_shape.rs:13:19
+error: #[dotnet_export(data)] structs need at least one field
+  --> tests/ui/data_shape.rs:13:12
    |
-13 | pub struct Generic<T> {
+13 | pub struct Empty {}
+   |            ^^^^^
+
+error: #[dotnet_export(data)] structs cannot be generic
+  --> tests/ui/data_shape.rs:16:19
+   |
+16 | pub struct Generic<T> {
    |                   ^^^
 
 error: `data` only applies to structs
-  --> tests/ui/data_shape.rs:17:17
+  --> tests/ui/data_shape.rs:20:17
    |
-17 | #[dotnet_export(data)]
+20 | #[dotnet_export(data)]
    |                 ^^^^

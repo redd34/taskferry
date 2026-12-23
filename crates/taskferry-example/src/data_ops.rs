@@ -103,3 +103,35 @@ pub fn stream_filters(
     let total = filters.len() * times as usize;
     stream::iter((0..total).map(move |i| Ok(filters[i % filters.len()].clone())))
 }
+
+/// A map key that Rust compares by content and C# by reference (it holds an array).
+#[dotnet_export(data)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TermKey {
+    pub terms: Vec<u32>,
+}
+
+#[dotnet_export(data)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TermCounts {
+    pub hashed: HashMap<TermKey, u32>,
+    pub sorted: BTreeMap<TermKey, u32>,
+}
+
+#[dotnet_export]
+pub fn echo_term_counts(counts: TermCounts) -> TermCounts {
+    counts
+}
+
+/// Nested data structs that also hold a record.
+#[dotnet_export(data)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeNode {
+    pub at: Point,
+    pub children: Vec<TreeNode>,
+}
+
+#[dotnet_export]
+pub fn echo_tree(tree: TreeNode) -> TreeNode {
+    tree
+}
