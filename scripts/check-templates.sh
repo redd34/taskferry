@@ -163,7 +163,7 @@ SH
 }
 
 # Names that need care: characters or dots that a package id or C# namespace cannot have, the name of the demo project,
-# and names of types the templates use.
+# C# keywords, and names of types the templates use.
 check_names() {
   local name id crate failed=0
   # <project> <crate directory> <out>: warnings are errors, e.g. a type named like its namespace (TFY005). One target
@@ -174,11 +174,11 @@ check_names() {
       "-p:TaskferryLibrary=$crate" > "$3" && (expect "$3" "'$name'")
   }
   mkdir -p names/app names/lib
-  for name in "Foo..Bar" Greeter Console; do
+  for name in "Foo..Bar" Greeter Console Program class My.string; do
     dotnet new taskferry -n "$name" -o "names/app/$name" "${hive[@]}"
     run "names/app/$name" "names/app/$name/native" names/app/out || { cat names/app/out; echo "app '$name' does not run"; failed=1; }
   done
-  for name in "My Package" "Foo..Bar" Demo Greeter; do
+  for name in "My Package" "Foo..Bar" Demo Greeter Program class; do
     id=$(echo "$name" | sed 's/ /-/g; s/\.\.*/./g')
     dotnet new taskferry-lib -n "$name" -o "names/lib/$name" "${hive[@]}"
     dotnet sln "names/lib/$name/$id.slnx" list
