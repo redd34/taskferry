@@ -310,6 +310,11 @@ public class BindingGeneratorTests
             Struct("Engine2", "app", crate: "b"), Impl("Engine", "b", M("orphan"))));
         Assert.Equal("TFY003", Assert.Single(r.GeneratorDiagnostics).Id);
         Assert.DoesNotContain("Orphan", r.Source);
+
+        // A data struct is not an object. Rust accepts such a block when no method takes `self`.
+        r = Run(Manifest(Data("Batch", ("n", "u32")), Impl("Batch", "demo", M("load", "async", self: false, ret: "Batch"))));
+        Assert.Contains("'data'", Assert.Single(r.GeneratorDiagnostics, d => d.Id == "TFY003").GetMessage());
+        Assert.Empty(r.CompileDiagnostics);
     }
 
     [Fact]
