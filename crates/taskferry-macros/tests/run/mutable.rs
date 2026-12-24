@@ -19,6 +19,7 @@ static LIVE: AtomicI64 = AtomicI64::new(0);
 #[dotnet_export(mutable)]
 pub struct Counter {
     values: Vec<i64>,
+    name: String,
     calls: Cell<u32>,
 }
 
@@ -32,6 +33,7 @@ fn counter(values: Vec<i64>) -> Counter {
     LIVE.fetch_add(1, Ordering::SeqCst);
     Counter {
         values,
+        name: "counter".into(),
         calls: Cell::new(0),
     }
 }
@@ -56,6 +58,16 @@ impl Counter {
     pub async fn push_later(&mut self, value: i64, millis: u64) -> u32 {
         tokio::time::sleep(Duration::from_millis(millis)).await;
         self.push(value)
+    }
+
+    /// The error borrows from the locked object.
+    pub async fn check(&mut self) -> Result<u32, &str> {
+        Err(&self.name)
+    }
+
+    #[taskferry(blocking)]
+    pub async fn check_blocking(&mut self) -> Result<u32, &str> {
+        Err(&self.name)
     }
 
     #[taskferry(blocking)]
@@ -128,6 +140,11 @@ fn main() {
         __tfy_Counter__sum(c, sum.as_mut_ptr());
         assert_eq!(wait(), (1, 30));
         assert_eq!(sum.assume_init_read().value.assume_init(), 30);
+
+        __tfy_Counter__check(c, std::ptr::null_mut(), state(&tx), record_u32);
+        assert_eq!(wait(), (0, 0));
+        __tfy_Counter__check_blocking(c, std::ptr::null_mut(), state(&tx), record_u32);
+        assert_eq!(wait(), (0, 0));
 
         // A mutable object returned by value is a new, independent object.
         __tfy_Counter__copy(c, out.as_mut_ptr());

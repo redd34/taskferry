@@ -827,6 +827,12 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
     let call = match (ty, m.kind) {
         (Some(ty), Kind::Async) if locked => {
             let lock = (!m.blocking).then_some(&lock);
+            // Converted while the object is still locked: the error may borrow from it.
+            let call = if m.fallible {
+                quote!(async { #call.await.map_err(::core::convert::Into::into) })
+            } else {
+                call
+            };
             match m.mut_self {
                 Some(_) => quote! {{
                     #lock
@@ -861,7 +867,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             quote!(::core::result::Result::Ok(#core::stream_bridge::FfiStreamCursor::new(#call))),
         ),
         Kind::Sync | Kind::Async => {
-            let result = if m.fallible {
+            let result = if m.fallible && locked {
+                call
+            } else if m.fallible {
                 quote!(#call.map_err(::core::convert::Into::into))
             } else {
                 quote!(::core::result::Result::Ok(#call))

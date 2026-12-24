@@ -14,12 +14,14 @@ use taskferry_core::{FfiOutcome, FfiReadOnlySlice, RustResult};
 use taskferry_macros::dotnet_export;
 
 #[dotnet_export]
-pub struct Probe;
+pub struct Probe {
+    name: String,
+}
 
 #[dotnet_export]
 impl Probe {
     pub fn new() -> Self {
-        Probe
+        Probe { name: "probe".into() }
     }
 
     pub fn sum(&self, xs: &[u32]) -> u32 {
@@ -63,6 +65,11 @@ impl Probe {
             }
         });
         futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) })
+    }
+
+    /// The error borrows from the object.
+    pub async fn borrowed_error(&self) -> Result<u32, &str> {
+        Err(&self.name)
     }
 
     /// CPU-bound body on the blocking pool.
@@ -135,6 +142,8 @@ fn main() {
         assert_eq!(rx.recv().unwrap().2, 6);
         __tfy_Probe__sum_async(this, misaligned, std::ptr::null_mut(), state(&tx), record);
         assert_eq!(rx.recv().unwrap(), (1, 0, expected, String::new()));
+        __tfy_Probe__borrowed_error(this, std::ptr::null_mut(), state(&tx), record);
+        assert_eq!(rx.recv().unwrap(), (0, CODE_ERROR, 0, "probe".into()));
 
         // `Option<&[T]>` / `Option<&str>`: only the flag says `None`, whatever the pointer is.
         let text = FfiReadOnlySlice { ptr: "ab".as_ptr(), len: 2 };
