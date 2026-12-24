@@ -11,16 +11,17 @@
 //! other); `&mut self` shims require [`FfiMutable`].
 //!
 //! A synchronous call waits for the lock by parking its thread (never Tokio's `blocking_lock`,
-//! which panics inside the runtime context that .NET threads stay in). A synchronous call that
-//! would wait for a lock held by a method running further up its own thread's stack (a
-//! callback invoked from a method that calls back into the same object) fails with an error
-//! instead of deadlocking. Async calls queue for the lock (fairly, in call order).
+//! which panics inside the runtime context that .NET threads stay in; a Tokio worker hands its
+//! other work over first). A synchronous call that would wait for a lock held by a method running
+//! further up its own thread's stack (a callback invoked from a method that calls back into the
+//! same object) fails with an error instead of deadlocking. Async calls queue for the lock (fairly, in call order).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -268,17 +269,30 @@ impl<G: DerefMut> DerefMut for Held<G> {
 
 pin_project! {
     /// An async method's future holding its object's lock: marked as running on the polling
-    /// thread for the duration of each poll (it can only re-enter the object from there).
+    /// thread for the duration of each poll, and while a cancelled one is dropped (it can only
+    /// re-enter the object from there).
     pub struct Running<F> {
         key: usize,
+        // `None` only while dropping.
         #[pin]
-        fut: F,
+        fut: Option<F>,
+    }
+
+    impl<F> PinnedDrop for Running<F> {
+        fn drop(this: Pin<&mut Self>) {
+            let mut this = this.project();
+            let _running = Mark::enter(*this.key);
+            this.fut.set(None);
+        }
     }
 }
 
 impl<F> Running<F> {
     pub fn new(key: usize, fut: F) -> Self {
-        Running { key, fut }
+        Running {
+            key,
+            fut: Some(fut),
+        }
     }
 }
 
@@ -287,12 +301,13 @@ impl<F: Future> Future for Running<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.project();
         let _running = Mark::enter(*this.key);
-        this.fut.poll(cx)
+        let fut = this.fut.as_pin_mut().expect("polled while dropping");
+        fut.poll(cx)
     }
 }
 
 thread_local! {
-    /// Locks whose holder is running on this thread (a method body, or a poll of one).
+    /// Locks whose holder is running on this thread (a method body, or a poll or drop of one).
     static RUNNING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -335,14 +350,28 @@ fn lock_sync<T>(lock: &Mutex<T>) -> RustResult<Held<MutexGuard<'_, T>>> {
     }
     let guard = match lock.try_lock() {
         Ok(guard) => guard,
-        // Unconstrained: on a Tokio worker an exhausted coop budget would keep the acquire
-        // pending forever, since the budget only resets when the task yields.
-        Err(_) => block_on(tokio::task::unconstrained(lock.lock())),
+        Err(_) => wait(lock.lock()),
     };
     Ok(Held {
         guard,
         _running: Mark::enter(key),
     })
+}
+
+/// Blocks the thread until `fut` is ready. A Tokio worker first hands its queued tasks, and
+/// the timers if it drives them, to another thread: the call holding the lock may need them.
+fn wait<F: Future>(fut: F) -> F::Output {
+    // Unconstrained: on a Tokio worker an exhausted coop budget would keep the acquire
+    // pending forever, since the budget only resets when the task yields.
+    let mut fut = pin!(tokio::task::unconstrained(fut));
+    // `block_in_place` panics, before it runs the closure, in a current-thread runtime or a
+    // `LocalSet` of the user's, and Tokio cannot be asked beforehand (a shim runs inside
+    // taskferry's own context, whatever is around it). Exported async calls do not run on
+    // such a thread, so it can simply block.
+    let blocked = catch_unwind(AssertUnwindSafe(|| {
+        tokio::task::block_in_place(|| block_on(fut.as_mut()))
+    }));
+    blocked.unwrap_or_else(|_| block_on(fut))
 }
 
 /// Parks the thread until `fut` is ready. Unlike Tokio's `blocking_lock` this works inside a
@@ -369,6 +398,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::runtime;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -503,5 +533,138 @@ mod tests {
             assert_eq!(borrow_self::<Counter>(&scope, handle).unwrap().0, [3]);
             release::<Counter>(handle);
         }
+    }
+
+    /// A handle that test tasks on other threads use.
+    #[derive(Clone, Copy)]
+    struct Shareable(*const c_void);
+    // SAFETY: test-only; the pointee is a `Mutex<Counter>`, shared across threads by design.
+    unsafe impl Send for Shareable {}
+    unsafe impl Sync for Shareable {}
+
+    impl Shareable {
+        fn new() -> Self {
+            // Never released: a failing test may leave a thread that still uses it.
+            Shareable(into_handle(Counter(Vec::new())))
+        }
+
+        /// A sync call, as a .NET callback makes it.
+        fn push(self, value: u32) -> RustResult<()> {
+            let _context = crate::runtime::enter();
+            crate::panic::catch(|| {
+                let scope = ();
+                // SAFETY: the handle is never released.
+                unsafe { borrow_mut::<Counter>(&scope, self.0) }.map(|mut c| c.0.push(value))
+            })?
+        }
+
+        fn lock(self) -> impl Future<Output = OwnedMutexGuard<Counter>> + Send + 'static {
+            // SAFETY: the handle is never released.
+            unsafe { clone_mut::<Counter>(self.0) }.lock_owned()
+        }
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// No other worker can step in for the one that waits. Leaked: dropping it would wait for a
+    /// worker that a failing test leaves blocked.
+    fn one_worker() -> &'static tokio::runtime::Runtime {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        Box::leak(Box::new(
+            builder.worker_threads(1).enable_time().build().unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_sync_call_waiting_on_a_worker_hands_over_its_queued_tasks() {
+        let (object, runtime) = (Shareable::new(), one_worker());
+        let held = block_on(object.lock());
+        let (queued_tx, queued) = mpsc::channel();
+        runtime.spawn(async move {
+            let mut lock = pin!(object.lock());
+            let mut counter = std::future::poll_fn(|cx| {
+                let poll = lock.as_mut().poll(cx);
+                let _ = queued_tx.send(());
+                poll
+            })
+            .await;
+            counter.0.push(1);
+        });
+        queued.recv().unwrap();
+        // Let that poll return, so that the task is idle when it is woken.
+        std::thread::sleep(Duration::from_millis(50));
+        let (tx, rx) = mpsc::channel();
+        runtime.spawn(async move {
+            // Grants the lock to the async call, whose task is queued on this worker.
+            drop(held);
+            tx.send(object.push(2).is_ok()).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(TIMEOUT), Ok(true));
+        assert_eq!(block_on(object.lock()).0, [1, 2]);
+    }
+
+    #[test]
+    fn a_sync_call_waiting_on_a_worker_hands_over_the_timers() {
+        let (object, runtime) = (Shareable::new(), one_worker());
+        let (tx, rx) = mpsc::channel();
+        runtime.spawn(async move {
+            let _counter = object.lock().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            tx.send(object.push(1).is_ok()).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(TIMEOUT), Ok(true));
+    }
+
+    #[test]
+    fn a_sync_call_waits_where_tokio_forbids_blocking() {
+        let current_thread = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let object = Shareable::new();
+        for in_local_set in [false, true] {
+            let (held_tx, held) = mpsc::channel();
+            std::thread::spawn(move || {
+                let counter = block_on(object.lock());
+                held_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                drop(counter);
+            });
+            held.recv().unwrap();
+            let call = async move { object.push(1) };
+            let result = if in_local_set {
+                runtime().block_on(tokio::task::LocalSet::new().run_until(call))
+            } else {
+                current_thread.block_on(call)
+            };
+            assert_eq!(result.map_err(|e| e.message), Ok(()));
+        }
+    }
+
+    #[test]
+    fn dropping_an_async_holder_counts_as_running_it() {
+        struct OnDrop(Shareable, mpsc::Sender<bool>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                let _ = self.1.send(self.0.push(1).is_err());
+            }
+        }
+        let object = Shareable::new();
+        let (tx, rx) = mpsc::channel();
+        // On its own thread: without the mark the sync call would wait for itself forever.
+        std::thread::spawn(move || {
+            let guard = block_on(object.lock());
+            let on_drop = OnDrop(object, tx);
+            let mut method = Box::pin(Running::new(lock_key(&guard), async move {
+                let _on_drop = on_drop;
+                std::future::pending::<()>().await
+            }));
+            assert!(poll_once(method.as_mut()).is_pending());
+            drop(method);
+            drop(guard);
+        });
+        assert_eq!(rx.recv_timeout(TIMEOUT), Ok(true));
     }
 }
