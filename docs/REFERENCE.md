@@ -172,6 +172,9 @@ or `Vec<String>` (`string[]`); arguments, threads, cloning and release are as fo
   pass it on.
 - An enum value with no Rust variant (also inside a record) is `Err` with `kind: InvalidReturn`. A `null`
   string, `string[]` or array element is reported as an exception.
+- A delegate that returns a null `T[]` where `ReadOnlyMemory<T>` or `ReadOnlyMemory<T>?` is expected (`Vec<T>`,
+  `Option<Vec<T>>`) returns empty memory: C# converts it, and Rust gets an empty `Vec`, not `None`. Return `null` itself
+  or `array?.AsMemory()`.
 - A returned `string` is copied into a Rust `String` during the call (lone surrogates become U+FFFD), and returned
   memory into a Rust `Vec`, so the delegate may reuse it afterwards; no buffer crosses allocators.
 

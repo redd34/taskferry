@@ -8,10 +8,10 @@ Last full run: **2026-12-24**, macOS arm64, rustc 1.100.0, .NET SDK 11.0.101 wit
 | Rust unit tests (`taskferry-core` 76, `taskferry-macros` 15, `taskferry-example` 11) | 102 | 101 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
 | `trybuild` harness (`taskferry-macros/tests/ui.rs`: 59 compile-fail + 11 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 208 | 208 |
-| `Taskferry.Tests` on net9.0 | 208 | 208 |
-| `Taskferry.Tests` on net10.0 | 208 | 208 |
-| `Taskferry.Tests` on net11.0 | 208 | 208 |
+| `Taskferry.Tests` on net8.0 | 209 | 209 |
+| `Taskferry.Tests` on net9.0 | 209 | 209 |
+| `Taskferry.Tests` on net10.0 | 209 | 209 |
+| `Taskferry.Tests` on net11.0 | 209 | 209 |
 | `Taskferry.Generator.Tests` | 93 | 93 |
 | Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
@@ -217,7 +217,7 @@ never calls the trampoline or the release function, a delegate is released once,
 `callback_stack_traces.rs` (`CallbackError::stack_trace` of a throwing `Func` and a cancelled `AsyncFunc`, capture off, on
 and off again; kind, message and `Display` do not change).
 
-## .NET tests — `Taskferry.Tests` (208, on net8.0, net9.0, net10.0 and net11.0)
+## .NET tests — `Taskferry.Tests` (209, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -505,7 +505,7 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `EncodeBatch_MatchesPerTextIds_SyncAndAsync` | `EncodeBatch` / `EncodeBatchAsync` unpack to the per-text ids |
 | `EncodeBatch_BadOffsetsOrUtf8_Throw` | Bad end offsets and invalid UTF-8 throw `RustFfiException` |
 
-### MutableObjectTests (11)
+### MutableObjectTests (12)
 
 | Test | Verifies |
 |---|---|
@@ -517,6 +517,7 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `Cancellation_WhileHoldingTheLock_ReleasesIt` | Cancelling the holder releases the lock |
 | `SyncCall_WaitsForAnAsyncCallHoldingTheLock` | A sync call blocks until an async holder finishes, then sees its update |
 | `Reentrancy_FromACallback_IsAnErrorNotADeadlock` | Sync re-entry from a callback (sync method, `&self` method, async method) throws "re-entrant"; an async call from the callback queues and runs afterwards |
+| `AsyncDelegate_CallingItsOwnObject_WaitsUntilTheOuterCallIsCancelled` | An async delegate that calls the object awaiting it waits (B31); cancelling the outer call ends both |
 | `BlockingMethod_GetsExclusiveAccess` | A `#[taskferry(blocking)]` `&mut self` method takes the lock in call order |
 | `DataStructAndAsyncDelegate_WhileHoldingTheLock` | An async `&mut self` method takes and returns a data struct and awaits an `AsyncFunc`; a queued call waits for it; a failing delegate releases the lock |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |

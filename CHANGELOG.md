@@ -5,7 +5,7 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-24
 
 ### Added
 
@@ -32,9 +32,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 ### Changed
 
 - Manifest version 6: use the same version of the crates and the NuGet packages.
-- `taskferry_core::FfiValue::from_ffi` is an `unsafe fn`. This only affects code that calls it directly.
+- `taskferry_core::FfiValue::from_ffi` is an `unsafe fn`, and `Vec<T>` implements `IntoFfi` through the new `IntoFfiVec`
+  trait. This only affects code that uses these traits directly.
 - `#[dotnet_export] impl` with `self` methods or constructors on a type that is not an exported object (no
   `#[dotnet_export]`, a record or an enum) is a Rust compile error. Before, the methods were skipped with warning TFY003.
+
+### Fixed
+
+- An exported function may have a parameter with its own name.
 
 ### Documentation
 
@@ -140,5 +145,6 @@ Apple M-series, .NET 9 (see docs/TESTING.md for methodology and the full tables)
 - Miri (Tree and Stacked Borrows, including 32-bit targets), an AddressSanitizer run of the .NET suite, and a
   32-bit Windows job (`.github/workflows/assurance.yml`, docs/ASSURANCE.md).
 
+[0.2.0]: https://github.com/redd34/taskferry/releases/tag/v0.2.0
 [0.1.1]: https://github.com/redd34/taskferry/releases/tag/v0.1.1
 [0.1.0]: https://github.com/redd34/taskferry/releases/tag/v0.1.0

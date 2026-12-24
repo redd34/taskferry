@@ -812,6 +812,11 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
         (Some(ty), true) if m.arc_self => quote!(#ty::#name(__this, #(#args),*)),
         (Some(ty), true) => quote!(#ty::#name(#self_ref, #(#args),*)),
         (Some(ty), false) => quote!(#ty::#name(#(#args),*)),
+        // `self::`: a parameter with the function's own name hides it. Not always, as `self` is
+        // the module, which a function inside another function's body is not in.
+        (None, _) if m.params.iter().any(|p| p.name.unraw() == name.unraw()) => {
+            quote!(self::#name(#(#args),*))
+        }
         (None, _) => quote!(#name(#(#args),*)),
     };
     // Async `&self` / `&mut self`: the object is locked (a `mutable` one; a plain one is used

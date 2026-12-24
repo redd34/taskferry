@@ -141,7 +141,7 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 Last full `./scripts/verify.sh` pass: 2026-12-24, branch `feature/0.2.0-wave5` (macOS arm64, rustc 1.100.0, .NET SDK
 11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (102 unit tests, 1 of them an ignored child-process helper;
 3 runtime integration tests; 1 trybuild harness with 59 compile-fail and 11 run-pass cases), the edition 2024
-fixture (`tests/edition2024`), `Taskferry.Tests` 208/208 on each of net8.0, net9.0, net10.0 and net11.0,
+fixture (`tests/edition2024`), `Taskferry.Tests` 209/209 on each of net8.0, net9.0, net10.0 and net11.0,
 `Taskferry.Generator.Tests` 93/93, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
 `./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day:
 `./scripts/miri.sh` passes (Tree Borrows on

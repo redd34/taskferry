@@ -1,6 +1,6 @@
 //! Regressions: async methods named like methods `Arc<Self>` has (`clone`, `to_owned`,
 //! `as_ref`, `to_string`) call the user's method, not `Arc`'s; and freeing an object whose
-//! `Drop` panics does not abort the process.
+//! `Drop` panics does not abort the process. Free functions may have a parameter with their own name.
 
 use std::ffi::c_void;
 use std::fmt;
@@ -9,6 +9,16 @@ use std::sync::mpsc;
 
 use taskferry_core::{FfiOutcome, FfiString};
 use taskferry_macros::dotnet_export;
+
+#[dotnet_export]
+pub fn scale(scale: u32) -> u32 {
+    scale * 2
+}
+
+#[dotnet_export]
+pub async fn r#type(r#type: String) -> String {
+    r#type
+}
 
 #[dotnet_export]
 #[derive(Clone)]
