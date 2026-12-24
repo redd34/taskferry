@@ -159,6 +159,26 @@ public class MutableObjectTests
         Assert.Equal(4u, tally.Count());
     }
 
+    /// <summary>The delegate waits for the lock that the outer call holds until the delegate finishes (B31).</summary>
+    [Fact]
+    public async Task AsyncDelegate_CallingItsOwnObject_WaitsUntilTheOuterCallIsCancelled()
+    {
+        using var tally = Tally.Create();
+        using var cts = new CancellationTokenSource();
+        Task<long>? inner = null;
+        var outer = tally.PushBatchAsync(new Batch { Values = [1] },
+            async (_, ct) => await (inner = tally.TotalLaterAsync(0, ct).AsTask()), cts.Token);
+        await Task.Delay(100);
+        Assert.False(outer.IsCompleted);
+        Assert.False(inner!.IsCompleted);
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await outer);
+        // It is cancelled too, or gets the lock first.
+        await Task.WhenAny(inner).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, tally.Push(1));
+    }
+
     [Fact]
     public async Task BlockingMethod_GetsExclusiveAccess()
     {

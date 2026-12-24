@@ -513,12 +513,15 @@ impl<R: CallbackReturn> Func<(), R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
 
-    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        /// Delegates released on this thread. Not a global: the tests run at the same time.
+        static RELEASED: Cell<usize> = const { Cell::new(0) };
+    }
 
     unsafe extern "C" fn release(_: *mut c_void) {
-        RELEASED.fetch_add(1, Ordering::SeqCst);
+        RELEASED.set(RELEASED.get() + 1);
     }
 
     /// Doubles a `u32`; throws ("System.Exception: odd") for odd input.
@@ -573,7 +576,7 @@ mod tests {
 
     #[test]
     fn values_errors_and_strings() {
-        let before = RELEASED.load(Ordering::SeqCst);
+        let before = RELEASED.get();
         // SAFETY: each trampoline follows the protocol for its `Func` type; state is unused.
         let (double, echo, bad) = unsafe {
             (
@@ -597,7 +600,7 @@ mod tests {
             CallbackErrorKind::InvalidReturn
         );
         drop((double, echo, bad));
-        assert_eq!(RELEASED.load(Ordering::SeqCst), before + 3);
+        assert_eq!(RELEASED.get(), before + 3);
     }
 
     #[test]
@@ -728,7 +731,7 @@ mod tests {
 
     #[test]
     fn options_vectors_and_string_lists() {
-        let before = RELEASED.load(Ordering::SeqCst);
+        let before = RELEASED.get();
         let null = std::ptr::null_mut();
         // SAFETY: each trampoline follows the protocol for its `Func` type; state is unused.
         let (ob, os, vs, vb, ovb) = unsafe {
@@ -782,7 +785,7 @@ mod tests {
             Err(CallbackErrorKind::InvalidReturn)
         );
         drop((ob, os, vs, vb, ovb));
-        assert_eq!(RELEASED.load(Ordering::SeqCst), before + 5);
+        assert_eq!(RELEASED.get(), before + 5);
     }
 
     /// 32-bit .NET may hand over 8-byte elements at a 4-byte-aligned address: they are copied

@@ -57,7 +57,8 @@ enums), a null `T[]` variable is not `None`: C# converts it to empty memory, and
 
 `&mut self` needs `#[dotnet_export(mutable)]` on the struct. The object is then kept behind a lock that every exported
 method holds for its whole call, async ones across their awaits, and it cannot be a `&T` / `Arc<T>` parameter or an
-`Arc<T>` return ([BUGS.md](BUGS.md), B31).
+`Arc<T>` return ([BUGS.md](BUGS.md), B31). A C# async delegate (`AsyncFunc`) that such a method awaits must not call the
+same object: the method holds the lock until the delegate has finished, so both would wait forever.
 
 Not supported yet: `Option` of `&[&str]`, `&[Arc<T>]` or a slice of data structs, `&[&T]`, overloads (TFY002),
 `Func` / `AsyncFunc` returning objects, data structs, `Option<Vec<String>>` or nested `Option`s, and callbacks inside

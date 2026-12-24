@@ -146,6 +146,9 @@ Every exported method of a `mutable` object holds its Tokio mutex for the whole 
   ("re-entrant call ..."), `&self` methods included, instead of deadlocking. An *async* call made from such a
   callback queues for the lock and runs after the outer method returns; blocking on it inside the callback
   (`.GetAwaiter().GetResult()`) deadlocks.
+- **An async delegate must not call its own object.** While a method awaits an `AsyncFunc`, it holds the lock. If the
+  delegate calls the same object after its first `await`, or awaits an async call to it at any point, each waits for the
+  other, forever, with no error. Cancelling the outer call ends it, if the delegate passes its token on.
 - **Lock order:** methods of two `mutable` objects that call into each other from opposite sides (through
   callbacks or Rust code) can deadlock like any two mutexes.
 - **No poisoning:** a panic inside a `&mut self` method becomes a `RustFfiException` and releases the lock; the
