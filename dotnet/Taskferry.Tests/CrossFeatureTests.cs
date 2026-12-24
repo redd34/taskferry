@@ -170,6 +170,29 @@ public class CrossFeatureTests
     }
 
     [Fact]
+    public async Task ObjectArrays_ChangedByTheCallsOwnDelegate()
+    {
+        long accounts = ObjectFunctions.LiveAccounts();
+        using (var recorder = Recorder.Create([]))
+        using (var a = Account.Create(1, 5))
+        using (var b = Account.Create(2, 500))
+        {
+            // Rust sees the objects that were passed, and only their references are released afterwards.
+            Account[] passed = [a, a];
+            void Change() => (passed[0], passed[1]) = (b, null!);
+            Assert.Equal("s:00", Show(recorder.PushRated(S("s"), passed, (_, balance) => { Change(); return balance > 100; })));
+
+            passed = [a, a];
+            // Called in the inline first poll, before PushRatedLaterAsync returns.
+            Sample[] all = await recorder.PushRatedLaterAsync([S("t")], passed, (_, balance, _) => { Change(); return new ValueTask<bool?>(balance > 100); });
+            Assert.Equal([false, false], all[1].Answers);
+
+            Assert.Equal((5, 500), (a.Balance(), b.Balance()));
+        }
+        Assert.Equal(accounts, ObjectFunctions.LiveAccounts());
+    }
+
+    [Fact]
     public async Task OptionalArguments_OfEveryKind_InOneCall()
     {
         long callbacks = RustCallbacks.LiveCallbacks;

@@ -119,28 +119,30 @@ public readonly struct OptionalObjectArrayConverter<T, TConv> : IFfiConverter<Ff
 /// </summary>
 public unsafe ref struct ObjectArrayArg<T> where T : RustSafeHandle
 {
-    private readonly ReadOnlySpan<T> _objects;
+    private readonly T[] _objects;
     private nint* _handles;
     private int _added;
 
     public ObjectArrayArg(ReadOnlySpan<T> objects, string paramName)
     {
-        for (int i = 0; i < objects.Length; i++)
+        // A copy: the caller's array may change during the call (e.g. by a delegate Rust calls), but
+        // Dispose must release exactly the objects AddRef'd here.
+        _objects = objects.ToArray();
+        for (int i = 0; i < _objects.Length; i++)
         {
-            if (objects[i] is null) throw new ArgumentNullException(paramName, $"Element {i} is null.");
+            if (_objects[i] is null) throw new ArgumentNullException(paramName, $"Element {i} is null.");
         }
-        _objects = objects;
-        if (objects.Length == 0) return;
-        _handles = (nint*)NativeMemory.Alloc((nuint)objects.Length, (nuint)sizeof(nint));
+        if (_objects.Length == 0) return;
+        _handles = (nint*)NativeMemory.Alloc((nuint)_objects.Length, (nuint)sizeof(nint));
         try
         {
-            for (; _added < objects.Length; _added++)
+            for (; _added < _objects.Length; _added++)
             {
                 bool added = false;
                 // Throws ObjectDisposedException for a closed handle (then `added` stays false).
-                objects[_added].DangerousAddRef(ref added);
+                _objects[_added].DangerousAddRef(ref added);
                 // SAFETY: `_added < Length`, the number of slots allocated above.
-                _handles[_added] = objects[_added].DangerousGetHandle();
+                _handles[_added] = _objects[_added].DangerousGetHandle();
             }
         }
         catch
