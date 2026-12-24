@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt, stream};
-use taskferry_core::RustResult;
+use taskferry_core::{AsyncFunc, RustResult};
 use taskferry_macros::dotnet_export;
 
 /// A bound that names a lifetime but does not borrow from it.
@@ -81,6 +81,60 @@ impl Source {
     #[taskferry(skip)]
     pub fn skipped_borrow(&self) -> impl Stream<Item = RustResult<u32>> {
         stream::iter(self.items.iter().map(|x| Ok(*x)))
+    }
+}
+
+/// Copied to .NET with every stream item that holds one.
+#[dotnet_export(data)]
+#[derive(Clone)]
+pub struct Batch {
+    items: Vec<u32>,
+    urgent: Option<Vec<bool>>,
+}
+
+/// Streams of an object behind a lock, which is held only while the stream is created.
+#[dotnet_export(mutable)]
+pub struct Queue {
+    items: Vec<u32>,
+}
+
+#[dotnet_export]
+impl Queue {
+    pub fn peek(&self) -> impl Stream<Item = RustResult<u32>> {
+        stream::iter(self.items.clone()).map(Ok)
+    }
+
+    pub fn drain(&mut self) -> impl Stream<Item = RustResult<u32>> + Send {
+        stream::iter(std::mem::take(&mut self.items)).map(Ok)
+    }
+
+    pub async fn push_checked(
+        &mut self,
+        batches: &[Batch],
+        check: AsyncFunc<u32, bool>,
+    ) -> RustResult<Option<Batch>> {
+        for item in batches.iter().flat_map(|b| &b.items) {
+            if check.call(*item).await? {
+                self.items.push(*item);
+            }
+        }
+        Ok(batches.last().cloned())
+    }
+
+    pub fn batches(
+        &mut self,
+        first: Batch,
+        urgent: AsyncFunc<u32, Option<Vec<bool>>>,
+    ) -> impl Stream<Item = RustResult<Batch>> {
+        let items = std::mem::take(&mut self.items);
+        let rest = stream::iter(items).then(move |item| {
+            let urgent = urgent.call(item);
+            async move {
+                let (items, urgent) = (vec![item], urgent.await?);
+                Ok(Batch { items, urgent })
+            }
+        });
+        stream::iter([Ok(first)]).chain(rest)
     }
 }
 

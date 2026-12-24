@@ -28,7 +28,8 @@ pub unsafe fn borrow_handle<'a, T>(_scope: &'a (), handle: *const c_void) -> &'a
     unsafe { &*(handle as *const T) }
 }
 
-/// `#[dotnet_export]` opaque structs (C# `SafeHandle` classes). Their handles are
+/// `#[dotnet_export]` opaque structs (C# `SafeHandle` classes) other than `mutable` ones
+/// (`crate::object::FfiMutable`). Their handles are
 /// `Arc::into_raw(Arc<Self>)`: returning one (`T`, `Arc<T>`) hands .NET a new strong
 /// reference, and `&T` / `Arc<T>` parameters borrow or clone the one .NET holds.
 ///
@@ -37,8 +38,8 @@ pub unsafe fn borrow_handle<'a, T>(_scope: &'a (), handle: *const c_void) -> &'a
 /// releases a handle with `Arc::<Self>::from_raw`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an exported object",
-    label = "not a #[dotnet_export] struct (without #[repr(C)])",
-    note = "`&T` / `Arc<T>` parameters and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value"
+    label = "not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)",
+    note = "`&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)"
 )]
 pub unsafe trait FfiObject: Send + Sync + 'static {}
 
@@ -89,6 +90,29 @@ pub unsafe fn clone_object<T: FfiObject>(handle: *const c_void) -> RustResult<st
         std::sync::Arc::increment_strong_count(handle as *const T);
         Ok(std::sync::Arc::from_raw(handle as *const T))
     }
+}
+
+/// Takes a new strong reference to every object of a `Vec<Arc<T>>` / `&[Arc<T>]` argument
+/// (.NET passes an array of handles), so they outlive the call like [`clone_object`].
+///
+/// # Safety
+/// If `handles.len > 0`, `handles.ptr` must point to `len` readable handles, each null or
+/// `Arc::into_raw(Arc<T>)`, all alive for the duration of this call.
+pub unsafe fn clone_objects<T: FfiObject>(
+    handles: FfiReadOnlySlice<*const c_void>,
+) -> RustResult<Vec<std::sync::Arc<T>>> {
+    if handles.len == 0 {
+        return Ok(Vec::new());
+    }
+    crate::elements::check_pointer(handles.ptr, handles.len)?;
+    // SAFETY: checked non-null and aligned; `len` readable handles (caller contract). Any bit
+    // pattern is a valid raw pointer: each handle is checked by `clone_object`.
+    let handles = unsafe { std::slice::from_raw_parts(handles.ptr, handles.len) };
+    handles
+        .iter()
+        // SAFETY: each handle is null (rejected) or a live `Arc<T>` (caller contract).
+        .map(|&h| unsafe { clone_object::<T>(h) })
+        .collect()
 }
 
 // ---------------------------------------------------------------- errors
@@ -485,7 +509,7 @@ impl IntoFfi for String {
 #[diagnostic::on_unimplemented(
     message = "`Vec<{Self}>` cannot be returned across the .NET boundary",
     label = "not a primitive, String, or #[dotnet_export] type",
-    note = "return a `Vec` of primitives, String, #[dotnet_export] records, enums or #[dotnet_export(data)] structs, or `Vec<Arc<T>>` of exported objects"
+    note = "return a `Vec` of primitives, bool, String, #[dotnet_export] records, enums or #[dotnet_export(data)] structs, or `Vec<Arc<T>>` of exported objects"
 )]
 pub trait IntoFfiVec: Sized {
     type Ffi;
@@ -826,6 +850,53 @@ mod slice_tests {
             drop(clone);
             assert_eq!(Arc::strong_count(&owned), 1);
         }
+    }
+
+    #[test]
+    fn clone_objects_takes_a_reference_to_each_and_rejects_null() {
+        use std::sync::Arc;
+        #[derive(Debug)]
+        struct Obj(u32);
+        // SAFETY: test-only; every handle below is `Arc::into_raw(Arc<Obj>)`.
+        unsafe impl FfiObject for Obj {}
+
+        let (a, b) = (Arc::new(Obj(1)), Arc::new(Obj(2)));
+        let handles = [
+            Arc::as_ptr(&a) as *const c_void,
+            Arc::as_ptr(&b) as *const c_void,
+            Arc::as_ptr(&a) as *const c_void,
+        ];
+        let slice = |len| FfiReadOnlySlice {
+            ptr: handles.as_ptr(),
+            len,
+        };
+        // SAFETY: `handles` holds live `Arc<Obj>` pointers (`a` and `b` outlive every call).
+        unsafe {
+            let all = clone_objects::<Obj>(slice(3)).unwrap();
+            assert_eq!(all.iter().map(|o| o.0).collect::<Vec<_>>(), [1, 2, 1]);
+            assert_eq!((Arc::strong_count(&a), Arc::strong_count(&b)), (3, 2));
+            drop(all);
+            assert!(clone_objects::<Obj>(FfiReadOnlySlice {
+                ptr: std::ptr::null(),
+                len: 0
+            })
+            .unwrap()
+            .is_empty());
+            let with_null = [handles[0], std::ptr::null()];
+            let err = clone_objects::<Obj>(FfiReadOnlySlice {
+                ptr: with_null.as_ptr(),
+                len: 2,
+            })
+            .unwrap_err();
+            assert!(err.message.contains("null"), "{}", err.message);
+            assert!(clone_objects::<Obj>(FfiReadOnlySlice {
+                ptr: std::ptr::null(),
+                len: 1
+            })
+            .is_err());
+        }
+        // The references taken before the null one were released again.
+        assert_eq!((Arc::strong_count(&a), Arc::strong_count(&b)), (1, 1));
     }
 
     #[test]

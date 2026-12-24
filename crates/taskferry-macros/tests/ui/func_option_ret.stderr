@@ -1,5 +1,5 @@
-error: callback return values must be (), a primitive, bool, String, or a #[dotnet_export] record / enum
- --> tests/ui/func_option_ret.rs:9:37
+error: unsupported `Option` payload (expected a primitive, bool, String, Vec<T> or a #[dotnet_export] record / enum)
+ --> tests/ui/func_option_ret.rs:9:44
   |
-9 |     pub fn each(&self, f: Func<u32, Option<u32>>) {
-  |                                     ^^^^^^^^^^^
+9 |     pub fn each(&self, f: Func<u32, Option<Vec<String>>>) {
+  |                                            ^^^^^^^^^^^

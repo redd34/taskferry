@@ -47,6 +47,16 @@ using (var types = TypeOps.Create())
     if (!types.Words("a b").SequenceEqual(["a", "b"])) return Fail("Vec<String>");
     if ((int)types.LevelOf(-3) != -1) return Fail("enum values");
 }
+// Option<&str> / Option<&[T]>: null is None, empty is not, and async calls pin the memory.
+using (var optional = OptionBorrowedOps.Create())
+using (var gate = Gate.Create())
+{
+    if (optional.Describe(null, null) != "None None") return Fail("Option<&str> / Option<&[T]>, null");
+    if (optional.Describe("", ReadOnlyMemory<byte>.Empty) != "Some(\"\") Some([])") return Fail("Option<&str> / Option<&[T]>, empty");
+    var pinned = gate.DescribeWhenOpenAsync("aot", input);
+    gate.Open();
+    if (!(await pinned).StartsWith("Some(\"aot\") Some([1, 2, 3])")) return Fail("async Option<&str> / Option<&[T]>");
+}
 if (TaskferryExample.Geometry.Geo.Distance(new Point(0, 0), new Point(3, 4)) != 5) return Fail("free function");
 
 // Callbacks: inline, from Tokio workers, and with a string argument; string arrays; enums in records.
@@ -60,6 +70,8 @@ using (var callbacks = CallbackOps.Create())
     string? greeting = null;
     callbacks.Greet("AOT", s => greeting = s);
     if (greeting != "Hello, AOT!") return Fail("string callback");
+    uint optional = 0;
+    if (callbacks.MaybeCountTo(3, null) != 0 || callbacks.MaybeCountTo(3, v => optional += v) != 3 || optional != 3) return Fail("Option<Callback<u32>>");
 }
 // Func callbacks: values, strings and exceptions returned to Rust.
 using (var funcs = FuncOps.Create())
@@ -68,6 +80,40 @@ using (var funcs = FuncOps.Create())
     if (await funcs.SumMappedAsync(10, i => (int)i) != 45) return Fail("Func from Tokio");
     if (funcs.Transform("ä", s => s + "ö") != "äö") return Fail("Func<String, String>");
     if (funcs.CheckedCall(1, _ => throw new InvalidOperationException("x")) != "exception:System.InvalidOperationException: x") return Fail("Func exception");
+    using (var some = funcs.FilterMap(4, i => i % 2 == 0 ? i : null))
+        if (!some.Memory.Span.SequenceEqual(new uint[] { 0, 2 })) return Fail("Func<u32, Option<u32>>");
+    if (funcs.MaybeName(1, _ => null) != null || funcs.MaybeName(1, _ => "x") != "x") return Fail("Func<u32, Option<String>>");
+    using (var values = funcs.Values(3, n => new uint[n]))
+        if (values.Memory.Length != 3) return Fail("Func<u32, Vec<u32>>");
+    using (var shapes = funcs.Shapes(() => new[] { Shape.Square }))
+        if (shapes.Memory.Span[0] != Shape.Square) return Fail("Func<(), Vec<Shape>>");
+    if (funcs.Words(0, _ => ["a", "b"]) is not ["a", "b"]) return Fail("Func<u32, Vec<String>>");
+    NativeMethods.Library.SetBacktraceCapture(true);
+    if (funcs.DescribeFailure(() => throw new FormatException("x")) is not [".NET callback threw System.FormatException: x", { Length: > 0 }]) return Fail("Func stack trace");
+    NativeMethods.Library.ResetBacktraceCapture();
+    if (funcs.MaybeMap(1, null) != null || funcs.MaybeMap(1, v => v + 1) != 2) return Fail("Option<Func<u32, u32>>");
+}
+// AsyncFunc callbacks: awaited by Rust, completing synchronously and later; cancellation reaches the delegate.
+using (var asyncFuncs = AsyncCallbackOps.Create())
+{
+    if (await asyncFuncs.MapAsync(2, (v, ct) => ValueTask.FromResult((int)v * 3)) != 6) return Fail("AsyncFunc, synchronous");
+    if (await asyncFuncs.MapAsync(2, async (v, ct) => { await Task.Delay(1, ct); return (int)v * 4; }) != 8) return Fail("AsyncFunc, after an await");
+    if (await asyncFuncs.TransformAsync("ä", async (s, ct) => { await Task.Yield(); return s + "ö"; }) != "äö") return Fail("AsyncFunc<String, String>");
+    if (await asyncFuncs.MaybeMapAsync(1, null) != null || await asyncFuncs.MaybeMapAsync(1, (v, ct) => ValueTask.FromResult(v + 1)) != 2) return Fail("Option<AsyncFunc<u32, u32>>");
+    using var cts = new CancellationTokenSource();
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var tokenCancelled = new TaskCompletionSource();
+    var pending = asyncFuncs.MapAsync(1, async (v, ct) =>
+    {
+        ct.Register(() => tokenCancelled.TrySetResult());
+        started.SetResult();
+        await Task.Delay(Timeout.Infinite, ct);
+        return 0;
+    }, cts.Token);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    cts.Cancel();
+    try { await pending; return Fail("AsyncFunc cancellation"); } catch (OperationCanceledException) { }
+    await tokenCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
 }
 if (Taskferry.Runtime.RustCallbacks.LiveCallbacks != 0) return Fail("callback not released");
 using (var surface = SurfaceOps.Create())
@@ -85,7 +131,7 @@ var options = new SearchOptions
 SearchOptions echoed = TaskferryExampleFunctions.EchoOptions(options);
 if (echoed.Headers["k"] != "v" || echoed.Buckets[1][0] != 2 || echoed.Filter?.Any[0].Field != "g" || echoed.Language is not null)
     return Fail("data struct");
-// Exported objects: returned, passed (also optional), in vectors and streamed.
+// Exported objects: returned, passed (also optional and in arrays), in vectors and streamed.
 long accounts = ObjectFunctions.LiveAccounts();
 using (Ledger ledger = await Ledger.CreateAsync("aot", 0))
 {
@@ -97,6 +143,9 @@ using (Ledger ledger = await Ledger.CreateAsync("aot", 0))
     }
     Account[] all = ledger.Accounts();
     if (all.Length != 1 || all[0].Id() != 1) return Fail("Vec<Arc<T>>");
+    if (ledger.Total([all[0], all[0]]) != 20 || await ledger.TotalAsync(all, 0) != 10) return Fail("object array parameter");
+    if (ledger.CountOr(null) != -1 || ledger.CountOr([]) != 0) return Fail("optional object array parameter");
+    if (ledger.FindAll([2]) is not null || ledger.FindAll([]) is not { Length: 0 }) return Fail("Option<Vec<Arc<T>>>");
     all[0].Dispose();
     uint ids = 0;
     await foreach (Account account in ledger.OpenAccounts(1, 40, 0, 0))

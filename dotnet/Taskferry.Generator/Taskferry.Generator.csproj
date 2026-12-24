@@ -11,7 +11,7 @@
   <PropertyGroup>
     <!-- Analyzer-only package: no lib/ reference, no dependencies. Version etc.: ../../Directory.Build.props. -->
     <PackageId>Taskferry.Generator</PackageId>
-    <Description>Roslyn source generator for taskferry: turns the #[dotnet_export] bindings manifest into C# bindings, copies the Rust native library to the output, and can pack native libraries per RID. Set TaskferryCargoTargetDir to your cargo target directory. Usually brought in by Taskferry.Runtime.</Description>
+    <Description>Roslyn source generator for taskferry: turns the #[dotnet_export] bindings manifest into C# bindings, copies the Rust native library to the output, and can pack native libraries per RID. Set TaskferryCrate to your crate's directory, and dotnet build runs cargo too. Usually brought in by Taskferry.Runtime.</Description>
     <PackageTags>rust;tokio;ffi;interop;async;nativeaot;source-generator</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>

@@ -10,8 +10,8 @@
 //! * A fieldless enum with an explicit integer `#[repr]` becomes a C# `enum`.
 //! * A free `fn` becomes a static method of a C# static class.
 //!
-//! An exported stream must own its data. A `&self` method returning `impl Stream<..>` gets a
-//! `+ 'static` bound, unless its return type already has a lifetime or `use<..>` bound.
+//! An exported stream must own its data. A `&self` / `&mut self` method returning `impl Stream<..>`
+//! gets a `+ 'static` bound, unless its return type already has a lifetime or `use<..>` bound.
 //!
 //! Arguments:
 //!
@@ -21,6 +21,9 @@
 //! * `namespace = "Acme.Tokenize"` (same items): the C# namespace (default: the MSBuild
 //!   `TaskferryNamespace` property, else the PascalCase library name).
 //! * `class = "Name"` (functions): the C# static class (default `<Library>Functions`).
+//! * `mutable` (opaque structs): the object lives behind a Tokio mutex that every exported
+//!   method takes for the whole call, so methods may take `&mut self` (see
+//!   `taskferry_core::object`).
 //!
 //! Helper attributes on methods / functions (removed from the emitted item):
 //!
@@ -61,6 +64,10 @@ pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
             args.data = Some(meta.path.span());
             return Ok(());
         }
+        if meta.path.is_ident("mutable") {
+            args.mutable = Some(meta.path.span());
+            return Ok(());
+        }
         let slot = if meta.path.is_ident("library") {
             &mut args.library
         } else if meta.path.is_ident("namespace") {
@@ -69,7 +76,7 @@ pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
             &mut args.class
         } else {
             return Err(meta.error(
-                "unsupported #[dotnet_export] argument; expected `data`, `library = \"..\"`, `namespace = \"..\"` or `class = \"..\"`",
+                "unsupported #[dotnet_export] argument; expected `data`, `mutable`, `library = \"..\"`, `namespace = \"..\"` or `class = \"..\"`",
             ));
         };
         let lit: LitStr = meta.value()?.parse()?;
@@ -100,6 +107,16 @@ pub fn dotnet_export(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut item = parse_macro_input!(item as Item);
     let extra = expand(&mut item, &args).unwrap_or_else(|e| e.to_compile_error());
     quote!(#item #extra).into()
+}
+
+const MUTABLE_ONLY_ON_STRUCTS: &str =
+    "`mutable` only applies to opaque #[dotnet_export] structs (not records, data structs, enums, impl blocks or functions)";
+
+fn misplaced_flag(span: Option<proc_macro2::Span>) -> syn::Result<()> {
+    match span {
+        Some(span) => Err(syn::Error::new(span, MUTABLE_ONLY_ON_STRUCTS)),
+        None => Ok(()),
+    }
 }
 
 fn misplaced(lit: &Option<LitStr>, message: &str) -> syn::Result<()> {
@@ -139,11 +156,13 @@ fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream
         Item::Struct(s) => {
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
             if args.data.is_some() {
+                misplaced_flag(args.mutable)?;
                 parser::parse_data(s).and_then(|export| {
                     codegen_meta::emit_data(&export, args)?;
                     Ok(codegen_rust::data_shims(&export))
                 })
             } else if parser::is_record(s)? {
+                misplaced_flag(args.mutable)?;
                 parser::parse_record(s).and_then(|export| {
                     codegen_meta::emit_record(&export, args)?;
                     Ok(codegen_rust::record_shims(&export))
@@ -151,12 +170,16 @@ fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream
             } else {
                 parser::parse_struct(s).and_then(|export| {
                     codegen_meta::emit_struct(&export, args)?;
-                    Ok(codegen_rust::struct_shims(&export.name))
+                    Ok(codegen_rust::struct_shims(
+                        &export.name,
+                        args.mutable.is_some(),
+                    ))
                 })
             }
         }
         Item::Enum(e) => {
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
+            misplaced_flag(args.mutable)?;
             parser::parse_enum(e).and_then(|export| {
                 codegen_meta::emit_enum(&export, args)?;
                 Ok(codegen_rust::enum_shims(&export))
@@ -172,15 +195,19 @@ fn shims(item: &Item, args: &ExportArgs) -> syn::Result<proc_macro2::TokenStream
                 "`namespace = ..` belongs on the #[dotnet_export] struct, not its impl block",
             )?;
             misplaced(&args.class, "`class = ..` only applies to free functions")?;
+            misplaced_flag(args.mutable)?;
             parser::parse_impl(i).and_then(|export| {
                 codegen_meta::emit_impl(&export)?;
                 Ok(codegen_rust::impl_shims(&export))
             })
         }
-        Item::Fn(f) => parser::parse_fn(f).and_then(|m| {
-            codegen_meta::emit_function(&m, args)?;
-            Ok(codegen_rust::function_shim(&m))
-        }),
+        Item::Fn(f) => {
+            misplaced_flag(args.mutable)?;
+            parser::parse_fn(f).and_then(|m| {
+                codegen_meta::emit_function(&m, args)?;
+                Ok(codegen_rust::function_shim(&m))
+            })
+        }
         other => Err(syn::Error::new_spanned(
             other,
             "#[dotnet_export] supports structs, enums, inherent impl blocks and free functions",

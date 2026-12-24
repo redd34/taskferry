@@ -138,17 +138,17 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 
 ## Status
 
-Last full pass of the `./scripts/verify.sh` steps: 2026-12-23, branch `release/0.2.0` (macOS arm64, rustc 1.100.1, .NET
-SDK 11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (77 unit tests, 1 of them an ignored child-process
-helper; 3 runtime integration tests; 1 trybuild harness with 42 compile-fail and 5 run-pass cases), the edition 2024
-fixture (`tests/edition2024`), `Taskferry.Tests` 145/145 on each of net8.0, net9.0, net10.0 and net11.0,
-`Taskferry.Generator.Tests` 69/69, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
-`./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Miri and ASan passed
-in CI on PR #27, with data structs.
-On 2026-12-11 on `wave4`: `./scripts/miri.sh` passes (Tree Borrows on
-aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 47 passed, 3 ignored; Stacked Borrows on
-the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (129/129 under
-ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
+Last full `./scripts/verify.sh` pass: 2026-12-24, branch `feature/0.2.0-wave5` (macOS arm64, rustc 1.100.0, .NET SDK
+11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (102 unit tests, 1 of them an ignored child-process helper;
+3 runtime integration tests; 1 trybuild harness with 59 compile-fail and 11 run-pass cases), the edition 2024
+fixture (`tests/edition2024`), `Taskferry.Tests` 209/209 on each of net8.0, net9.0, net10.0 and net11.0,
+`Taskferry.Generator.Tests` 93/93, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
+`./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day:
+`./scripts/miri.sh` passes (Tree Borrows on
+aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 73 passed, 3 ignored; Stacked Borrows on
+the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (net10.0, 208/208
+under ASan). Miri and ASan passed in CI on PR #27, with data structs but without wave 5.
+The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
 - [x] Phase 1 — core FFI runtime + `Taskferry.Runtime`; hand-wired gate: `ZeroCopyMemoryTests.HandWired_AsyncTransform_ReturnsZeroCopyMemoryOwner`
 - [x] Phase 2 — `#[dotnet_export]` + `Taskferry.Generator` + cancellation; NativeAOT gate: `dotnet/Taskferry.AotSmoke` (published and run by `verify.sh`)
@@ -173,6 +173,10 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
 - [x] Wave 4 objects (branch `wave4-objects`, on `wave3`): objects as stream items (also `Arc<T>`,
   `Option<Arc<T>>`, `Vec<Arc<T>>`; prefetched items disposed on break / dispose / cancel), `Option<&T>` /
   `Option<Arc<T>>` parameters, `Vec<Arc<T>>` returns, TFY008 for objects by value; AotSmoke covers objects.
+- [x] Wave 5 object collections (branch `wave5-object-collections`, manifest 6): `&[Arc<T>]` / `Vec<Arc<T>>` /
+  `Option<Vec<Arc<T>>>` parameters (`ReadOnlySpan<T>` / `T[]` on streams / `T[]?`; every element AddRef'd by
+  `ObjectArrayArg<T>`, Rust clones each `Arc` before the shim returns), `Option<Vec<Arc<T>>>` returns and stream
+  items (`T[]?`); gate: `ObjectSurfaceTests.ObjectArrayParameters_*`, `OptionalObjectArrays_*`
 - [x] B21 (`wave3-b21`): same-named exported types are a compile error (macro) / TFY009 (generator) instead of
   binding the wrong C# type
 - [x] Wave 4 .NET side (branch `wave4-dotnet`): sync shims skip zeroing (H3), one-item `RustAsyncEnumerator`
@@ -193,6 +197,20 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
 - [x] 0.2.0 prepared (branch `release/0.2.0`, on `release/0.1.1`, not pushed or published): `dotnet build` runs cargo
   (`TaskferryCrate`), `Taskferry.Templates` (`scripts/check-templates.sh`), data structs, `TaskferryVisibility`, README
   split into README + `docs/REFERENCE.md`, `samples/HtmlRewriter` (`lol_html`, run in CI on Linux). Open: the library template's workflow has never run on GitHub.
+- [x] Wave 5 (branch `wave5`, merged into 0.2.0 on `feature/0.2.0-wave5`; manifest 6, ABI 3): `&[bool]` / `Vec<bool>` elements (issue #6;
+  gate: `BoolElementTests`), `Func` returning `Option<R>` / `Vec<T>` / `Vec<String>` (issue #8; gate:
+  `FuncCallbackTests`), W5 regression tests
+- [x] Wave 5 `&mut self` (branch `wave5-mut-self`, issue #10): `#[dotnet_export(mutable)]` structs behind a Tokio
+  mutex (`taskferry_core::object`); gate: `MutableObjectTests`, trybuild `mutable.rs`
+- [x] Wave 5 async callbacks (branch `wave5-async-callbacks`, issue #9, manifest 6, ABI 3): `AsyncFunc<A, R>` as
+  `Func<.., CancellationToken, ValueTask<R>>` (`taskferry_core::callback::async_func`,
+  `RustCallbacks.CompleteAsyncCall`); gate: `AsyncCallbackTests`, `callback::async_func` tests under Miri, trybuild
+  `async_funcs.rs`
+- [x] After wave 5, also in 0.2.0 (on `feature/0.2.0-wave5`; manifest 6, ABI 3): `Option<&str>` / `Option<&[T]>`
+  parameters (issue #17; gate: `OptionBorrowedTests`), `Option` of `Callback` / `Func` / `AsyncFunc` parameters (first
+  step of issue #19) and `CallbackError::stack_trace` (issue #20), tests of the 0.2.0 features together
+  (`CrossFeatureTests`; two process aborts with data structs fixed, see `docs/BUGS.md`). Open: the win-x86 NativeAOT step
+  in `assurance.yml` (issue #25) has never run.
 
 ### Deviations from this spec (deliberate)
 
@@ -248,16 +266,45 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
   event on `RustLibrary`. `Func<A, R>` (a separate type, so `Callback<A>` is unchanged) lowers the same way with a
   `FuncCallFn` trampoline per argument + return shape: `call(state, args, ret, error) -> u8` writes `R` through
   `ret` (a `u8` for `bool`, an `FfiStringSink` for `String`) and returns 0, or writes `"<type>: <message>"` into the
-  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. `Func`
+  `error` sink and returns 1; Rust validates the value (enums) and returns `Result<R, CallbackError>`. While backtrace
+  capture is on (B16), Rust sets bit 0 of the `error` sink's `target` and .NET writes the stack trace with a second
+  `write` (`CallbackError::stack_trace`); no ABI bump, because a side that predates the bit ignores it or never sets it. `Func`
   exceptions are *not* raised on `RustCallbacks.UnhandledException`. `FfiStringSink` = `{ target, write }` (2P):
-  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. After
+  .NET calls Rust's `write(target, utf16, len)` and Rust copies into a `String` it owns. `Option<R>` (manifest 6)
+  is written as an `FfiOption<R>` (`FfiOption<byte>` for `bool?`); `Option<String>` is a string sink .NET writes only
+  for a non-null `string?`. `Vec<T>` / `Option<Vec<T>>` use an `FfiSliceSink` = `{ target, write }` (2P): .NET pins its
+  `ReadOnlyMemory<T>` for `write(target, items, len)` and Rust copies and validates the elements (`copy_valid`,
+  misaligned input included) into a `Vec` it owns, so no .NET memory outlives the call; `Vec<String>` is a string sink whose
+  `write` appends, called once per `string[]` element. Return wrappers appear in trampoline names as letters
+  (`__tfy_fn_3u32OV3u32` = `Func<u32, Option<Vec<u32>>>`), which length-prefixed names never start with. After
   `AppDomain.ProcessExit` releases are skipped and trampolines no longer call delegates (`Func` returns an error).
+  `AsyncFunc<A, R>` (C# `Func<.., CancellationToken, ValueTask<R>>`) lowers to `(state, start, release)`:
+  `start(state, args, ctx, complete, token)` invokes the delegate; .NET calls Rust's `complete(ctx, write, source)`
+  exactly once (inside `start` if the task finished synchronously, else from the thread finishing it), and
+  `complete` calls the generated writer `write(source, ret, error) -> u8` exactly once (0 ok, 1 faulted, 2
+  cancelled; `ret` as for `Func`). `ctx` is a boxed oneshot sender owned by .NET until `complete`; `token`
+  (`FfiCancelToken` = `{ state, release }`, 2P) is filled only for a pending task and owned by Rust, which calls
+  `release(state, cancel)` once: uncancelled when the result arrives, cancelled when the `AsyncFuncCall` is
+  dropped first (`CancelAsync`). A synchronously finished call recycles its `CancellationTokenSource` per thread
+  (B30); a pending one costs a `GCHandle` and an async state machine. After `ProcessExit` `start` completes with
+  an error without calling the delegate.
 - **Records implement `FfiField`** (validated field by field, so they can hold enums) instead of `FfiPrimitive`;
   by-value records cross as `MaybeUninit<Record>` with the same ABI.
 - **Runtime configuration** (not in the spec): `taskferry_core::runtime::configure`, `TASKFERRY_WORKER_THREADS` /
   `TASKFERRY_MAX_BLOCKING_THREADS`, and `RustLibrary.ConfigureRuntime` through the `taskferry_runtime_configure`
   export. A `#[dotnet_export]` function cannot configure its own runtime (every export starts it). See
   `docs/CONFIGURATION.md`.
+- **Mutable objects** (not in the spec): `#[dotnet_export(mutable)]` makes the handle
+  `Arc::into_raw(Arc<tokio::sync::Mutex<T>>)` instead of `Arc<T>` (`taskferry_core::object`). Every method, `&self`
+  included, holds the lock for the whole call; async calls request it in their inline first poll (so in call
+  order) and hold it across awaits, blocking ones take it before moving to the blocking pool. Sync calls park
+  their thread until it is free (never `blocking_lock`, which panics in the runtime context; a Tokio worker hands its
+  tasks and timers over with `block_in_place` first), and fail instead of
+  deadlocking when the lock is held further up their own thread's stack (a thread-local list of running holders,
+  set during each poll of an async holder and while a cancelled one is dropped). Impl shims reach `&self` through the `FfiReceiver` trait (`Shared`:
+  the plain, lock-free path; `Locked`), since the impl's macro cannot see the struct's `mutable`; `&mut self` shims
+  require `FfiMutable`, `self: Arc<Self>` and object params / `Arc<T>` returns `FfiObject`, which `mutable`
+  structs lack. No manifest or ABI change.
 - **Extra projects:** `dotnet/Taskferry.AotSmoke` (the AOT gate needs an executable), `dotnet/Taskferry.Generator.Tests`,
   the facade crate `crates/taskferry`, the edition 2024 fixture `tests/edition2024` and `scripts/check-docs.sh`.
 - **`TokenizerEngine` lives in `hf_tokenizer.rs`**, `StressOps` in `stress_ops.rs`; `lib.rs` holds the hand-wired
@@ -266,33 +313,49 @@ ASan). The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` w
 
 ### Supported `#[dotnet_export]` surface
 
-Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive, record or enum),
+Params: integer/float primitives, `bool`, `&[T]`, `&str`, `String`, `Vec<T>` (T primitive, `bool`, record or enum;
+`bool` elements are C# `bool`, one byte, and bytes other than 0 / 1 from .NET are rejected),
 `&[&str]` / `Vec<String>` (`ReadOnlySpan<string>`; `string[]` on streams, where `&[&str]` is rejected), `Option<T>`
-(T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `#[dotnet_export]` records and enums by value,
+(T: primitive, `bool`, `String`, `Vec<T>`, record, enum), `Option<&str>` / `Option<&[T]>` (`string?` /
+`ReadOnlyMemory<T>?`; T primitive, `bool`, record, enum; a `u8` flag, then the slice, read in place; not on streams),
+`#[dotnet_export]` records and enums by value,
 `Callback<A>` (`Action<..>`; A: `()`, primitive, `bool`, `String`, record, `Copy` enum, or a 2-/3-tuple of those),
 `&T` / `Arc<T>` / `&Self` of a `#[dotnet_export]` struct (the generated class; AddRef'd for the call, a disposed
 one throws `ObjectDisposedException`; async shims clone the `Arc` synchronously; `&T` not on streams),
 `Option<&T>` / `Option<Arc<T>>` of such a struct (`T?`: one handle argument, null = `None`; `Option<&T>` not on streams),
-`Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum).
+`&[Arc<T>]` / `Vec<Arc<T>>` / `&[Arc<Self>]` of such a struct (`ReadOnlySpan<T>`; `T[]` on streams, where `&[Arc<T>]` is
+rejected; an `FfiReadOnlySlice` of handles, each AddRef'd for the call by `ObjectArrayArg<T>`, a null element throws
+`ArgumentNullException` and a disposed one `ObjectDisposedException` before the native call; the shim clones every
+`Arc` before it returns, also for sync calls), `Option<Vec<Arc<T>>>` (`T[]?`: a `u8` flag, then the handles),
+`Func<A, R>` (`Func<.., R>`; A as for `Callback`, R: `()`, primitive, `bool`, `String`, record, `Copy` enum,
+`Option` of those (`T?` / `string?`), `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum (`ReadOnlyMemory<T>` /
+`ReadOnlyMemory<T>?`, copied into Rust during the call), `Vec<String>` (`string[]`)),
+`AsyncFunc<A, R>` (`Func<.., CancellationToken, ValueTask<R>>`, `ValueTask` for `()`; A and R as for `Func`; awaited
+by Rust, dropping the call cancels the token; BUGS B30),
+`Option` of each of these three (a nullable delegate; null = handle 0 = `None`, nothing registered).
 Returns:
 the same owned types plus `Vec<String>` (`string[]`), `()`, `Self` (sync constructors), a `#[dotnet_export]` struct
 `T` / `Arc<T>` / `Self` (also in `Option`; the generated class owns a new strong reference), `Vec<Arc<T>>` (`T[]`;
-an owned slice of handles whose drop function releases the ones .NET did not take over), each optionally in
+an owned slice of handles whose drop function releases the ones .NET did not take over; also in `Option`: `T[]?`), each optionally in
 `RustResult<_>`; `impl Stream<Item = RustResult<T>>` (also of objects `T` / `Arc<T>` / `Option<Arc<T>>` /
-`Vec<Arc<T>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
+`Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`: the consumer disposes each item; prefetched items not consumed are disposed by the enumerator). Async constructors: an `async fn`
 without receiver returning `Self` is `static ValueTask<T> <Name>Async` (`new` → `CreateAsync`). Manifest version 6. Data structs (`#[dotnet_export(data)]`): named-field structs of primitives, `bool`, `String`,
 `Option`, `Vec`, `HashMap` / `BTreeMap`, records, enums and other data structs, copied through one byte buffer (format in
 `taskferry-core/src/data.rs`, mirrored by `RustData.cs`) to a C# `sealed record`; by value, in `Option`, `&[T]`, `Vec<T>`,
 returns and stream items; encoding must not panic (return values are converted outside the panic guard). Records: `#[repr(C)] #[derive(Clone, Copy)]` structs of
 primitives/`bool`/records/enums (C# sequential struct, layout checked at load; a `bool` field is a C# `byte` behind
 a `bool` property, and bytes other than 0 / 1 from .NET are rejected). Enums: fieldless with explicit
-`#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver; module-level
+`#[repr(u8..i64)]`; incoming values validated. Methods take `&self`, `self: Arc<Self>` or no receiver, and `&mut self`
+on a `#[dotnet_export(mutable)]` struct (sync, async, blocking, stream; `mutable` objects need only `Send` (`Sync` too
+for async `&self` methods, whose future holds `&T`), are
+locked by every method for the whole call, and cannot be `&T` / `Arc<T>` params, `self: Arc<Self>` receivers or
+`Arc<T>` / `Vec<Arc<T>>` returns: return them by value; BUGS B31); module-level
 fns bind to `<Library>Functions` (`class = ..`). `#[taskferry(skip)]` omits a method, `#[taskferry(blocking)]` runs
 an async fn on the blocking pool. Namespace: `namespace = ..` > `TaskferryNamespace` > PascalCase library. Borrowed
-params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of borrowed
-types other than objects, `bool` slice / `Vec` elements, objects by value / in records / callbacks / slice or `Vec` params (TFY008),
-`Option<Vec<Arc<T>>>`, `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` returning `Option` / `Vec` / borrowed
-types, async callbacks, callbacks inside records / `Option` / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
+params must use elided lifetimes. Stream methods cannot take borrowed params. Unsupported: `Option` of
+`&[&str]` / `&[Arc<T>]` / a slice of data structs, objects by value / in records / callbacks / as by-value slice or `Vec`
+elements (TFY008), `&[&T]` (take `&[Arc<T>]`), `&Callback`, `Callback<&str>`, callbacks with more than 3 arguments, `Func` / `AsyncFunc` returning borrowed types,
+objects, data structs, `Option<Option<..>>` or `Option<Vec<String>>`, callbacks inside records / returns. Errors: `RustError::with_code` and the `ErrorCode` trait
 (`RustError::from_coded`) set `RustFfiException.ErrorCode`. The Tokio runtime is configurable
 (`docs/CONFIGURATION.md`).
 

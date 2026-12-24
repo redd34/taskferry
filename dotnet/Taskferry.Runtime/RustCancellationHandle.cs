@@ -63,6 +63,7 @@ public sealed unsafe partial class RustLibrary
     /// <summary>
     /// Captures a Rust backtrace into <see cref="RustFfiException.RustBacktrace"/> for every caught panic
     /// (<c>true</c>) or never (<c>false</c>), overriding <c>TASKFERRY_BACKTRACE</c> / <c>RUST_BACKTRACE</c>.
+    /// Also decides whether Rust gets the stack trace of a failed <c>Func</c> delegate (<c>CallbackError::stack_trace</c>).
     /// Process-wide for this library, until <see cref="ResetBacktraceCapture"/>.
     /// </summary>
     public void SetBacktraceCapture(bool enabled) =>

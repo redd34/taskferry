@@ -17,7 +17,7 @@ Settings apply in this order, later ones winning:
    | Variable | Meaning |
    |---|---|
    | `TASKFERRY_WORKER_THREADS` | Async worker threads (positive integer) |
-   | `TASKFERRY_MAX_BLOCKING_THREADS` | Blocking-pool limit, which bounds concurrent `#[taskferry(blocking)]` bodies (positive integer) |
+   | `TASKFERRY_MAX_BLOCKING_THREADS` | Blocking-pool limit, which bounds concurrent `#[taskferry(blocking)]` bodies (positive integer). A low limit can deadlock `mutable` objects ([BUGS.md](BUGS.md), B31) |
 
    An invalid value is ignored, with a message on stderr. They must be in the process environment before it
    starts: `Environment.SetEnvironmentVariable` in .NET does not change the native environment on Linux / macOS,

@@ -1,5 +1,5 @@
-error: callback return values must be (), a primitive, bool, String, or a #[dotnet_export] record / enum
- --> tests/ui/func_unsupported_ret.rs:9:37
+error: `Vec` elements must be integer / float primitives, bool or #[dotnet_export] records
+ --> tests/ui/func_unsupported_ret.rs:9:41
   |
-9 |     pub fn each(&self, f: Func<u32, Vec<u8>>) {
-  |                                     ^^^^^^^
+9 |     pub fn each(&self, f: Func<u32, Vec<Vec<u8>>>) {
+  |                                         ^^^^^^^

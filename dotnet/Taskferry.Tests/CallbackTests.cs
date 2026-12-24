@@ -272,6 +272,71 @@ public class CallbackTests
         await AssertReleased(before);
     }
 
+    [Fact]
+    public async Task OptionalDelegates_NullIsNone_AndRegistersNothing()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        using (var ops = CallbackOps.Create())
+        {
+            // Sync.
+            uint sum = 0;
+            Assert.Equal(4u, ops.MaybeCountTo(4, v => sum += v));
+            Assert.Equal(6u, sum);
+            Assert.Equal(before, RustCallbacks.LiveCallbacks);
+            Assert.Equal(0u, ops.MaybeCountTo(4, null));
+
+            // Async, next to a required delegate: only the delegates that exist are held.
+            long live = 0;
+            Assert.False(await ops.MaybeFirstAsync(null, () => live = RustCallbacks.LiveCallbacks));
+            Assert.Equal(before + 1, live);
+            await AssertReleased(before);
+            uint first = 0;
+            Assert.True(await ops.MaybeFirstAsync(v => first = v, () => live = RustCallbacks.LiveCallbacks));
+            Assert.Equal((1u, before + 2), (first, live));
+            await AssertReleased(before);
+
+            // Streams own their delegate, if any, until they are dropped.
+            var items = new List<uint>();
+            await foreach (uint i in ops.MaybeProgress(3, null))
+            {
+                Assert.Equal(before, RustCallbacks.LiveCallbacks);
+                items.Add(i);
+            }
+            var progress = new ConcurrentQueue<uint>();
+            await foreach (uint i in ops.MaybeProgress(3, progress.Enqueue)) items.Add(i);
+            Assert.Equal([0u, 1, 2, 0, 1, 2], items);
+            Assert.Equal(new uint[] { 0, 1, 2 }, progress);
+        }
+        await AssertReleased(before);
+    }
+
+    [Fact]
+    public async Task OptionalDelegates_AreReleased_WhenTheCallFailsOrNeverStarts()
+    {
+        long before = RustCallbacks.LiveCallbacks;
+        var ops = CallbackOps.Create();
+        foreach (Action<uint>? cb in new Action<uint>?[] { null, _ => { } })
+        {
+            // A Rust error.
+            Assert.Equal("nothing to count", Assert.Throws<RustFfiException>(() => ops.MaybeCountTo(0, cb)).Message);
+            // A missing required delegate, checked before anything is registered.
+            Assert.Throws<ArgumentNullException>(() => ops.MaybeFirstAsync(cb, null!));
+            Assert.Equal(before, RustCallbacks.LiveCallbacks);
+        }
+        ops.Dispose();
+        foreach (Action<uint>? cb in new Action<uint>?[] { null, _ => { } })
+        {
+            // The native call never starts.
+            Assert.Throws<ObjectDisposedException>(() => ops.MaybeCountTo(1, cb));
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () => await ops.MaybeFirstAsync(cb, () => { }));
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            {
+                await foreach (uint _ in ops.MaybeProgress(1, cb)) { }
+            });
+            Assert.Equal(before, RustCallbacks.LiveCallbacks);
+        }
+    }
+
     /// <summary>
     /// B17: once <see cref="AppDomain.ProcessExit"/> has been raised, a release from Rust leaves the handle
     /// alone. Exercised through the release function pointer Rust calls (a real process exit cannot be
