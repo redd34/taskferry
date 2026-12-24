@@ -61,7 +61,7 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 | Code | Severity | Meaning |
 |---|---|---|
 | TFY002 | error | A Rust method maps to a C# member that already exists or would hide a `SafeHandle` / `object` member (`dispose`, `to_string`, `release_handle`, two methods with the same C# name, ...). Rename it in Rust; overloads are not generated ([BUGS.md](BUGS.md), B7) |
-| TFY003 | warning | A `#[dotnet_export] impl` block has no exported object, so its methods are not bound: the struct has no `#[dotnet_export]`, or is a record or `data` struct |
+| TFY003 | warning | A `#[dotnet_export] impl` block has no exported object, so its functions are not bound: the struct has no `#[dotnet_export]`, or is a record or `data` struct. With a method taking `self` or a constructor in the block, the crate does not compile instead ("needs `..` to be an exported object") |
 | TFY004 | warning | The manifest has no exports for the `TaskferryLibrary` you set (the message lists the libraries it has) |
 | TFY005 | warning | A generated type is named like a segment of its namespace (`tokenizer::Tokenizer`); set `TaskferryNamespace` or `#[dotnet_export(namespace = "..")]` |
 | TFY006 | error | A member uses a type that is not a `#[dotnet_export]` type of the same library; only that member is skipped |

@@ -5,13 +5,13 @@ Last full run: **2026-12-24**, macOS arm64, rustc 1.100.0, .NET SDK 11.0.101 wit
 
 | Suite | Tests | Passed |
 |---|---:|---:|
-| Rust unit tests (`taskferry-core` 72, `taskferry-macros` 15, `taskferry-example` 11) | 98 | 97 (1 ignored: the child-process helper `hook_child`) |
+| Rust unit tests (`taskferry-core` 76, `taskferry-macros` 15, `taskferry-example` 11) | 102 | 101 (1 ignored: the child-process helper `hook_child`) |
 | Rust integration tests (`taskferry-core/tests/`: `runtime_configure`, `runtime_env`, `runtime_fallback`) | 3 | 3 |
 | `trybuild` harness (`taskferry-macros/tests/ui.rs`: 59 compile-fail + 11 run-pass cases) | 1 | 1 |
-| `Taskferry.Tests` on net8.0 | 206 | 206 |
-| `Taskferry.Tests` on net9.0 | 206 | 206 |
-| `Taskferry.Tests` on net10.0 | 206 | 206 |
-| `Taskferry.Tests` on net11.0 | 206 | 206 |
+| `Taskferry.Tests` on net8.0 | 208 | 208 |
+| `Taskferry.Tests` on net9.0 | 208 | 208 |
+| `Taskferry.Tests` on net10.0 | 208 | 208 |
+| `Taskferry.Tests` on net11.0 | 208 | 208 |
 | `Taskferry.Generator.Tests` | 93 | 93 |
 | Quick-start sample (`samples/QuickStart`, net8.0 to net11.0) | 4 | 4 |
 | NativeAOT publish + run (`Taskferry.AotSmoke`, net8.0 to net11.0) | 4 | 4 |
@@ -61,7 +61,7 @@ The key tests were checked to fail when the property they protect is removed (do
 | Revert the `ArgumentNullException` check before callback handles are allocated | `CallsThatFailOrNeverStart_StillReleaseTheCallback` fails |
 | Read a Rust buffer after freeing it in `drop_vec` (`memory.rs`) | `./scripts/asan.sh --filter Output_IsTheRustBuffer` aborts with a heap-use-after-free report |
 
-## Rust unit tests (98)
+## Rust unit tests (102)
 
 | Test | Verifies |
 |---|---|
@@ -163,6 +163,10 @@ The key tests were checked to fail when the property they protect is removed (do
 | `object::tests::a_reentrant_sync_call_fails_instead_of_deadlocking` | A sync call into an object locked further up the same thread's stack is an error; another object is not |
 | `object::tests::async_holders_are_running_only_while_polled` | An async holder blocks re-entry only while it is polled; between polls another thread waits for the lock |
 | `object::tests::async_calls_queue_for_the_lock` | An async call queues behind a sync holder and gets the lock when it is released |
+| `object::tests::a_sync_call_waiting_on_a_worker_hands_over_its_queued_tasks` | A sync call that waits on a Tokio worker for an async call woken on that same worker does not deadlock |
+| `object::tests::a_sync_call_waiting_on_a_worker_hands_over_the_timers` | The same for an async holder that sleeps while the waiting worker is the one driving the timers |
+| `object::tests::a_sync_call_waits_where_tokio_forbids_blocking` | Waiting also works inside a user's current-thread runtime and `LocalSet`, where `block_in_place` panics |
+| `object::tests::dropping_an_async_holder_counts_as_running_it` | A sync call made while a cancelled holder is dropped is re-entrant (an error), not a deadlock |
 
 `verify.sh` also compiles the edition 2024 fixture, `tests/edition2024`: exported streams (B29) and the macro's run-pass
 tests.
@@ -196,7 +200,7 @@ lists and data structs), `data_shape`, `func_borrowed_ret`, `func_missing_ret`, 
 (`&T` / `Arc<T>` params, `self: Arc<Self>` and `Arc<T>` returns of a `mutable` struct), `mutable_misplaced`
 (`mutable` on a record, data struct, enum, impl block, function), `mutable_not_send`, `typed_mut_self` (`self: &mut Self`).
 
-`crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs`, `types.rs`, `callbacks.rs`, `objects.rs`
+`crates/taskferry-macros/tests/run/` (must compile and run): `shims.rs` (also an error that borrows from `self`), `types.rs`, `callbacks.rs`, `objects.rs`
 (object returns, `&T` / `Arc<T>` arguments released mid-flight, async constructors, `Option<&T>` /
 `Option<Arc<T>>` arguments with null, `Vec<Arc<Self>>` slots released by the slice, object-array arguments
 (`&[Arc<Self>]` with a null handle, async `Vec<Arc<T>>` released mid-flight, `Option<Vec<Arc<T>>>`), `Option<Vec<Arc<Self>>>`
@@ -206,14 +210,14 @@ returns, a stream of objects), `named_like_callbacks.rs`
 (async methods named `clone`, `to_owned`, `as_ref`, `to_string` call the user's method, not `Arc`'s; freeing an object
 whose `Drop` panics does not abort), `mutable.rs`
 (`#[dotnet_export(mutable)]` with a `Send` but not `Sync` field: sync / async / blocking / stream `&mut self`, a
-sync call waiting behind an async holder, a by-value return, release mid-flight), `async_funcs.rs` (`AsyncFunc`
+sync call waiting behind an async holder, errors that borrow from the object, a by-value return, release mid-flight), `async_funcs.rs` (`AsyncFunc`
 on an async method, a free function and a sync method, completed inside `start` and from another thread; the
 dropped call's token is cancelled), `optional_callbacks.rs` (`Option` of each callback type, null and non-null: `None`
 never calls the trampoline or the release function, a delegate is released once, also when the method fails),
 `callback_stack_traces.rs` (`CallbackError::stack_trace` of a throwing `Func` and a cancelled `AsyncFunc`, capture off, on
 and off again; kind, message and `Display` do not change).
 
-## .NET tests — `Taskferry.Tests` (206, on net8.0, net9.0, net10.0 and net11.0)
+## .NET tests — `Taskferry.Tests` (208, on net8.0, net9.0, net10.0 and net11.0)
 
 ### ZeroCopyMemoryTests (7)
 
@@ -407,7 +411,7 @@ and off again; kind, message and `Display` do not change).
 
 Every test checks that live callbacks, handles and buffers return to their baseline.
 
-### AsyncCallbackTests (15)
+### AsyncCallbackTests (16)
 
 | Test | Verifies |
 |---|---|
@@ -419,6 +423,7 @@ Every test checks that live callbacks, handles and buffers return to their basel
 | `StackTrace_ReachesRustOnlyWhileBacktraceCaptureIsOn` (theory) | As for `Func`, capture off and on: a synchronous throw, a faulted and a cancelled task |
 | `UndefinedEnumValues_AreAnErrInRust` | Out-of-range enum results, alone and in a record |
 | `CancellingTheExportedCall_CancelsTheDelegatesToken` | Cancelling the exported call cancels the delegate's token and the call throws `OperationCanceledException`; a delegate ignoring its token is discarded safely |
+| `RegistrationsOnTheTokenOfASynchronousCall_EndWithTheCall` | What a delegate registered on its token is removed before the next call reuses the token's source (B30) |
 | `ThousandConcurrentCalls` | 1,000 exported calls each awaiting a delegate; 1,000 delegate calls pending at once in one Rust future |
 | `Stream_AwaitsOneCallPerItem_BreakAndCancelStopIt` | A stream awaiting a call per item; early break; cancelling the enumeration cancels the pending item's token; a faulted task ends the stream |
 | `OptionalAsyncFunc_NullIsNone` | `Option<AsyncFunc<A, R>>` completing synchronously and later, `null`, cancelled while pending and before the start |
@@ -516,7 +521,7 @@ Every test checks that pending calls, cancellation sources, live callbacks, hand
 | `DataStructAndAsyncDelegate_WhileHoldingTheLock` | An async `&mut self` method takes and returns a data struct and awaits an `AsyncFunc`; a queued call waits for it; a failing delegate releases the lock |
 | `StreamMethod_AndByValueReturn` | A `&mut self` stream method, a `mutable` object returned by value, no leaks |
 
-### CrossFeatureTests (8: 7 methods, one theory with 2 cases)
+### CrossFeatureTests (9: 8 methods, one theory with 2 cases)
 
 Data structs with `bool` lists (`Sample`) together with `mutable` objects (`Recorder`), delegates and object arrays.
 
@@ -527,6 +532,7 @@ Data structs with `bool` lists (`Sample`) together with `mutable` objects (`Reco
 | `AsyncMethods_BorrowDataStructs_WhileTheyWaitForTheLock` | 50 calls queued for the lock keep their `&[Sample]` through a GC, and run in order; one cancelled in the queue never runs |
 | `StreamMethods_YieldDataStructs` (2 cases) | Data structs and `Option<Vec<T>>` of them as items; also when the loop stops early |
 | `DataStructs_WithDelegatesAndObjectArrays` | A data struct with a `Func`, `AsyncFunc` or `Callback` and an object array: sync, async, stream and free function |
+| `ObjectArrays_ChangedByTheCallsOwnDelegate` | A delegate that replaces and clears elements of the object array passed to its own call (sync and async): Rust sees the original objects, and exactly those are released |
 | `OptionalArguments_OfEveryKind_InOneCall` | `Option<Sample>`, `Option<&str>`, `Option<&[bool]>` and two optional delegates on one sync and one async method: all null, all set, empty, pending across a compacting GC, failed and never started |
 | `FailedCalls_ReleaseEveryArgument` | Throwing delegates and disposed objects leave no delegate, object or buffer behind |
 
@@ -615,9 +621,9 @@ Details, flags and their reasons are in [ASSURANCE.md](ASSURANCE.md).
 | Same, Stacked Borrows, host | local, 2026-12-11 | Pass (the three `unfold` + `yield_now` stream tests skipped: a Stacked Borrows false positive reproduced without taskferry code) |
 | Same, Tree Borrows, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc` | local, 2026-12-11 | Pass, including the 32-bit layout expectations |
 | `./scripts/miri.sh`, all three passes (adds the `callback::async_func` completion tests) | local, 2026-12-18 (`wave5-async-callbacks`) | Pass (core, Tree Borrows: 63 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 60 passed, 3 ignored, 3 skipped) |
-| Same, everything in 0.2.0 together | local, 2026-12-24 (`feature/0.2.0-wave5`) | Pass (core, Tree Borrows: 69 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 66 passed, 3 ignored, 3 skipped) |
+| Same, everything in 0.2.0 together | local, 2026-12-24 (`feature/0.2.0-wave5`) | Pass (core, Tree Borrows: 73 passed, 3 ignored on the host and on both i686 targets; Stacked Borrows: 70 passed, 3 ignored, 3 skipped) |
 | `./scripts/asan.sh`: `Taskferry.Tests` against an AddressSanitizer build of the example cdylib | local macOS arm64, 2026-12-11 (`wave4-hotpath`) | 117/117, no reports |
-| Same, net10.0, everything in 0.2.0 together | local macOS arm64, 2026-12-24 (`feature/0.2.0-wave5`) | 206/206, no reports |
+| Same, net10.0, everything in 0.2.0 together | local macOS arm64, 2026-12-24 (`feature/0.2.0-wave5`) | 208/208, no reports |
 | CI `asan` job (Linux x64, net8.0 and net11.0) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 | CI `x86` job (Windows, i686 Rust tests, 32-bit .NET suite with `TASKFERRY_EXPECT_POINTER_SIZE=4`) | `.github/workflows/assurance.yml` | Green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12) |
 

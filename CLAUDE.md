@@ -139,14 +139,14 @@ To prevent Claude Code from stopping to ask permission every time it runs `cargo
 ## Status
 
 Last full `./scripts/verify.sh` pass: 2026-12-24, branch `feature/0.2.0-wave5` (macOS arm64, rustc 1.100.0, .NET SDK
-11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (98 unit tests, 1 of them an ignored child-process helper;
+11.0.101 + .NET 8, 9 and 10 runtimes): Rust workspace tests (102 unit tests, 1 of them an ignored child-process helper;
 3 runtime integration tests; 1 trybuild harness with 59 compile-fail and 11 run-pass cases), the edition 2024
-fixture (`tests/edition2024`), `Taskferry.Tests` 206/206 on each of net8.0, net9.0, net10.0 and net11.0,
+fixture (`tests/edition2024`), `Taskferry.Tests` 208/208 on each of net8.0, net9.0, net10.0 and net11.0,
 `Taskferry.Generator.Tests` 93/93, quick-start sample and NativeAOT publish + run on the same four; `./scripts/check-docs.sh`,
 `./scripts/check-templates.sh`, `cargo clippy -D warnings` and `cargo fmt --check` clean. Same day:
 `./scripts/miri.sh` passes (Tree Borrows on
-aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 69 passed, 3 ignored; Stacked Borrows on
-the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (net10.0, 206/206
+aarch64-apple-darwin, i686-unknown-linux-gnu and i686-pc-windows-msvc: core 73 passed, 3 ignored; Stacked Borrows on
+the host with three `futures::stream::unfold` false positives skipped) and `./scripts/asan.sh` passes (net10.0, 208/208
 under ASan). Miri and ASan passed in CI on PR #27, with data structs but without wave 5.
 The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were green on GitHub for PR #2.
 
@@ -298,9 +298,10 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
   `Arc::into_raw(Arc<tokio::sync::Mutex<T>>)` instead of `Arc<T>` (`taskferry_core::object`). Every method, `&self`
   included, holds the lock for the whole call; async calls request it in their inline first poll (so in call
   order) and hold it across awaits, blocking ones take it before moving to the blocking pool. Sync calls park
-  their thread until it is free (never `blocking_lock`, which panics in the runtime context), and fail instead of
+  their thread until it is free (never `blocking_lock`, which panics in the runtime context; a Tokio worker hands its
+  tasks and timers over with `block_in_place` first), and fail instead of
   deadlocking when the lock is held further up their own thread's stack (a thread-local list of running holders,
-  set during each poll of an async holder). Impl shims reach `&self` through the `FfiReceiver` trait (`Shared`:
+  set during each poll of an async holder and while a cancelled one is dropped). Impl shims reach `&self` through the `FfiReceiver` trait (`Shared`:
   the plain, lock-free path; `Locked`), since the impl's macro cannot see the struct's `mutable`; `&mut self` shims
   require `FfiMutable`, `self: Arc<Self>` and object params / `Arc<T>` returns `FfiObject`, which `mutable`
   structs lack. No manifest or ABI change.

@@ -20,12 +20,9 @@ Status of the four phases and the deliberate deviations from the original spec a
 - **W6 — Sanitizers.** Done locally ([ASSURANCE.md](ASSURANCE.md)): `scripts/miri.sh` (Tree Borrows with strict
   provenance on the host, `i686-unknown-linux-gnu` and `i686-pc-windows-msvc`; Stacked Borrows on the host with three
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
-  `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 206/206, no reports). CI: `.github/workflows/assurance.yml` (pull
+  `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 208/208, no reports). CI: `.github/workflows/assurance.yml` (pull
   requests, weekly, on demand). Open: Miri ignores
   leaks (B20); the NativeAOT step for win-x86 has not run on CI yet.
-- **W7 — A racy assertion.** `MutableObjectTests.SyncCall_WaitsForAnAsyncCallHoldingTheLock` asserts `hold.IsCompleted`
-  right after the waiting sync call returns, but an async call releases the lock just before its completion callback
-  reaches .NET. It failed once (net8.0, 2026-12-24) in about ten full local runs, and never in 15 runs on its own.
 
 ## Features
 

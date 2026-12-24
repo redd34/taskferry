@@ -33,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - Manifest version 6: use the same version of the crates and the NuGet packages.
 - `taskferry_core::FfiValue::from_ffi` is an `unsafe fn`. This only affects code that calls it directly.
+- `#[dotnet_export] impl` with `self` methods or constructors on a type that is not an exported object (no
+  `#[dotnet_export]`, a record or an enum) is a Rust compile error. Before, the methods were skipped with warning TFY003.
 
 ### Documentation
 

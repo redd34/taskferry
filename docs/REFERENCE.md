@@ -51,8 +51,9 @@ Tokio's blocking pool. Borrowed parameters must use elided lifetimes (`&[u8]`, n
 methods cannot take borrowed parameters. Exported objects cannot be record fields, by-value slice / `Vec` elements
 (take `&[Arc<T>]` / `Vec<Arc<T>>`) or callback arguments (TFY008).
 
-For `Option<&[T]>` and `Option<Vec<T>>`, a null `T[]` variable is not `None`: C# converts it to empty memory, and Rust
-gets `Some` of an empty slice. Pass `null` itself or `array?.AsMemory()`.
+Where the C# parameter is `ReadOnlyMemory<T>?` (`Option<&[T]>`, and `Option<Vec<T>>` of primitives, `bool`, records and
+enums), a null `T[]` variable is not `None`: C# converts it to empty memory, and Rust gets `Some` of an empty slice. Pass
+`null` itself or `array?.AsMemory()`. Lists of data structs and objects are `T[]?`, where null is `None`.
 
 `&mut self` needs `#[dotnet_export(mutable)]` on the struct. The object is then kept behind a lock that every exported
 method holds for its whole call, async ones across their awaits, and it cannot be a `&T` / `Arc<T>` parameter or an
