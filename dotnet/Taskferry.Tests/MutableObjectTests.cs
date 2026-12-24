@@ -114,8 +114,8 @@ public class MutableObjectTests
         // Blocks this thread until the async call releases the lock, then sees its update.
         Assert.Equal(11, tally.Push(1));
         Assert.True(sw.ElapsedMilliseconds >= 100, $"did not wait: {sw.ElapsedMilliseconds} ms");
-        Assert.True(hold.IsCompleted);
-        Assert.Equal(10, await hold);
+        // Its completion callback may still be on the way: Rust releases the lock first.
+        Assert.Equal(10, await hold.AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

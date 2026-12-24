@@ -299,6 +299,25 @@ public class AsyncCallbackTests
     }
 
     [Fact]
+    public async Task RegistrationsOnTheTokenOfASynchronousCall_EndWithTheCall()
+    {
+        long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
+        using (var ops = AsyncCallbackOps.Create())
+        {
+            CancellationTokenRegistration registration = default;
+            Assert.Equal(1, await ops.MapInlineAsync(1, (v, ct) =>
+            {
+                registration = ct.Register(() => { });
+                return ValueTask.FromResult((int)v);
+            }));
+            // The next call on this thread reuses the token's source; a registration still there would run
+            // when that call is cancelled.
+            Assert.False(registration.Unregister());
+        }
+        await AssertNoLeaks(callbacks, buffers);
+    }
+
+    [Fact]
     public async Task ThousandConcurrentCalls()
     {
         long callbacks = RustCallbacks.LiveCallbacks, buffers = NativeMethods.Library.LiveBuffers;
