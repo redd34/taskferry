@@ -140,6 +140,12 @@ Every exported method of a `mutable` object holds its Tokio mutex for the whole 
   the intended mutex behaviour. A callback running on a Tokio worker blocks that worker, but the worker's other
   tasks and timers move to a thread of the blocking pool first (`block_in_place`), since the call holding the lock
   may need them. If every blocking thread is busy (`TASKFERRY_MAX_BLOCKING_THREADS`), they wait for one.
+- **The blocking pool must not fill up with callers of one object.** A `#[taskferry(blocking)]` method gets the lock
+  first and then waits for a pool thread. If every pool thread runs a blocking body whose delegate makes a sync call to
+  that object, they wait for the lock and its holder waits for one of them, forever. With the default 512 threads this
+  takes 512 such callbacks at once; keep that in mind when lowering the limit.
+- **Opening a stream is a sync call:** the first `MoveNextAsync` of a stream method blocks its thread until the lock is
+  free, and does not see a cancellation while it waits. Reading the stream afterwards does not need the lock.
 - **Re-entrancy:** a sync call into an object from a callback that one of the object's own methods invoked on the
   same thread (a sync method, or an async one while it is being polled, or dropped because it was cancelled) fails
   with a `RustFfiException`
