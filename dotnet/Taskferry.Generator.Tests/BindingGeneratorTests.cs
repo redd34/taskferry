@@ -1319,6 +1319,7 @@ public class BindingGeneratorTests
                 M("keep_async", "async", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
                 M("count", ret: "i32", ps: [("all", "option<vec<ref<Session>>>")]),
                 M("count_async", "async", ret: "i32", ps: [("all", "option<vec<ref<Session>>>")]),
+                M("shadow", ps: [("nameof", "ref<Session>"), ("some", "slice<ref<Session>>"), ("rest", "option<vec<ref<Session>>>")]),
                 M("each", "stream", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
                 M("maybe", ret: "option<vec<Session>>"),
                 M("maybe_async", "async", ret: "option<vec<Session>>"),
@@ -1327,7 +1328,7 @@ public class BindingGeneratorTests
         AssertClean(r);
         // Every element is AddRef'd (and released) by the argument helper; streams take an array.
         Assert.Contains("global::System.ReadOnlySpan<global::Demo.Session> @all", r.Source);
-        Assert.Contains("using var __p_all = new global::Taskferry.Runtime.ObjectArrayArg<global::Demo.Session>(@all, nameof(@all));", r.Source);
+        Assert.Contains("using var __p_all = new global::Taskferry.Runtime.ObjectArrayArg<global::Demo.Session>(@all, \"all\");", r.Source);
         Assert.Contains("global::Demo.Session[] @all", r.Source);
         Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(@all);", r.Source);
         Assert.Contains("global::Demo.Session[]? @all", r.Source);

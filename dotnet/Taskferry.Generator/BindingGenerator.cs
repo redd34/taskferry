@@ -869,7 +869,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 {
                     decls.Add($"global::System.ReadOnlySpan<{objectType}> {n}");
                 }
-                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, nameof({n}));");
+                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, \"{camel}\");");
                 args.Add($"{local}.Slice");
                 nativeParams.Add($"{Rt}FfiReadOnlySlice");
             }
@@ -879,7 +879,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
                 // `Option<Vec<Arc<T>>>`: as above, null for None.
                 string objectType = ObjectType(optionalArrayObject, types) ?? throw new UnknownTypeException(optionalArrayObject);
                 decls.Add($"{objectType}[]? {n}");
-                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, nameof({n}));");
+                pres.Add($"using var {local} = new {Rt}ObjectArrayArg<{objectType}>({n}, \"{camel}\");");
                 args.Add($"(byte)({n} is null ? 0 : 1)");
                 args.Add($"{local}.Slice");
                 nativeParams.Add("byte");
