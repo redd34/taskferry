@@ -93,9 +93,10 @@ public class BindingGeneratorTests
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
         .ToArray();
 
-    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null, string? taskferryVisibility = null)
+    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null, string? taskferryVisibility = null,
+        DocumentationMode documentation = DocumentationMode.Parse, LanguageVersion language = LanguageVersion.Latest)
     {
-        var parse = new CSharpParseOptions(LanguageVersion.Latest);
+        var parse = new CSharpParseOptions(language, documentation);
         var compilation = CSharpCompilation.Create(
             "Consumer",
             userCode.Length == 0 ? [] : [CSharpSyntaxTree.ParseText(userCode, parse)],
@@ -200,6 +201,19 @@ public class BindingGeneratorTests
             }
             """;
         AssertClean(Run(Manifest(Struct("Engine"), Impl("Engine", "demo", AllShapes())), userCode: user));
+    }
+
+    /// <summary>
+    /// <c>GenerateDocumentationFile=true</c> in the consuming project: undocumented Rust items, enum members and
+    /// <c>ReleaseHandle()</c> must not raise CS1591 (an error under <c>TreatWarningsAsErrors</c>).
+    /// </summary>
+    [Fact]
+    public void DocumentationFileOn_GeneratedCodeRaisesNoDocumentationWarnings()
+    {
+        var r = Run(Manifest([.. TypeShapes(), Struct("Plain"), Impl("Plain", "demo", AllShapes()[1..]),
+            Data("Note", ("text", "string"), ("count", "option<u32>"))]), documentation: DocumentationMode.Diagnose);
+        AssertClean(r);
+        Assert.All(r.Generated, t => Assert.Contains("#pragma warning disable CS1591", t.ToString()));
     }
 
     [Fact]
