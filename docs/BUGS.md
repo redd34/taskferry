@@ -51,10 +51,23 @@ items holds.
 ### B13 — Removing a crate's last export leaves a stale manifest fragment
 The manifest is merged from per-crate fragments, and nothing runs the macro for a crate that no
 longer has exports, so its fragment stays (likewise, a compile that fails after macro expansion
-still rewrites the fragment). Contained on the .NET side: exports are resolved lazily per method
-(a missing one throws `EntryPointNotFoundException` naming the symbol, only for that call), and
-symbol names carry a signature hash, so a stale entry cannot call into a changed ABI.
-**Workaround:** delete `<target>/<profile>/taskferry-bindings/` and rebuild.
+still rewrites the fragment). The same happens to a crate that is renamed or removed from the build: its fragment
+stays under the old name, and the manifest keeps listing its exports. Nothing known during macro expansion proves
+such a fragment stale (cargo may still hold the old crate in its cache, B32; cargo does not delete old artifacts
+either), so fragments are never dropped automatically. Fails closed on the .NET side: method exports are resolved
+lazily (a missing one throws `EntryPointNotFoundException` naming the symbol, only for that call), and
+symbol names carry a signature hash, so a stale entry cannot call into a changed ABI. A stale record, data struct or
+enum of a bound library is checked when the library loads: if the library no longer has that exact type, its first
+use throws (a `TypeInitializationException` around an `InvalidOperationException` "does not match the Rust type in
+the loaded library"), and so does every later call into that library.
+**Mitigated for renames:** a cdylib renamed in place (same package directory and source file) no longer stays the
+manifest's `default_library` when the old name sorts first (`a_renamed_crate_is_not_the_default_library`,
+`tests/manifest.rs`); its old entries are still listed.
+**Workaround:** delete `<target>/<profile>/taskferry-bindings/`, then make cargo recompile every crate that has
+exports: `cargo clean -p <crate>` for each of them, with the flags of the build (`--release`, `--target <triple>`;
+without `--release` it cleans only the dev profile), then `cargo build`. Or run `cargo clean` and build.
+Deleting the directory alone is not enough: cargo does not know the fragments, so a crate it has cached is not
+recompiled and its exports would be missing from the manifest (or there would be no manifest at all).
 No build warning detects it: fragments are written during macro expansion (before the artifact exists),
 rewritten only when they change, and a crate without exports runs no taskferry code, so neither file times nor
 contents tell a stale fragment from a current one. A reliable check needs a hook that runs after each crate's
@@ -161,6 +174,25 @@ Every exported method of a `mutable` object holds its Tokio mutex for the whole 
   object keeps whatever state the method left behind.
 - **Cancellation** drops a call waiting for the lock (it never runs) or running with it (the lock is released at
   its next await). A `#[taskferry(blocking)]` body that already started keeps the lock until it finishes (B9).
+
+### B32 — The manifest describes the build that compiled last, not the library on disk
+The manifest is written while a crate compiles, and cargo does not know it. When cargo reuses a cached build,
+no compiler runs and the manifest is not touched. Switching between configurations that cargo has cached
+therefore leaves the manifest of the previous one next to the library of the current one: `cargo build -p app`,
+`cargo build -p app --features extra`, `cargo build -p app` again ends with the library built without `extra` and
+a manifest that still lists the exports behind `extra`. The same goes for cached switches of `RUSTFLAGS` / `--cfg`,
+or of a git branch whose sources cargo considers unchanged. For the same reason a deleted manifest, or a deleted
+`taskferry-bindings/` directory, is not written again by a build that compiles nothing, and only partly by a build
+that recompiles some of the exporting crates (B13).
+Fails closed, as B13: a method the library does not have throws `EntryPointNotFoundException` for that call only, a
+changed signature has another symbol name, and a record, data struct or enum that differs fails the first use of the
+library (`TypeInitializationException`, as above). Exports that the library has but the manifest lacks are just not bound.
+**Workaround:** after switching, make cargo recompile every crate that has exports, in the configuration you
+want: `cargo clean -p <crate>` for each of them with the flags of the build (`--release`, `--target <triple>`), then
+build; then `dotnet build`. (`cargo clean -p` also drops the other cached configurations of those crates.)
+**Fix (planned):** derive the manifest from the built artifact instead of from macro expansion.
+Covered as a known limit by `cargo_builds_write_the_manifest` (`crates/taskferry-macros/tests/manifest.rs`), which
+also checks the workaround.
 
 ## Fixed
 
