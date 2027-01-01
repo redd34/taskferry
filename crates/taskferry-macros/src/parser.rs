@@ -5,6 +5,7 @@
 //! then requires `FfiValue` / `FfiField` of it, which only those exports implement.
 
 use proc_macro2::Span;
+use quote::ToTokens;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -1278,9 +1279,14 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         return Ok(Ty::Handle);
     }
     owned_ty(ty)?.ok_or_else(|| {
+        // `Pin<Box<dyn Stream<..>>>`, `BoxStream<..>`: only `impl Stream` is recognised.
+        let hint = match ty.to_token_stream().to_string().contains("Stream") {
+            true => "; to export a stream, return `impl Stream<Item = RustResult<T>>`",
+            false => "",
+        };
         Error::new(
             ty.span(),
-            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`)",
+            format!("unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`){hint}"),
         )
     })
 }
@@ -1373,7 +1379,6 @@ fn doc(attrs: &[Attribute]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quote::ToTokens;
 
     #[test]
     fn make_stream_static_only_where_needed() {
