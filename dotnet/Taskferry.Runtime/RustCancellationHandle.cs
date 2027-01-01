@@ -28,6 +28,11 @@ public sealed unsafe partial class RustLibrary
     /// <summary>Must equal <c>taskferry_core::ABI_VERSION</c> of every loaded library.</summary>
     public const uint AbiVersion = 3;
 
+    /// <summary>
+    /// Wraps a library that is already loaded (a <see cref="NativeLibrary"/> handle), after checking its ABI version.
+    /// Generated bindings use <see cref="Load"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The library's taskferry ABI version is not <see cref="AbiVersion"/>.</exception>
     public RustLibrary(nint handle)
     {
         _handle = handle;
@@ -46,7 +51,38 @@ public sealed unsafe partial class RustLibrary
     }
 
     /// <summary>Loads <paramref name="name"/> using the standard native-library probing for <paramref name="assembly"/>.</summary>
-    public static RustLibrary Load(string name, Assembly assembly) => new(NativeLibrary.Load(name, assembly, null));
+    /// <exception cref="DllNotFoundException">The library was not found, or the loader rejected it; the message lists the usual causes.</exception>
+    /// <exception cref="BadImageFormatException">The file is not a native library for this process's architecture.</exception>
+    public static RustLibrary Load(string name, Assembly assembly)
+    {
+        nint handle;
+        try
+        {
+            handle = NativeLibrary.Load(name, assembly, null);
+        }
+        catch (DllNotFoundException e)
+        {
+            throw new DllNotFoundException(LoadFailure(name, e), e);
+        }
+        catch (BadImageFormatException e)
+        {
+            throw new BadImageFormatException(LoadFailure(name, e), e);
+        }
+        return new(handle);
+    }
+
+    /// <summary>What a failed load of <paramref name="name"/> usually means; the loader's own text stays in the inner exception.</summary>
+    private static string LoadFailure(string name, Exception e) =>
+        $"Taskferry could not load the Rust native library '{name}' ({e.GetType().Name}) for runtime identifier " +
+        $"'{RuntimeInformation.RuntimeIdentifier}' (process architecture {RuntimeInformation.ProcessArchitecture}); " +
+        $"the application directory is '{AppContext.BaseDirectory}'. Usual causes: " +
+        "(1) the library was not built or not copied for this platform: look for a TASKFERRY002 warning in the build output, " +
+        $"and in a NuGet package check that it has a 'runtimes/{RuntimeInformation.RuntimeIdentifier}/native' entry (or one for a compatible runtime identifier); " +
+        $"(2) the library was built for another architecture than {RuntimeInformation.ProcessArchitecture}; " +
+        "(3) on Linux, a glibc library on a musl system (Alpine) or the reverse ('linux-x64' and 'linux-musl-x64' are different builds), " +
+        "or a system library it needs is missing ('ldd' shows which). " +
+        "See https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md#dllnotfoundexception. " +
+        "The inner exception has the loader's own message.";
 
     /// <summary>Throws unless <paramref name="nativeVersion"/> (null: export missing) matches <see cref="AbiVersion"/>.</summary>
     internal static void CheckAbiVersion(uint? nativeVersion)
@@ -58,6 +94,7 @@ public sealed unsafe partial class RustLibrary
             "Upgrade the Taskferry.Runtime package or the taskferry-core crate so both use the same ABI version, then rebuild.");
     }
 
+    /// <summary>The address of an exported symbol; throws <see cref="EntryPointNotFoundException"/> if the library has none of that name.</summary>
     public nint GetExport(string symbol) => NativeLibrary.GetExport(_handle, symbol);
 
     /// <summary>

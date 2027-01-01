@@ -5,6 +5,7 @@
 //! then requires `FfiValue` / `FfiField` of it, which only those exports implement.
 
 use proc_macro2::Span;
+use quote::ToTokens;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -12,7 +13,7 @@ use syn::{
     parse_quote_spanned, Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg,
     GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit,
     LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
-    TypeParamBound, TypeReference, UnOp, Visibility,
+    TypeGroup, TypeParamBound, TypeParen, TypeReference, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] = &[
@@ -263,7 +264,11 @@ pub struct EnumExport {
 }
 
 pub struct ImplExport {
+    /// The struct's name (last path segment): symbols and the manifest use it.
     pub name: Ident,
+    /// The struct as the impl block names it (`Engine`, `engine::Engine`, `super::Engine`);
+    /// the shims, generated next to the block, name it the same way.
+    pub self_ty: Type,
     pub methods: Vec<Method>,
 }
 
@@ -305,6 +310,28 @@ fn no_helpers(attrs: &[Attribute], what: &str) -> Result<()> {
         Some(a) => Err(Error::new_spanned(
             a,
             format!("#[taskferry(..)] does not apply to {what}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether `meta` is `cfg(..)`, or a `cfg_attr(..)` that can expand to one.
+fn is_cfg(meta: &Meta) -> bool {
+    meta.path().is_ident("cfg")
+        || meta.path().is_ident("cfg_attr")
+            && meta
+                .require_list()
+                .and_then(|l| l.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated))
+                .is_ok_and(|attrs| attrs.iter().skip(1).any(is_cfg))
+}
+
+/// The macro sees `#[cfg]` inside an item before rustc applies it, so the shim and the
+/// manifest would name a method / field / variant / parameter that may not be compiled.
+fn no_cfg(attrs: &[Attribute], what: &str) -> Result<()> {
+    match attrs.iter().find(|a| is_cfg(&a.meta)) {
+        Some(a) => Err(Error::new_spanned(
+            a,
+            format!("`#[cfg]` is not supported on {what} of an exported item; put it on a separate `#[dotnet_export]` item or impl block"),
         )),
         None => Ok(()),
     }
@@ -373,6 +400,7 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
     };
     let mut fields = Vec::new();
     for f in &named.named {
+        no_cfg(&f.attrs, "a field")?;
         let ty = &f.ty;
         let elem = elem_ty(ty).ok_or_else(|| {
             Error::new_spanned(ty, "record fields must be integer / float primitives, bool or #[dotnet_export] records / enums")
@@ -422,6 +450,7 @@ pub fn parse_data(item: &ItemStruct) -> Result<DataExport> {
         .iter()
         .map(|f| {
             no_helpers(&f.attrs, "fields")?;
+            no_cfg(&f.attrs, "a field")?;
             Ok(DataField {
                 name: f.ident.clone().expect("named field"),
                 ty: f.ty.clone(),
@@ -512,6 +541,7 @@ pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {
     let mut variants = Vec::new();
     let mut next: i128 = 0;
     for v in &item.variants {
+        no_cfg(&v.attrs, "a variant")?;
         if !matches!(v.fields, Fields::Unit) {
             return Err(Error::new_spanned(
                 v,
@@ -575,19 +605,26 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
             "#[dotnet_export] needs a non-generic inherent impl",
         ));
     }
-    let name = match last_segment(&item.self_ty) {
-        Some(seg) if seg.arguments.is_none() => seg.ident.clone(),
+    let self_ty = strip(&item.self_ty);
+    let name = match last_segment(self_ty) {
+        Some(seg) if seg.arguments.is_none() => &seg.ident,
         _ => return Err(Error::new_spanned(&item.self_ty, "unsupported impl target")),
     };
+    let this = SelfTy { name, ty: self_ty };
     let mut methods = Vec::new();
     for it in &item.items {
         if let ImplItem::Fn(f) = it {
             if let Some(h) = exported(f)? {
-                methods.push(parse_sig(&f.sig, &f.attrs, h, Some(&name))?);
+                no_cfg(&f.attrs, "a method")?;
+                methods.push(parse_sig(&f.sig, &f.attrs, h, Some(this))?);
             }
         }
     }
-    Ok(ImplExport { name, methods })
+    Ok(ImplExport {
+        name: name.clone(),
+        self_ty: self_ty.clone(),
+        methods,
+    })
 }
 
 /// A module-level `#[dotnet_export] fn`, bound as a static C# method.
@@ -602,13 +639,27 @@ pub fn parse_fn(item: &ItemFn) -> Result<Method> {
     parse_sig(&item.sig, &item.attrs, h, None)
 }
 
-/// `self_name`: the impl's struct (None for a free function).
+/// The struct of an impl block: its name, and the type as the block names it (a path).
+#[derive(Clone, Copy)]
+struct SelfTy<'a> {
+    name: &'a Ident,
+    ty: &'a Type,
+}
+
+/// `this`: the impl's struct (None for a free function).
 fn parse_sig(
     sig: &Signature,
     attrs: &[Attribute],
     h: Helpers,
-    self_name: Option<&Ident>,
+    this: Option<SelfTy>,
 ) -> Result<Method> {
+    if let Some(unsafety) = &sig.unsafety {
+        return Err(Error::new_spanned(
+            unsafety,
+            "exported functions cannot be `unsafe`: .NET would call them as ordinary safe methods; export a safe function that upholds the contract",
+        ));
+    }
+    let self_name = this.map(|t| t.name);
     if !sig.generics.params.is_empty() {
         return Err(Error::new_spanned(
             &sig.generics,
@@ -623,6 +674,7 @@ fn parse_sig(
     for arg in &sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
+                no_cfg(&r.attrs, "a parameter")?;
                 if self_name.is_none() {
                     return Err(Error::new_spanned(r, "free functions cannot take `self`"));
                 }
@@ -646,6 +698,7 @@ fn parse_sig(
                 has_self = true;
             }
             FnArg::Typed(p) => {
+                no_cfg(&p.attrs, "a parameter")?;
                 let Pat::Ident(id) = &*p.pat else {
                     return Err(Error::new_spanned(
                         &p.pat,
@@ -660,7 +713,7 @@ fn parse_sig(
                 }
                 params.push(Param {
                     name: id.ident.clone(),
-                    ty: param_ty(&p.ty, self_name)?,
+                    ty: param_ty(&p.ty, this)?,
                 });
             }
         }
@@ -688,9 +741,10 @@ fn parse_sig(
         Some((Some(inner), _)) => (true, Some(inner)),
         Some((None, t)) => (false, Some(t)),
     };
-    let inner = inner.map(|t| match self_name {
-        Some(n) => subst_self(t, n),
-        None => t.clone(),
+    // Without a `$t:ty` group or parentheses around it: the shim names this type.
+    let inner = inner.map(|t| match this {
+        Some(this) => subst_self(strip(t), this.ty),
+        None => strip(t).clone(),
     });
     let inner = inner.as_ref();
     let ret = match inner {
@@ -717,16 +771,13 @@ fn parse_sig(
         }
     }
     let mut ret = ret;
-    if let (Ty::Handle, Some(name)) = (&ret, self_name) {
+    if let (Ty::Handle, Some(SelfTy { name, ty })) = (&ret, this) {
         if !has_self && kind == Kind::Sync {
             kind = Kind::Ctor;
         } else {
             // Async constructors and methods returning a new object of their own type:
             // an ordinary object return.
-            ret = Ty::Named(
-                name.unraw().to_string(),
-                Box::new(syn::parse_quote_spanned!(name.span()=> #name)),
-            );
+            ret = Ty::Named(name.unraw().to_string(), Box::new(ty.clone()));
         }
     }
     if kind == Kind::Stream {
@@ -784,10 +835,19 @@ fn is_self(ty: &Type, self_name: Option<&Ident>) -> bool {
     last_segment(ty).is_some_and(|s| s.ident == "Self" || self_name.is_some_and(|n| s.ident == *n))
 }
 
-fn last_segment(ty: &Type) -> Option<&PathSegment> {
+/// `ty` without the wrappers that mean nothing: the invisible group around a `macro_rules!`
+/// `$t:ty` fragment, and parentheses.
+fn strip(ty: &Type) -> &Type {
     match ty {
+        Type::Group(g) => strip(&g.elem),
+        Type::Paren(p) => strip(&p.elem),
+        _ => ty,
+    }
+}
+
+fn last_segment(ty: &Type) -> Option<&PathSegment> {
+    match strip(ty) {
         Type::Path(p) if p.qself.is_none() => p.path.segments.last(),
-        Type::Group(g) => last_segment(&g.elem),
         _ => None,
     }
 }
@@ -884,7 +944,7 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
             }
         }
         ("Option", Some(inner)) => {
-            if let Type::Reference(_) = inner {
+            if let Type::Reference(_) = strip(inner) {
                 return Err(Error::new_spanned(
                     inner,
                     "`Option` of a borrowed type is only supported as a parameter; use `Option<String>` / `Option<Vec<T>>`",
@@ -904,7 +964,9 @@ fn owned_ty(ty: &Type) -> Result<Option<Ty>> {
     })
 }
 
-fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
+fn param_ty(ty: &Type, this: Option<SelfTy>) -> Result<Ty> {
+    let ty = strip(ty);
+    let self_name = this.map(|t| t.name);
     // A named lifetime (`&'static [u8]`) would let safe code keep .NET-pinned
     // memory after the call unpins it.
     if let Type::Reference(r) = ty {
@@ -921,15 +983,16 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
             "exported objects are passed by reference: take `&Self` or `Arc<Self>`",
         ));
     }
-    if let Some(obj) = object_param(ty, self_name)? {
+    if let Some(obj) = object_param(ty, this)? {
         return Ok(obj);
     }
     let option_arg = last_segment(ty)
         .filter(|s| s.ident == "Option")
-        .and_then(first_type_arg);
+        .and_then(first_type_arg)
+        .map(strip);
     if let Some(inner) = option_arg {
         // `Option<&T>` / `Option<Arc<T>>`: a nullable object argument.
-        if let Some(obj) = object_param(inner, self_name)? {
+        if let Some(obj) = object_param(inner, this)? {
             if let Type::Reference(TypeReference {
                 lifetime: Some(lt), ..
             }) = inner
@@ -943,7 +1006,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         }
         // `Option<&str>` / `Option<&[T]>`: checked (lifetime included) like `&str` / `&[T]`.
         if let Type::Reference(_) = inner {
-            return match param_ty(inner, self_name)? {
+            return match param_ty(inner, this)? {
                 t @ (Ty::Str | Ty::Slice(_)) => Ok(Ty::Option(Box::new(t))),
                 _ => Err(Error::new_spanned(
                     inner,
@@ -952,7 +1015,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
             };
         }
         // `Option<Vec<Arc<T>>>`: a nullable object array.
-        if let Some(objs @ Ty::Objects { owned: true, .. }) = object_elems(inner, self_name)? {
+        if let Some(objs @ Ty::Objects { owned: true, .. }) = object_elems(inner, this)? {
             return Ok(Ty::Option(Box::new(objs)));
         }
         // `Option<Callback<A>>` / `Option<Func<A, R>>` / `Option<AsyncFunc<A, R>>`: a nullable delegate.
@@ -960,7 +1023,7 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
             return Ok(Ty::Option(Box::new(callback_ty(inner, seg)?)));
         }
     }
-    if let Some(objs) = object_elems(ty, self_name)? {
+    if let Some(objs) = object_elems(ty, this)? {
         return Ok(objs);
     }
     if let Type::Reference(r) = ty {
@@ -975,8 +1038,8 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         return callback_ty(ty, seg);
     }
     let parsed = match ty {
-        Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
-            Type::Slice(s) => match &*s.elem {
+        Type::Reference(r) if r.mutability.is_none() => match strip(&r.elem) {
+            Type::Slice(s) => match strip(&s.elem) {
                 Type::Reference(inner)
                     if inner.mutability.is_none()
                         && last_segment(&inner.elem).is_some_and(|s| s.ident == "str") =>
@@ -1007,8 +1070,8 @@ fn param_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
 
 /// `&T` / `Arc<T>` where `T` is `Self` or a plain path type: an exported object argument
 /// (`FfiObject`, checked by the generated shim).
-fn object_param(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
-    let (inner, arc) = match ty {
+fn object_param(ty: &Type, this: Option<SelfTy>) -> Result<Option<Ty>> {
+    let (inner, arc) = match strip(ty) {
         Type::Reference(r) if r.mutability.is_none() => (&*r.elem, false),
         _ => match last_segment(ty).filter(|s| s.ident == "Arc") {
             Some(seg) => match first_type_arg(seg) {
@@ -1022,12 +1085,12 @@ fn object_param(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
         return Ok(None);
     };
     if seg.ident == "Self" {
-        let Some(name) = self_name else {
+        let Some(this) = this else {
             return Err(Error::new_spanned(ty, "free functions cannot take `Self`"));
         };
         return Ok(Some(Ty::Object {
-            name: name.unraw().to_string(),
-            ty: Box::new(syn::parse_quote_spanned!(seg.ident.span()=> #name)),
+            name: this.name.unraw().to_string(),
+            ty: Box::new(this.ty.clone()),
             arc,
         }));
     }
@@ -1041,9 +1104,9 @@ fn object_param(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
 /// `Vec<Arc<T>>` / `&[Arc<T>]` where `T` is `Self` or a plain path type: an exported object
 /// array argument (`FfiObject`, checked by the generated shim). `&[&T]` is rejected: the shim
 /// must take its own references (async calls keep them), so it takes `Arc<T>` elements.
-fn object_elems(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
-    let (elem, owned) = match ty {
-        Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
+fn object_elems(ty: &Type, this: Option<SelfTy>) -> Result<Option<Ty>> {
+    let (elem, owned) = match strip(ty) {
+        Type::Reference(r) if r.mutability.is_none() => match strip(&r.elem) {
             Type::Slice(s) => (&*s.elem, false),
             _ => return Ok(None),
         },
@@ -1055,7 +1118,7 @@ fn object_elems(ty: &Type, self_name: Option<&Ident>) -> Result<Option<Ty>> {
             None => return Ok(None),
         },
     };
-    match object_param(elem, self_name)? {
+    match object_param(elem, this)? {
         Some(Ty::Object {
             name,
             ty,
@@ -1081,16 +1144,15 @@ fn object_vec(ty: &Type) -> Option<Elem> {
     named(inner).map(|n| Elem::Named(n, Box::new(arc.clone())))
 }
 
-/// `ty` with every `Self` (also inside generic arguments) replaced by the struct's name, so
-/// the type can be named outside the impl block (in the generated shim).
-fn subst_self(ty: &Type, name: &Ident) -> Type {
+/// `ty` with every `Self` (also inside generic arguments) replaced by the struct as the impl
+/// block names it, so the type can be named outside the impl block (in the generated shim).
+fn subst_self(ty: &Type, name: &Type) -> Type {
     let mut ty = ty.clone();
-    fn walk(ty: &mut Type, name: &Ident) {
+    fn walk(ty: &mut Type, name: &Type) {
         match ty {
             Type::Path(p) if p.qself.is_none() => {
                 if p.path.is_ident("Self") {
-                    let span = p.path.segments[0].ident.span();
-                    *ty = syn::parse_quote_spanned!(span=> #name);
+                    *ty = name.clone();
                     return;
                 }
                 for seg in &mut p.path.segments {
@@ -1145,7 +1207,7 @@ fn callback_ty(ty: &Type, seg: &PathSegment) -> Result<Ty> {
             ));
         }
     };
-    let args = match arg {
+    let args = match strip(arg) {
         Type::Tuple(t) if t.elems.is_empty() => Vec::new(),
         Type::Tuple(t) if (2..=3).contains(&t.elems.len()) => {
             t.elems.iter().map(callback_arg).collect::<Result<_>>()?
@@ -1171,7 +1233,7 @@ const FUNC_RET: &str = "callback return values must be (), a primitive, bool, St
 /// `R` of `Func<A, R>`. `owned_ty` already rejects the `Option` payloads no `Func` returns either
 /// (borrowed types, `Option<Option<..>>`, `Option<Vec<String>>`) with its own message.
 fn func_ret(ty: &Type) -> Result<Ty> {
-    if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
+    if matches!(strip(ty), Type::Tuple(t) if t.elems.is_empty()) {
         return Ok(Ty::Unit);
     }
     match owned_ty(ty)? {
@@ -1189,7 +1251,7 @@ fn func_ret(ty: &Type) -> Result<Ty> {
 }
 
 fn callback_arg(ty: &Type) -> Result<Ty> {
-    if let Type::Reference(_) = ty {
+    if let Type::Reference(_) = strip(ty) {
         return Err(Error::new_spanned(
             ty,
             "callback arguments are owned types (`String`, not `&str`); `Callback::<String>::call_str` passes a `&str` without allocating",
@@ -1202,7 +1264,7 @@ fn callback_arg(ty: &Type) -> Result<Ty> {
 }
 
 fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
-    if matches!(ty, Type::Tuple(t) if t.elems.is_empty()) {
+    if matches!(strip(ty), Type::Tuple(t) if t.elems.is_empty()) {
         return Ok(Ty::Unit);
     }
     if last_segment(ty)
@@ -1217,9 +1279,14 @@ fn ret_ty(ty: &Type, self_name: Option<&Ident>) -> Result<Ty> {
         return Ok(Ty::Handle);
     }
     owned_ty(ty)?.ok_or_else(|| {
+        // `Pin<Box<dyn Stream<..>>>`, `BoxStream<..>`: only `impl Stream` is recognised.
+        let hint = match ty.to_token_stream().to_string().contains("Stream") {
+            true => "; to export a stream, return `impl Stream<Item = RustResult<T>>`",
+            false => "",
+        };
         Error::new(
             ty.span(),
-            "unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`)",
+            format!("unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`){hint}"),
         )
     })
 }
@@ -1234,7 +1301,9 @@ fn result_inner(ty: &Type) -> Option<&Type> {
 
 /// `impl Stream<Item = I> + ...` -> `I`
 fn stream_item(ty: &Type) -> Option<&Type> {
-    let Type::ImplTrait(it) = ty else { return None };
+    let Type::ImplTrait(it) = strip(ty) else {
+        return None;
+    };
     it.bounds.iter().find_map(|bound| {
         let TypeParamBound::Trait(t) = bound else {
             return None;
@@ -1273,7 +1342,11 @@ pub fn make_stream_static(sig: &mut Signature) {
     }
     // Points compiler errors at the return type instead of the attribute.
     let span = ty.span();
-    let Type::ImplTrait(it) = &mut **ty else {
+    let mut ty = &mut **ty;
+    while let Type::Group(TypeGroup { elem, .. }) | Type::Paren(TypeParen { elem, .. }) = ty {
+        ty = elem;
+    }
+    let Type::ImplTrait(it) = ty else {
         return;
     };
     // A lifetime or `use<..>` bound the user wrote is left alone.
@@ -1306,7 +1379,6 @@ fn doc(attrs: &[Attribute]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quote::ToTokens;
 
     #[test]
     fn make_stream_static_only_where_needed() {

@@ -51,10 +51,23 @@ items holds.
 ### B13 — Removing a crate's last export leaves a stale manifest fragment
 The manifest is merged from per-crate fragments, and nothing runs the macro for a crate that no
 longer has exports, so its fragment stays (likewise, a compile that fails after macro expansion
-still rewrites the fragment). Contained on the .NET side: exports are resolved lazily per method
-(a missing one throws `EntryPointNotFoundException` naming the symbol, only for that call), and
-symbol names carry a signature hash, so a stale entry cannot call into a changed ABI.
-**Workaround:** delete `<target>/<profile>/taskferry-bindings/` and rebuild.
+still rewrites the fragment). The same happens to a crate that is renamed or removed from the build: its fragment
+stays under the old name, and the manifest keeps listing its exports. Nothing known during macro expansion proves
+such a fragment stale (cargo may still hold the old crate in its cache, B32; cargo does not delete old artifacts
+either), so fragments are never dropped automatically. Fails closed on the .NET side: method exports are resolved
+lazily (a missing one throws `EntryPointNotFoundException` naming the symbol, only for that call), and
+symbol names carry a signature hash, so a stale entry cannot call into a changed ABI. A stale record, data struct or
+enum of a bound library is checked when the library loads: if the library no longer has that exact type, its first
+use throws (a `TypeInitializationException` around an `InvalidOperationException` "does not match the Rust type in
+the loaded library"), and so does every later call into that library.
+**Mitigated for renames:** a cdylib renamed in place (same package directory and source file) no longer stays the
+manifest's `default_library` when the old name sorts first (`a_renamed_crate_is_not_the_default_library`,
+`tests/manifest.rs`); its old entries are still listed.
+**Workaround:** delete `<target>/<profile>/taskferry-bindings/`, then make cargo recompile every crate that has
+exports: `cargo clean -p <crate>` for each of them, with the flags of the build (`--release`, `--target <triple>`;
+without `--release` it cleans only the dev profile), then `cargo build`. Or run `cargo clean` and build.
+Deleting the directory alone is not enough: cargo does not know the fragments, so a crate it has cached is not
+recompiled and its exports would be missing from the manifest (or there would be no manifest at all).
 No build warning detects it: fragments are written during macro expansion (before the artifact exists),
 rewritten only when they change, and a crate without exports runs no taskferry code, so neither file times nor
 contents tell a stale fragment from a current one. A reliable check needs a hook that runs after each crate's
@@ -162,6 +175,25 @@ Every exported method of a `mutable` object holds its Tokio mutex for the whole 
 - **Cancellation** drops a call waiting for the lock (it never runs) or running with it (the lock is released at
   its next await). A `#[taskferry(blocking)]` body that already started keeps the lock until it finishes (B9).
 
+### B32 — The manifest describes the build that compiled last, not the library on disk
+The manifest is written while a crate compiles, and cargo does not know it. When cargo reuses a cached build,
+no compiler runs and the manifest is not touched. Switching between configurations that cargo has cached
+therefore leaves the manifest of the previous one next to the library of the current one: `cargo build -p app`,
+`cargo build -p app --features extra`, `cargo build -p app` again ends with the library built without `extra` and
+a manifest that still lists the exports behind `extra`. The same goes for cached switches of `RUSTFLAGS` / `--cfg`,
+or of a git branch whose sources cargo considers unchanged. For the same reason a deleted manifest, or a deleted
+`taskferry-bindings/` directory, is not written again by a build that compiles nothing, and only partly by a build
+that recompiles some of the exporting crates (B13).
+Fails closed, as B13: a method the library does not have throws `EntryPointNotFoundException` for that call only, a
+changed signature has another symbol name, and a record, data struct or enum that differs fails the first use of the
+library (`TypeInitializationException`, as above). Exports that the library has but the manifest lacks are just not bound.
+**Workaround:** after switching, make cargo recompile every crate that has exports, in the configuration you
+want: `cargo clean -p <crate>` for each of them with the flags of the build (`--release`, `--target <triple>`), then
+build; then `dotnet build`. (`cargo clean -p` also drops the other cached configurations of those crates.)
+**Fix (planned):** derive the manifest from the built artifact instead of from macro expansion.
+Covered as a known limit by `cargo_builds_write_the_manifest` (`crates/taskferry-macros/tests/manifest.rs`), which
+also checks the workaround.
+
 ## Fixed
 
 | Bug | Fix | Covered by |
@@ -216,3 +248,22 @@ Every exported method of a `mutable` object holds its Tokio mutex for the whole 
 | A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | `freeing_or_cancelling_a_stream_whose_drop_panics_does_not_abort`, trybuild `run/shadowed_names.rs`, `PanickingDrop_OnDispose_DoesNotAbort`, `PanickingStreamDrop_OnEarlyBreak_DoesNotAbort`, `PanickingStreamDrop_OnCancel_DoesNotAbort` |
 | A managed exception could escape the `[UnmanagedCallersOnly]` callback | `Complete` implementations catch and route to the task/enumerator; `OnComplete` fails fast with a message only on a runtime bug | `ThrowingUnpin_FailsTaskWithoutLeakingResult` |
 | A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | `DisposedOwner_CannotBePinned` |
+| `#[cfg]` on a method, record / data field, enum variant or parameter inside a `#[dotnet_export]` item was ignored by the macro, which runs before rustc applies it: where the condition was false the shim named something that did not exist (E0599 / E0061 / E0609 in generated code), and the manifest listed it either way | A compile error at the attribute (`#[cfg]`, or a `#[cfg_attr]` that can expand to one); methods that are not exported may keep it. `#[cfg]` on a whole exported item or impl block, above or below `#[dotnet_export]`, works as before | trybuild compile-fail `cfg_inside_item`; run-pass `cfg_items` |
+| An exported `pub unsafe fn` became an ordinary safe .NET method: the shim is an `unsafe extern "C" fn`, so its call needed no `unsafe` block | A compile error at `unsafe` | trybuild compile-fail `unsafe_fn` |
+| A type from a `macro_rules!` `$t:ty` fragment (an invisible group) or in parentheses was rejected as unsupported when it was `&str`, `&[T]`, `&[&str]`, `()`, `impl Stream<..>` or an object reference | The parser looks through groups and parentheses (`parser::strip`), also inside `Option<..>` / `RustResult<..>` and for the `+ 'static` bound of exported streams | trybuild run-pass `macro_rules_types` |
+| `#[dotnet_export] impl a::Engine` / `impl crate::a::Engine` / `impl super::Engine` failed with E0425: the shims named the struct by its last path segment | The shims name the struct as the impl block does (also where `Self` is substituted); symbols, aliases and the manifest still use the last segment | trybuild run-pass `impl_paths` |
+| A `#[deprecated]` exported function or method made its generated shim warn ("use of deprecated function"), an error under `deny(warnings)` | The shim allows `deprecated` | trybuild run-pass `deprecated` |
+| The "unsupported return type" error for `Pin<Box<dyn Stream<..>>>` / `BoxStream<..>` did not say what to return | The message adds "to export a stream, return `impl Stream<Item = RustResult<T>>`" | trybuild compile-fail `boxed_stream_ret` |
+| `taskferry-macros` declared `quote = "1"` / `proc-macro2 = "1"`, which cannot be resolved at minimal versions next to `syn` 2.0.87 (needs quote 1.0.35, proc-macro2 1.0.83) | Floors raised to those versions | `cargo +nightly check -Z direct-minimal-versions` on the macros crate alone (manual) |
+| A `taskferry-bindings/.lock` left by a killed rustc stalled the next build about 30 s without a message | The lock holds its owner's pid; a lock whose owner is gone is broken after 1 s (Linux, macOS, BSD); any wait over 2 s prints one note | `a_lock_left_by_a_dead_process_is_broken_at_once`, `a_held_lock_names_its_owner_and_is_removed_on_drop`, `cargo_builds_write_the_manifest` |
+| A failed rename of the merged manifest (file held open on Windows) was ignored: stale manifest, leftover `.tmp<pid>` file | Retried for 0.5 s, then the temp file is removed and one warning names the path; the compile goes on | `a_failed_replace_cleans_up_its_temp_file` |
+| B13 (part): after renaming a cdylib in place, `default_library` stayed the old name when it sorted first | Fragments record their cargo target (`<crate>.origin`); a fragment superseded by the same target under a new name is not picked as `default_library` | `a_renamed_crate_is_not_the_default_library`, `fragments_without_origin_keep_the_alphabetical_default`, `cargo_builds_write_the_manifest` |
+| Generated code raised CS1591 (29 on a small crate) with `GenerateDocumentationFile`, an error under `TreatWarningsAsErrors` | `#pragma warning disable CS1591` in every generated file | `DocumentationFileOn_GeneratedCodeRaisesNoDocumentationWarnings` |
+| A missing or wrong-architecture native library surfaced as a raw `DllNotFoundException` with a dozen dlopen lines | `RustLibrary.Load` rethrows the same type with name, RID, architecture, directory and causes | `LoadingAMissingLibrary_ThrowsDllNotFoundWithTheUsualCauses`, `LoadingAFileThatIsNotALibrary_ThrowsWithTheUsualCauses` |
+| `TaskferryCrate` builds for musl RIDs could never produce the cdylib (crt-static) | The targets pass `CARGO_TARGET_<TRIPLE>_RUSTFLAGS=-C target-feature=-crt-static` | `check-templates.sh` (`check_cross`) checks what cargo receives; a real musl link has not been run |
+| A cargo failure was printed three times, one `TASKFERRY006` per output line | One single-line error with the first compiler error and hints | `check-templates.sh` (exactly one TASKFERRY006) |
+| A crate without `crate-type = ["cdylib"]` built "successfully" with a misleading `TASKFERRY002`, then failed at run time | The warning names the `Cargo.toml` change | — (manual repro) |
+| `Taskferry.Runtime` shipped no XML documentation | `GenerateDocumentationFile` on | — (nupkg contents) |
+| Four tests raced timers (50 ms, 250 ms, 100-of-200 ms, 1 s) | Explicit release or cancel, generous bounds | the tests themselves, 25 loops under load |
+| A C# language version below 11 gave raw CS8936 / CS8706 in `.g.cs` | `TFY010` | `LanguageVersionBelow11_ReportsTfy010_AndGeneratesNothing` |
+| The up-to-date check listed a nonexistent `build.rs` and missed `Cargo.lock`, `.cargo/config.toml`, `rust-toolchain.toml` | Conditional inputs | — (`dotnet msbuild -getItem:UpToDateCheckInput`) |

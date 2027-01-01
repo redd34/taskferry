@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -41,8 +42,9 @@ public static unsafe partial class RustCallbacks
     /// leaves the handle alone (the process is exiting; nothing is leaked for long) instead of
     /// touching runtime state that may be torn down, and generated trampolines no longer run
     /// delegates: an <c>Action</c> call returns at once, a <c>Func</c> call returns an error to Rust
-    /// (see <see cref="RefuseAfterExit"/>). Settable by tests.
+    /// (see <see cref="RefuseAfterExit(FfiStringSink*)"/>). Settable by tests.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static bool ShutdownStarted
     {
         get => s_shutdown;
@@ -50,6 +52,7 @@ public static unsafe partial class RustCallbacks
     }
 
     /// <summary>Message of the error a <c>Func</c> trampoline returns to Rust after <see cref="ShutdownStarted"/>.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public const string ProcessExitingMessage = "the .NET process is exiting; the delegate was not called";
 
     /// <summary>
@@ -57,6 +60,7 @@ public static unsafe partial class RustCallbacks
     /// trampoline's "threw" status). Never throws: generated <c>Func</c> trampolines call it in place of
     /// the delegate once <see cref="ShutdownStarted"/> is set.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static byte RefuseAfterExit(FfiStringSink* error)
     {
         try
@@ -81,6 +85,7 @@ public static unsafe partial class RustCallbacks
     public static event UnhandledExceptionEventHandler? UnhandledException;
 
     /// <summary>Rust's release function for handles from <see cref="Alloc"/>.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static delegate* unmanaged[Cdecl]<nint, void> Release => &OnRelease;
 
     /// <summary>
@@ -88,6 +93,7 @@ public static unsafe partial class RustCallbacks
     /// handle must be passed to Rust (which then releases it) or, if the native call never
     /// started, freed with <see cref="Free"/>.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static nint Alloc(Delegate callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
@@ -97,6 +103,7 @@ public static unsafe partial class RustCallbacks
     }
 
     /// <summary>Frees a handle from <see cref="Alloc"/> that was never passed to Rust.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static void Free(nint state)
     {
         GCHandle.FromIntPtr(state).Free();
@@ -104,9 +111,11 @@ public static unsafe partial class RustCallbacks
     }
 
     /// <summary>The delegate behind a handle from <see cref="Alloc"/> (used by generated trampolines).</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static T Target<T>(nint state) where T : Delegate => (T)GCHandle.FromIntPtr(state).Target!;
 
     /// <summary>Decodes a UTF-8 string Rust lends for the duration of a callback.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static string Utf8(FfiReadOnlySlice value) =>
         // SAFETY: Rust passes a valid UTF-8 buffer of Len bytes, alive until the callback returns.
         value.Len == 0 ? "" : Encoding.UTF8.GetString((byte*)value.Ptr, checked((int)value.Len));
@@ -115,6 +124,7 @@ public static unsafe partial class RustCallbacks
     /// Reports an exception a delegate threw while Rust called it. Never throws: generated
     /// trampolines call it from their <c>catch</c> block, inside an <c>[UnmanagedCallersOnly]</c> method.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static void OnUnhandledException(Exception exception)
     {
         try
@@ -156,11 +166,13 @@ public static unsafe partial class RustCallbacks
 /// native block: an array of <see cref="FfiReadOnlySlice"/> followed by the bytes. Used only during the
 /// synchronous native call (async shims copy the strings before returning).
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public unsafe ref struct Utf8ArrayArg
 {
     private void* _block;
     private readonly int _count;
 
+    /// <summary>Encodes <paramref name="values"/> into one native block.</summary>
     public Utf8ArrayArg(ReadOnlySpan<string> values)
     {
         int bytes = 0;
@@ -190,6 +202,7 @@ public unsafe ref struct Utf8ArrayArg
     /// <summary>The array as Rust receives it.</summary>
     public readonly FfiReadOnlySlice Slice => new(_block, _count);
 
+    /// <summary>Frees the block; call after the native call returned.</summary>
     public void Dispose()
     {
         if (_block != null) NativeMemory.Free(_block);

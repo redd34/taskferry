@@ -1,0 +1,41 @@
+error: `#[cfg]` is not supported on a method of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+ --> tests/ui/cfg_inside_item.rs:8:5
+  |
+8 |     #[cfg(unix)]
+  |     ^^^^^^^^^^^^
+
+error: `#[cfg]` is not supported on a method of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+  --> tests/ui/cfg_inside_item.rs:14:5
+   |
+14 |     #[cfg_attr(unix, cfg(target_pointer_width = "64"))]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[cfg]` is not supported on a parameter of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+  --> tests/ui/cfg_inside_item.rs:20:31
+   |
+20 |     pub fn gated_param(&self, #[cfg(unix)] _fd: i32) {}
+   |                               ^^^^^^^^^^^^
+
+error: `#[cfg]` is not supported on a parameter of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+  --> tests/ui/cfg_inside_item.rs:38:18
+   |
+38 | pub fn gated_arg(#[cfg(windows)] _handle: usize) {}
+   |                  ^^^^^^^^^^^^^^^
+
+error: `#[cfg]` is not supported on a field of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+  --> tests/ui/cfg_inside_item.rs:45:5
+   |
+45 |     #[cfg(target_pointer_width = "64")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[cfg]` is not supported on a field of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+  --> tests/ui/cfg_inside_item.rs:52:5
+   |
+52 |     #[cfg(debug_assertions)]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[cfg]` is not supported on a variant of an exported item; put it on a separate `#[dotnet_export]` item or impl block
+  --> tests/ui/cfg_inside_item.rs:60:5
+   |
+60 |     #[cfg(unix)]
+   |     ^^^^^^^^^^^^

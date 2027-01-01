@@ -21,14 +21,22 @@
 //!
 //! What this cannot detect: a compile that fails *after* macro expansion still rewrites the
 //! manifest, and a crate whose last export was removed leaves its fragment behind (no macro
-//! runs to delete it). Both are contained on the .NET side: every export is resolved lazily
-//! (a missing one fails only the call that needs it, with a "rebuild" message), and symbol
-//! names carry a signature hash, so a stale entry can never call into a changed ABI.
+//! runs to delete it). Likewise nothing runs when cargo reuses a cached build, so the manifest
+//! keeps describing the configuration compiled last (BUGS B13, B32). All of it fails closed on
+//! the .NET side: every method export is resolved lazily (a missing one fails only the call
+//! that needs it, with a "rebuild" message), records / data / enums are checked when the
+//! library loads, and symbol names carry a signature hash, so a stale entry can never call
+//! into a changed ABI.
+//!
+//! Fragments are never deleted here: nothing known during macro expansion proves that another
+//! crate's fragment is stale (its artifact may not be linked yet, or cargo may still hold it in
+//! its cache). Only the choice of `default_library` uses a hint, see [`publish`].
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -70,6 +78,8 @@ struct Invocation {
     out_root: Option<PathBuf>,
     /// Crate names passed with `--extern` (the crate's direct dependencies).
     externs: Vec<String>,
+    /// The crate's root source file as cargo passed it (the first `*.rs` argument).
+    source: Option<String>,
 }
 
 /// Path the generated code uses for the runtime crate: `::taskferry_core` when the exporting
@@ -118,7 +128,7 @@ fn expand_argfiles(args: impl Iterator<Item = String>) -> Vec<String> {
 fn parse_invocation(args: Vec<String>) -> Invocation {
     let mut crate_name = None;
     let (mut types, mut emit, mut out_dir, mut test) = (Vec::new(), Vec::new(), None, false);
-    let mut externs = Vec::new();
+    let (mut externs, mut source) = (Vec::new(), None);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -142,6 +152,10 @@ fn parse_invocation(args: Vec<String>) -> Invocation {
             "--extern" => {
                 externs.extend(value().map(|v| v.split('=').next().unwrap_or("").to_owned()))
             }
+            // cargo passes the root source file before any flag that takes a separate value.
+            file if source.is_none() && !file.starts_with('-') && file.ends_with(".rs") => {
+                source = Some(flag.clone())
+            }
             _ => {}
         }
     }
@@ -158,6 +172,7 @@ fn parse_invocation(args: Vec<String>) -> Invocation {
         cdylib: types.iter().any(|t| t == "cdylib"),
         out_root,
         externs,
+        source,
     }
 }
 
@@ -447,14 +462,28 @@ fn write_fragment(stem: &str, json: &str, name: &syn::Ident) -> syn::Result<()> 
     if let Some(root) = &inv.out_root {
         let entries = fragments.values().cloned().collect::<Vec<_>>().join(",\n");
         drop(fragments);
-        publish(root, &crate_name(), &entries);
+        publish(root, &crate_name(), &entries, origin().as_deref());
     }
     Ok(())
 }
 
+/// Identifies the cargo target being compiled: its package directory and root source file. A
+/// package has one library target and cargo warns about a file shared by two targets, so two
+/// crate names with the same origin are one target before and after a rename.
+fn origin() -> Option<String> {
+    let dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
+    Some(format!("{dir}\n{}\n", invocation().source.as_ref()?))
+}
+
 /// Writes `<root>/taskferry-bindings/<krate>.json` and rebuilds `<root>/taskferry-bindings.json`
 /// from all fragments. Crates compile in parallel, so the read-merge-write runs under a lock.
-fn publish(root: &Path, krate: &str, entries: &str) {
+///
+/// `origin` (see [`origin`]) is kept in `<krate>.origin`. A crate that publishes marks every
+/// other fragment with the same origin as superseded (`<other>.superseded`): that is the same
+/// cargo target under its previous name. Superseded fragments stay in the manifest (cargo may
+/// still hold the old name in its cache, e.g. after switching branches) but are not picked as
+/// `default_library`. Fragments written by taskferry 0.2.0 have no origin and are never marked.
+fn publish(root: &Path, krate: &str, entries: &str, origin: Option<&str>) {
     let dir = root.join("taskferry-bindings");
     if fs::create_dir_all(&dir).is_err() {
         return;
@@ -465,60 +494,114 @@ fn publish(root: &Path, krate: &str, entries: &str) {
     let Ok(files) = fs::read_dir(&dir) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = files
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    paths.sort();
-    let fragments: Vec<String> = paths
+    let with_extension = |files: &[PathBuf], ext: &str| -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|x| x == ext))
+            .cloned()
+            .collect();
+        paths.sort();
+        paths
+    };
+    let files: Vec<PathBuf> = files.filter_map(|e| Some(e.ok()?.path())).collect();
+
+    // This crate is being compiled right now, so it is current.
+    let _ = fs::remove_file(dir.join(format!("{krate}.superseded")));
+    match origin {
+        Some(origin) => {
+            write_if_changed(&dir.join(format!("{krate}.origin")), origin);
+            for other in with_extension(&files, "origin") {
+                if other.file_stem().is_some_and(|s| s != krate)
+                    && fs::read_to_string(&other).ok().as_deref() == Some(origin)
+                {
+                    write_if_changed(&other.with_extension("superseded"), krate);
+                }
+            }
+        }
+        // An origin from an earlier compile no longer describes this crate.
+        None => {
+            let _ = fs::remove_file(dir.join(format!("{krate}.origin")));
+        }
+    }
+
+    let fragments: Vec<(bool, String)> = with_extension(&files, "json")
         .iter()
-        .filter_map(|p| fs::read_to_string(p).ok())
+        .filter_map(|p| {
+            let superseded = p.with_extension("superseded").exists();
+            Some((superseded, fs::read_to_string(p).ok()?))
+        })
         .collect();
-    let merged = fragments.join(",\n");
     // The MSBuild targets default TaskferryLibrary to this: the first library that is a cdylib
     // (or named explicitly), not an rlib that only exists to be re-exported.
-    let default_library = merged
-        .lines()
+    let default_library = fragments
+        .iter()
+        .filter(|(superseded, _)| !superseded)
+        .flat_map(|(_, text)| text.lines())
         .filter(|l| {
             l.contains(r#""library":""#)
                 && (l.contains(r#""cdylib":true"#) || l.contains(r#""library_attr":true"#))
         })
         .find_map(|l| l.split(r#""library":""#).nth(1)?.split('"').next())
         .unwrap_or("");
+    let merged = fragments
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>()
+        .join(",\n");
     let manifest = format!(
         "{{\"version\":{VERSION},\"default_library\":\"{default_library}\",\"entries\":[\n{merged}\n]}}\n"
     );
     write_if_changed(&root.join("taskferry-bindings.json"), &manifest);
 }
 
-/// Cross-process lock: an exclusively created file, removed on drop. A lock older than
-/// `STALE` belongs to a crashed rustc and is broken; after `WAIT` we proceed without it
-/// (a lost update is better than a hung build).
+/// Cross-process lock: an exclusively created file holding its owner's process id, removed on
+/// drop. A lock whose owner no longer runs (a rustc that was killed; checked on the usual Unix
+/// hosts) is broken once it is `ORPHANED` old, any lock once it is `STALE` old; after `WAIT` we
+/// proceed without it (a lost update is better than a hung build).
 struct DirLock(Option<PathBuf>);
 
 impl DirLock {
     const STALE: Duration = Duration::from_secs(30);
     const WAIT: Duration = Duration::from_secs(10);
+    /// A publish holds the lock for milliseconds. The margin covers an owner whose process id
+    /// is not visible from here (a container sharing the target directory).
+    const ORPHANED: Duration = Duration::from_secs(1);
+    const NOTE_AFTER: Duration = Duration::from_secs(2);
 
     fn acquire(path: &Path) -> Self {
         let start = Instant::now();
+        let mut noted = false;
         loop {
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(path)
             {
-                Ok(_) => return Self(Some(path.to_owned())),
+                Ok(mut file) => {
+                    let _ = write!(file, "{}", std::process::id());
+                    return Self(Some(path.to_owned()));
+                }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && start.elapsed() < Self::WAIT => {
                     let age = fs::metadata(path)
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| SystemTime::now().duration_since(t).ok());
-                    if age.is_some_and(|a| a > Self::STALE) {
+                    // Empty while its owner is between creating and writing it.
+                    let owner = fs::read_to_string(path)
+                        .ok()
+                        .and_then(|pid| pid.trim().parse::<u32>().ok());
+                    let older = |limit| age.is_some_and(|a| a > limit);
+                    if older(Self::STALE)
+                        || (older(Self::ORPHANED) && owner.is_some_and(process_is_gone))
+                    {
                         let _ = fs::remove_file(path);
-                    } else {
-                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
                     }
+                    if !noted && start.elapsed() > Self::NOTE_AFTER {
+                        noted = true;
+                        note_lock_wait(path, owner);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(_) => return Self(None),
             }
@@ -534,15 +617,100 @@ impl Drop for DirLock {
     }
 }
 
+/// Printed once per rustc process: cargo passes a compiler's plain stderr lines through.
+fn note_lock_wait(path: &Path, owner: Option<u32>) {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if !NOTED.swap(true, Ordering::Relaxed) {
+        let owner = owner.map_or(String::new(), |pid| format!(" (held by process {pid})"));
+        eprintln!(
+            "note: taskferry: waiting for the bindings manifest lock `{}`{owner}; if no other build is running, it is left over from an interrupted one and is ignored once it is {} s old (or delete it)",
+            path.display(),
+            DirLock::STALE.as_secs()
+        );
+    }
+}
+
+/// `true` only when the system says that no process has this id (`kill(pid, 0)` fails with
+/// `ESRCH`). A process of another user, or one that reuses the id, counts as running.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+fn process_is_gone(pid: u32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const ESRCH: i32 = 3;
+    // 0 and negative ids address process groups.
+    let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        return false;
+    };
+    // SAFETY: `kill` is the POSIX function `int kill(pid_t, int)`, and `pid_t` is `i32` on
+    // the targets listed above. Signal 0 only checks that the process exists: nothing is
+    // delivered, and no memory is passed.
+    let result = unsafe { kill(pid, 0) };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH)
+}
+
+/// Elsewhere (Windows) there is no check without a system crate: the lock just ages out.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+fn process_is_gone(_pid: u32) -> bool {
+    false
+}
+
 /// Atomic (temp file + rename), and a no-op when unchanged so .NET builds stay incremental.
-fn write_if_changed(path: &Path, content: &str) {
+/// `false` when the file could not be replaced, e.g. on Windows while another program holds
+/// it open: the first time that is retried for a moment (later writes of this process try
+/// once), then the temp file is removed and one warning goes to stderr. Never fails the
+/// compile.
+fn write_if_changed(path: &Path, content: &str) -> bool {
+    static FAILED: AtomicBool = AtomicBool::new(false);
     if fs::read_to_string(path).ok().as_deref() == Some(content) {
-        return;
+        return true;
     }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    if fs::write(&tmp, content).is_ok() {
-        let _ = fs::rename(&tmp, path);
+    // Not reported: a target directory that cannot be written to fails the build anyway.
+    if fs::write(&tmp, content).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
     }
+    let retries = if FAILED.load(Ordering::Relaxed) {
+        0
+    } else {
+        10
+    };
+    let mut result = fs::rename(&tmp, path);
+    for _ in 0..retries {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        result = fs::rename(&tmp, path);
+    }
+    let Err(error) = result else {
+        return true;
+    };
+    let _ = fs::remove_file(&tmp);
+    if !FAILED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "warning: taskferry: could not replace `{}` ({error}), so it may not match this build; close the programs that hold it open, then rebuild this crate",
+            path.display()
+        );
+    }
+    false
 }
 
 #[cfg(test)]
@@ -574,6 +742,13 @@ mod tests {
             inv("--crate-name app --crate-type lib --emit link=/x/libapp.rlib --out-dir /x");
         assert!(!plain.cdylib);
         assert_eq!(plain.out_root, Some(PathBuf::from("/x")));
+    }
+
+    #[test]
+    fn root_source_file_is_the_first_rs_argument() {
+        let i = inv("--crate-name app --edition=2021 app/src/lib.rs --crate-type cdylib --emit=dep-info,link -C link-arg=other.rs --out-dir /t/release/deps");
+        assert_eq!(i.source.as_deref(), Some("app/src/lib.rs"));
+        assert_eq!(inv("--crate-name app --crate-type cdylib").source, None);
     }
 
     #[test]
@@ -935,7 +1110,7 @@ mod tests {
                         r#"{{"kind":"struct","crate":"c{i:02}","library":"c{i:02}","library_attr":false,"cdylib":{},"name":"S"}}"#,
                         i == 7
                     );
-                    publish(&root, &format!("c{i:02}"), &entry);
+                    publish(&root, &format!("c{i:02}"), &entry, None);
                 })
             })
             .collect();
@@ -949,6 +1124,141 @@ mod tests {
         }
         assert!(manifest.contains(r#""default_library":"c07""#));
         assert!(!root.join("taskferry-bindings/.lock").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("tfy-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn cdylib_entry(krate: &str) -> String {
+        format!(
+            r#"{{"kind":"struct","crate":"{krate}","library":"{krate}","library_attr":false,"cdylib":true,"name":"S"}}"#
+        )
+    }
+
+    /// A renamed cdylib keeps its old fragment (nothing proves that it is stale), but the old
+    /// name no longer wins `default_library` by sorting first.
+    #[test]
+    fn a_renamed_crate_is_not_the_default_library() {
+        let root = scratch("renamed");
+        let manifest = || fs::read_to_string(root.join("taskferry-bindings.json")).unwrap();
+        let origin = "/ws/app\nsrc/lib.rs\n";
+        publish(&root, "app", &cdylib_entry("app"), Some(origin));
+        assert!(manifest().contains(r#""default_library":"app""#));
+
+        publish(&root, "zapp", &cdylib_entry("zapp"), Some(origin));
+        assert!(manifest().contains(r#""default_library":"zapp""#));
+        assert!(manifest().contains(r#""crate":"app""#), "{}", manifest());
+
+        // Another target of the same package (an example cdylib) and other crates change nothing.
+        publish(
+            &root,
+            "aaa",
+            &cdylib_entry("aaa"),
+            Some("/ws/app\nexamples/aaa.rs\n"),
+        );
+        assert!(manifest().contains(r#""default_library":"aaa""#));
+        fs::remove_file(root.join("taskferry-bindings/aaa.json")).unwrap();
+        publish(&root, "other", "{}", Some("/ws/other\nsrc/lib.rs\n"));
+        assert!(manifest().contains(r#""default_library":"zapp""#));
+
+        // Renamed back: the crate that compiled last is the current one.
+        publish(&root, "app", &cdylib_entry("app"), Some(origin));
+        assert!(manifest().contains(r#""default_library":"app""#));
+        assert!(manifest().contains(r#""crate":"zapp""#));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Fragments written by taskferry 0.2.0 carry no origin: they are merged as before.
+    #[test]
+    fn fragments_without_origin_keep_the_alphabetical_default() {
+        let root = scratch("no-origin");
+        let dir = root.join("taskferry-bindings");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("app.json"), cdylib_entry("app")).unwrap();
+        publish(
+            &root,
+            "zapp",
+            &cdylib_entry("zapp"),
+            Some("/ws/app\nsrc/lib.rs\n"),
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("taskferry-bindings.json")).unwrap(),
+            format!(
+                "{{\"version\":{VERSION},\"default_library\":\"app\",\"entries\":[\n{},\n{}\n]}}\n",
+                cdylib_entry("app"),
+                cdylib_entry("zapp")
+            )
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_held_lock_names_its_owner_and_is_removed_on_drop() {
+        let root = scratch("lock-owner");
+        let path = root.join(".lock");
+        let lock = DirLock::acquire(&path);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            std::process::id().to_string()
+        );
+        drop(lock);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A rustc that was killed leaves its lock behind; it used to stall the next build for 30 s.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_lock_left_by_a_dead_process_is_broken_at_once() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+        assert!(process_is_gone(gone));
+        assert!(!process_is_gone(std::process::id()));
+        assert!(!process_is_gone(0));
+
+        let root = scratch("lock-orphan");
+        let path = root.join(".lock");
+        fs::write(&path, gone.to_string()).unwrap();
+        let old = SystemTime::now() - 2 * DirLock::ORPHANED;
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let start = Instant::now();
+        let lock = DirLock::acquire(&path);
+        assert!(start.elapsed() < DirLock::ORPHANED, "{:?}", start.elapsed());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            std::process::id().to_string()
+        );
+        drop(lock);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A manifest that cannot be replaced (held open on Windows; a directory here) is reported
+    /// as not written and leaves no temp file behind.
+    #[test]
+    fn a_failed_replace_cleans_up_its_temp_file() {
+        let root = scratch("replace");
+        let path = root.join("taskferry-bindings.json");
+        assert!(write_if_changed(&path, "one"));
+        assert!(write_if_changed(&path, "one"));
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(!write_if_changed(&path, "two"));
+        let left: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["taskferry-bindings.json"]);
         let _ = fs::remove_dir_all(&root);
     }
 }

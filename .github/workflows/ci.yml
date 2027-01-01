@@ -22,6 +22,7 @@ jobs:
   lint:
     name: rustfmt + clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +38,7 @@ jobs:
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,10 +52,14 @@ jobs:
       - run: cargo check --locked -p taskferry-core -p taskferry-macros -p taskferry
       - run: cargo test --locked -p taskferry-core
       - run: cargo check --locked --manifest-path tests/edition2024/Cargo.toml --bins
+      # An exporting cdylib, linked: what a user's crate is. Not part of the MSRV promise itself: if a locked dependency
+      # of the example (tokenizers) starts to need a newer Rust, hold that dependency back or drop this step.
+      - run: cargo build --locked -p taskferry-example
 
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -88,6 +94,7 @@ jobs:
     # ProjectReference or Import into this repository's MSBuild files.
     name: package consumer (${{ matrix.rid }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

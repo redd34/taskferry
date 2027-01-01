@@ -1,3 +1,5 @@
+# The taskferry crate (cargo) and the Taskferry.Runtime package (nuget) come as two pull requests. For a new minor
+# version (0.x), merge the two together: the crate and the package must then have the same version.
 version: 2
 updates:
   - package-ecosystem: github-actions

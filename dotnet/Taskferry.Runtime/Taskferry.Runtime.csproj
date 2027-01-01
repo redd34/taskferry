@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <PropertyGroup>
     <!-- Version, license, repository and symbol settings: ../../Directory.Build.props. -->
@@ -13,6 +14,15 @@
     <Description>Runtime for taskferry: NativeAOT-compatible bridge from async Rust (Tokio, Stream) to .NET Task, IAsyncEnumerable and IMemoryOwner. Depends on Taskferry.Generator, which generates the bindings from the #[dotnet_export] manifest.</Description>
     <PackageTags>rust;tokio;ffi;interop;async;nativeaot;zero-copy</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <!--
+    dotnet pack compares the public API with the released 0.2.0 package (downloaded from the package feed) and fails
+    on a breaking change (CP0001, CP0002, ...): generated bindings of 0.2.x consumers must keep compiling and loading.
+    Only while packing, so ordinary builds need no feed. Raise the baseline with the next minor version.
+  -->
+  <PropertyGroup Condition="'$(_IsPacking)' == 'true'">
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <PackageValidationBaselineVersion>0.2.0</PackageValidationBaselineVersion>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../PACKAGE_README.md" Pack="true" PackagePath="README.md" Visible="false" />

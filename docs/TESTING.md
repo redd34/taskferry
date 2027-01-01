@@ -18,9 +18,10 @@ Last full run: **2026-12-24**, macOS arm64, rustc 1.100.0, .NET SDK 11.0.101 wit
 
 The same script runs in CI on every push ([workflow](../.github/workflows/ci.yml)): Ubuntu x64 and arm64,
 macOS arm64 and x64 and Windows x64, on .NET 8, 9, 10 and 11, plus package-consumer, MSRV, rustfmt and clippy
-jobs. It was green on GitHub for the 0.1.0 release commit (`a5c4cc4`, 2026-12-15). Miri and ASan: see [Assurance](#assurance) and
+jobs. It was green on GitHub for the 0.2.0 release commit (`b1f45cc`, 2027-01-01). Miri and ASan: see [Assurance](#assurance) and
 [ASSURANCE.md](ASSURANCE.md) (run locally on 2026-12-24). 32-bit: the Rust layouts are verified under Miri for
-i686; the win-x86 CI job is green on GitHub (net8.0 and net9.0, 2026-12-21).
+i686; the win-x86 CI job is green on GitHub (tests on net8.0 to net11.0, NativeAOT on net9.0 to net11.0; 2026-12-24, the
+last commit of the 0.2.0 pull request).
 
 ## What each area protects
 

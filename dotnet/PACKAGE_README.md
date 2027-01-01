@@ -16,7 +16,7 @@ Status: experimental (0.x). The API may change between minor versions.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
+  <PackageReference Include="Taskferry.Runtime" Version="0.2.1" />
 </ItemGroup>
 <PropertyGroup>
   <!-- Your #[dotnet_export] cdylib crate: `dotnet build` runs cargo on it. -->
@@ -26,7 +26,8 @@ Status: experimental (0.x). The API may change between minor versions.
 
 Or start from a template: `dotnet new install Taskferry.Templates`, then `dotnet new taskferry -n Hello` (a console app)
 or `dotnet new taskferry-lib -n MyLibrary` (a NuGet package with native libraries for every platform). Needs Rust 1.85 or
-newer, and .NET 8 or newer.
+newer and the .NET 8 SDK or newer; the templates target `net10.0` by default, so on an older SDK pass
+`--Framework net8.0` or `--Framework net9.0`.
 
 What crosses the boundary without a copy: `&[T]` parameters of async methods (the .NET memory is pinned until
 the call completes) and `Vec<T>` return values (handed over as an `IMemoryOwner<T>` over Rust's buffer, which you
@@ -42,7 +43,7 @@ returned `ValueTask` must be awaited once.
 - Getting started (your own crate in five minutes): https://github.com/redd34/taskferry/blob/main/docs/GETTING_STARTED.md
 - Shipping the native library in your own NuGet package: https://github.com/redd34/taskferry/blob/main/docs/PACKAGING.md
 - Runtime configuration, diagnostics and leak tracking: https://github.com/redd34/taskferry/blob/main/docs/CONFIGURATION.md
-- Troubleshooting (TASKFERRY001–006, TFY001–TFY009, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
+- Troubleshooting (TASKFERRY001–007, TFY001–TFY009, DllNotFoundException, ...): https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md
 - Supported types, callbacks and errors: https://github.com/redd34/taskferry/blob/main/docs/REFERENCE.md
 - Changelog: https://github.com/redd34/taskferry/blob/main/CHANGELOG.md
 - Known issues: https://github.com/redd34/taskferry/blob/main/docs/BUGS.md
