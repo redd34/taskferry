@@ -2,8 +2,9 @@
 
 The quickest start is the template: `dotnet new install Taskferry.Templates`, then `dotnet new taskferry -n Hello`.
 This page builds the same kind of project by hand, which also shows how to add a crate to an app you already have. You
-need Rust (stable, 1.85 or newer) and the .NET 10 SDK or newer; the result also runs on .NET 8 and 9. .NET Framework and
-`netstandard2.0` are not supported.
+need Rust (stable, 1.85 or newer) and the .NET 8 SDK or newer. The example and the templates target `net10.0`: on an
+older SDK write `net8.0` or `net9.0` in the project file (for a template: `--Framework net8.0` or `--Framework net9.0`).
+.NET Framework and `netstandard2.0` are not supported.
 
 ```text
 my-engine/        Rust cdylib with #[dotnet_export]
@@ -120,6 +121,9 @@ MSBuild properties you can set:
 
 With `TaskferryCrate`, cargo builds the `release` profile unless you set another, `dotnet publish -r <rid>` builds for that
 platform's target triple, and `dotnet watch` rebuilds when a `.rs` file changes. `AllowUnsafeBlocks` is turned on for you (the generated code uses function pointers).
+
+In a fresh clone, an IDE shows CS0246 (type or namespace not found) for the generated types until the first
+`dotnet build`: the IDE's design-time builds do not run cargo, so there is no bindings manifest yet.
 
 `MyApp/Program.cs`:
 

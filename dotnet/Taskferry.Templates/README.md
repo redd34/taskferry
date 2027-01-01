@@ -1,6 +1,7 @@
 # Taskferry templates
 
-Call async Rust from C#. Needs [Rust](https://rustup.rs) 1.85 or newer and the .NET 10 SDK or newer.
+Call async Rust from C#. Needs [Rust](https://rustup.rs) 1.85 or newer and the .NET 8 SDK or newer. The templates
+target `net10.0` by default: on an older SDK add `--Framework net8.0` or `--Framework net9.0` to `dotnet new`.
 
 ```sh
 dotnet new install Taskferry.Templates
