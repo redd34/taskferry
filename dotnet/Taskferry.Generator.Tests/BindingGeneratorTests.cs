@@ -1186,6 +1186,29 @@ public class BindingGeneratorTests
         Assert.Contains("neither 'public' nor 'internal'", d.GetMessage());
     }
 
+    /// <summary>Below C# 11 the generated code cannot compile: one TFY010 instead of CS8936 / CS8706 in every .g.cs.</summary>
+    [Theory]
+    [InlineData(LanguageVersion.CSharp10, false)]
+    [InlineData(LanguageVersion.CSharp7_3, false)]
+    [InlineData(LanguageVersion.CSharp11, true)]
+    [InlineData(LanguageVersion.CSharp12, true)]
+    public void LanguageVersionBelow11_ReportsTfy010_AndGeneratesNothing(LanguageVersion version, bool supported)
+    {
+        var r = Run(Manifest(TypeShapes()), language: version);
+        if (supported)
+        {
+            AssertClean(r);
+            Assert.NotEmpty(r.Generated);
+            return;
+        }
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY010", d.Id);
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Contains($"compiles with C# {version.ToDisplayString()}", d.GetMessage());
+        Assert.Empty(r.Generated);
+        Assert.Empty(r.CompileDiagnostics);
+    }
+
     /// <summary>Exported objects as returns and parameters, and async constructors (manifest version 5).</summary>
     [Fact]
     public void Objects_ReturnAndPassWrappers_AndAsyncConstructors()
