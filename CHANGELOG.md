@@ -5,6 +5,12 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [Unreleased]
+
+### Changed
+
+- `taskferry-macros` requires `syn` 3 (was 2). Generated shims, symbol names and the manifest are unchanged.
+
 ## [0.2.1] - 2027-01-01
 
 A hardening release: clearer errors where 0.2.0 failed inside generated code or at run time. The ABI version (3),
