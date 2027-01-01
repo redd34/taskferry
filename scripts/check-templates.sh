@@ -131,7 +131,7 @@ out=\$dir/\${target:+\$target/}\$(echo "\$profile" | sed 's/^dev\$/debug/')
 mkdir -p "\$out"
 cp "$WORK/manifest.json" "\$out/taskferry-bindings.json"
 echo "\${target:-host} \$profile" > "\$out/$lib"
-env | grep '_RUSTFLAGS=' > "\$out/rustflags" || true
+env | grep 'RUSTFLAGS=' > "\$out/rustflags" || true
 SH
   chmod +x "$WORK/cargo"
   local fake=("-p:TaskferryCargo=$WORK/cargo" --nologo -v quiet) src=src/Fancy-Engine pkg=out/Fancy-Engine.0.1.0.nupkg
