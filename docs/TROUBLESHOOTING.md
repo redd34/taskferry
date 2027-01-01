@@ -229,6 +229,26 @@ NativeAOT app).
 
 The published crates need Rust 1.85 or newer (`rust-version` in `Cargo.toml`, checked in CI).
 
+### musl Linux (Alpine): `cannot produce cdylib`
+
+Rust links the C runtime statically on musl targets by default (`crt-static`), and a cdylib cannot be built that
+way: `error: cannot produce cdylib for ... as the target x86_64-unknown-linux-musl does not support these crate
+types`. From 0.2.1, a `TaskferryCrate` build for a musl target (`-r linux-musl-x64`, `-r linux-musl-arm64`, a musl
+triple in `TaskferryCargoProfile`, or a .NET SDK for musl building for its own platform) passes
+`CARGO_TARGET_<TRIPLE>_RUSTFLAGS=-C target-feature=-crt-static` to cargo, for example
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS`.
+
+- If `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or that `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` variable is set in the
+  environment, the build leaves the flags alone: add `-C target-feature=-crt-static` to yours.
+- cargo uses the variable in place of `[build] rustflags` in `.cargo/config.toml`. If you keep flags there, add
+  the flag there too and set one of the variables above to all of your flags.
+- When you run cargo yourself (`TaskferryCargoTargetDir`, or a CI job that builds the libraries), set the flag
+  yourself: `RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --target x86_64-unknown-linux-musl`.
+- The build also needs the Rust target (`rustup target add <triple>`) and a musl C toolchain (`apk add musl-dev`
+  on Alpine; a musl cross linker elsewhere). Building inside an Alpine container is the simplest way.
+- A library built for glibc (`linux-x64`) does not load on Alpine, and the reverse: see
+  [DllNotFoundException](#dllnotfoundexception).
+
 ### NuGet audit warning NU1903 on Microsoft.DotNet.ILCompiler
 
 Comes from the NativeAOT compiler package pinned by an older .NET SDK; update the SDK ([BUGS.md](BUGS.md), B5).

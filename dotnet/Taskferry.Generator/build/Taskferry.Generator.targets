@@ -115,12 +115,24 @@
       <_TaskferryCargoHome>$(CARGO_HOME)</_TaskferryCargoHome>
       <_TaskferryCargoHome Condition="'$(_TaskferryCargoHome)' == ''">$([System.Environment]::GetFolderPath(SpecialFolder.UserProfile))/.cargo</_TaskferryCargoHome>
       <_TaskferryPath>$(PATH)$([System.IO.Path]::PathSeparator)$(_TaskferryCargoHome)/bin</_TaskferryPath>
+      <!--
+        musl targets link the C runtime statically by default (crt-static), and rustc cannot produce a cdylib that
+        way. The triple is the one cargo is given, else the SDK's own platform when that is musl (Alpine).
+        A target-specific variable, so build scripts and proc macros of a cross build keep the host's flags.
+        RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS take precedence over it in cargo, so setting any of the three
+        leaves the flags to the user.
+      -->
+      <_TaskferryMuslTriple Condition="$(_TaskferryTriple.EndsWith('-musl'))">$(_TaskferryTriple)</_TaskferryMuslTriple>
+      <_TaskferryMuslTriple Condition="'$(_TaskferryTriple)' == '' And $(NETCoreSdkRuntimeIdentifier.StartsWith('linux-musl-'))">$([System.Text.RegularExpressions.Regex]::Match('$(_TaskferryRids)', ';$(NETCoreSdkRuntimeIdentifier)=([^;]+);').Groups[1].Value)</_TaskferryMuslTriple>
+      <_TaskferryRustflagsVar Condition="'$(_TaskferryMuslTriple)' != ''">CARGO_TARGET_$(_TaskferryMuslTriple.ToUpperInvariant().Replace('-', '_'))_RUSTFLAGS</_TaskferryRustflagsVar>
+      <_TaskferryCargoEnv>PATH=$([MSBuild]::Escape($(_TaskferryPath)))</_TaskferryCargoEnv>
+      <_TaskferryCargoEnv Condition="'$(_TaskferryRustflagsVar)' != '' And '$(RUSTFLAGS)' == '' And '$(CARGO_ENCODED_RUSTFLAGS)' == '' And '$([System.Environment]::GetEnvironmentVariable($(_TaskferryRustflagsVar)))' == ''">$(_TaskferryCargoEnv);$(_TaskferryRustflagsVar)=-C target-feature=-crt-static</_TaskferryCargoEnv>
     </PropertyGroup>
     <Error Condition="!Exists('$(_TaskferryCrateDir)Cargo.toml')" Code="TASKFERRY004"
            Text="taskferry: no Cargo.toml in '$(_TaskferryCrateDir)'. Set TaskferryCrate to the directory of the #[dotnet_export] crate, relative to the project." />
     <!-- Run from the crate, so its rust-toolchain.toml and .cargo/config.toml apply. -->
     <Exec Command="$(_TaskferryCargoCommand)" WorkingDirectory="$(_TaskferryCrateDir)"
-          EnvironmentVariables="PATH=$([MSBuild]::Escape($(_TaskferryPath)))"
+          EnvironmentVariables="$(_TaskferryCargoEnv)"
           IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="high" ConsoleToMSBuild="true">
       <Output TaskParameter="ExitCode" PropertyName="_TaskferryCargoExit" />
       <Output TaskParameter="ConsoleOutput" ItemName="_TaskferryCargoOutput" />
