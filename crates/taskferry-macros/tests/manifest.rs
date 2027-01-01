@@ -156,7 +156,8 @@ fn cargo_builds_write_the_manifest() {
     // `default_library` follows the crate that was compiled, although "app" sorts first.
     ws.write("app/Cargo.toml", &ws.app_toml("zapp"));
     let stderr = ws.cargo(&["build"]);
-    assert!(!stderr.contains("taskferry"), "{stderr}");
+    // "taskferry: " is the prefix of the macro's notes and warnings (the checkout path may contain the name).
+    assert!(!stderr.contains("taskferry: "), "{stderr}");
     assert!(
         ws.manifest()
             .starts_with(r#"{"version":6,"default_library":"zapp","entries":["#),
