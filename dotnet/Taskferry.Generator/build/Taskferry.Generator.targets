@@ -88,7 +88,12 @@
 
   <!-- `dotnet watch` and Visual Studio's up-to-date check rebuild when the Rust sources change. -->
   <ItemGroup Condition="'$(TaskferryCrate)' != '' And '$(TaskferryBuildCrate)' == 'true'">
-    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.toml;$(_TaskferryCrateDir)build.rs;$(_TaskferryCrateDir)src/**/*.rs" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.toml;$(_TaskferryCrateDir)src/**/*.rs" />
+    <!-- Optional files: a missing input would make the project permanently out of date. -->
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)build.rs" Condition="Exists('$(_TaskferryCrateDir)build.rs')" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.lock" Condition="Exists('$(_TaskferryCrateDir)Cargo.lock')" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir).cargo/config.toml" Condition="Exists('$(_TaskferryCrateDir).cargo/config.toml')" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)rust-toolchain.toml" Condition="Exists('$(_TaskferryCrateDir)rust-toolchain.toml')" />
     <Watch Include="@(_TaskferryRustSource)" />
     <UpToDateCheckInput Include="@(_TaskferryRustSource)" />
   </ItemGroup>
