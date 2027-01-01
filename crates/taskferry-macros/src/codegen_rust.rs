@@ -33,10 +33,10 @@
 //! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s, `Vec<Arc<T>>` as an `FfiOwnedSlice` of handles).
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
+use quote::{format_ident, quote, quote_spanned, ToTokens};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::Ident;
+use syn::{Ident, Type};
 
 use crate::parser::{DataExport, Elem, EnumExport, ImplExport, Kind, Method, RecordExport, Ty};
 
@@ -469,18 +469,20 @@ pub fn struct_shims(name: &Ident, mutable: bool) -> TokenStream {
     }
 }
 
-/// `ty` reported at `span` (a missing-trait error on a type argument points at the type).
-fn respan(ty: &Ident, span: proc_macro2::Span) -> Ident {
-    let mut ty = ty.clone();
-    ty.set_span(span);
-    ty
+/// `ty` (a path) reported at `span` (a missing-trait error on a type argument points at the type).
+fn respan(ty: &Type, span: proc_macro2::Span) -> TokenStream {
+    let respanned = ty.to_token_stream().into_iter().map(|mut token| {
+        token.set_span(span);
+        token
+    });
+    respanned.collect()
 }
 
 pub fn impl_shims(export: &ImplExport) -> TokenStream {
     export
         .methods
         .iter()
-        .map(|m| method_shim(Some(&export.name), m))
+        .map(|m| method_shim(Some((&export.name, &export.self_ty)), m))
         .collect()
 }
 
@@ -488,14 +490,16 @@ pub fn function_shim(m: &Method) -> TokenStream {
     method_shim(None, m)
 }
 
-/// `ty`: the impl's struct, or `None` for a free function.
-fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
+/// `this`: the impl's struct (its name, for symbols, and the type as the impl block names
+/// it, for the shim's code), or `None` for a free function.
+fn method_shim(this: Option<(&Ident, &Type)>, m: &Method) -> TokenStream {
     let core = crate::codegen_meta::core_path();
     let void = quote!(::core::ffi::c_void);
-    let symbol = match ty {
-        Some(ty) => method_symbol(ty, m),
+    let symbol = match this {
+        Some((name, _)) => method_symbol(name, m),
         None => function_symbol(m),
     };
+    let ty = this.map(|(_, ty)| ty);
     let name = &m.name;
 
     // Per parameter: C-ABI declaration, an owned copy made synchronously in the
@@ -941,8 +945,8 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
 
     // Stable, hash-free Rust path to the shim for Rust-side tests and tools
     // (the exported C symbol keeps its signature hash).
-    let alias = match ty {
-        Some(ty) => format_ident!("__tfy_{}__{}", ty.unraw(), m.name.unraw()),
+    let alias = match this {
+        Some((ty, _)) => format_ident!("__tfy_{}__{}", ty.unraw(), m.name.unraw()),
         None => format_ident!("__tfy_fn__{}", m.name.unraw()),
     };
     let alias = quote! {
