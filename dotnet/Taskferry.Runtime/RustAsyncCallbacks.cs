@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -10,6 +11,7 @@ namespace Taskferry.Runtime;
 /// <c>Release(State, cancel)</c> exactly once. Layout: two pointers.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public unsafe struct FfiCancelToken
 {
     /// <summary>A <see cref="GCHandle"/> to the <see cref="CancellationTokenSource"/>.</summary>
@@ -45,6 +47,7 @@ public static partial class RustCallbacks
     /// The source whose token a generated <c>AsyncFunc</c> trampoline passes to the delegate. Pass it to
     /// <see cref="CompleteAsyncCall{T}"/>, which recycles it when the delegate finishes synchronously.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static CancellationTokenSource RentCancellationSource()
     {
         CancellationTokenSource? spare = t_spareSource;
@@ -65,6 +68,7 @@ public static partial class RustCallbacks
     /// A task that finished synchronously costs no allocation here (the source is recycled); a pending one costs
     /// a <see cref="GCHandle"/> and the state machine awaiting it (<c>docs/OPEN_ITEMS.md</c> F7).
     /// </remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static unsafe void CompleteAsyncCall<T>(ValueTask<T> task, nint ctx,
         delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, FfiStringSink*, byte>, nint, void> complete,
         delegate* unmanaged[Cdecl]<nint, void*, FfiStringSink*, byte> write,
@@ -91,6 +95,7 @@ public static partial class RustCallbacks
     }
 
     /// <inheritdoc cref="CompleteAsyncCall{T}"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static unsafe void CompleteAsyncCall(ValueTask task, nint ctx,
         delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, FfiStringSink*, byte>, nint, void> complete,
         delegate* unmanaged[Cdecl]<nint, void*, FfiStringSink*, byte> write,
@@ -118,12 +123,14 @@ public static partial class RustCallbacks
     /// The result of the finished task behind a generated writer's <c>source</c>; rethrows its exception.
     /// Called once per task.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static unsafe T AsyncResult<T>(nint source) =>
         // SAFETY: `source` points to the ValueTask<T> parameter of Deliver, on the stack of the thread that is
         // inside Rust's `complete` (which calls the writer synchronously), so it is alive and not moved.
         Unsafe.AsRef<ValueTask<T>>((void*)source).GetAwaiter().GetResult();
 
     /// <inheritdoc cref="AsyncResult{T}"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static unsafe void AsyncResult(nint source) =>
         // SAFETY: as above, for the ValueTask parameter of Deliver.
         Unsafe.AsRef<ValueTask>((void*)source).GetAwaiter().GetResult();
@@ -132,6 +139,7 @@ public static partial class RustCallbacks
     /// Writes the exception's text into <paramref name="error"/> and returns the writer's status: 2 for an
     /// <see cref="OperationCanceledException"/> (the task was cancelled), 1 for any other exception. Never throws.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static unsafe byte SetAsyncException(FfiStringSink* error, Exception exception)
     {
         FfiStringSink.SetException(error, exception);
@@ -142,6 +150,7 @@ public static partial class RustCallbacks
     /// Completes an async call with <see cref="ProcessExitingMessage"/> without calling the delegate: generated
     /// <c>AsyncFunc</c> trampolines call it in place of the delegate once <see cref="ShutdownStarted"/> is set.
     /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static unsafe void RefuseAfterExit(nint ctx,
         delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, FfiStringSink*, byte>, nint, void> complete)
     {

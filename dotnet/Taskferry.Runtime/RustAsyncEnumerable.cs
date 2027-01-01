@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks.Sources;
@@ -18,6 +19,7 @@ namespace Taskferry.Runtime;
 /// (an early break, cancellation or an error) are returned to Rust unconverted; an exported object is
 /// wrapped and disposed, releasing its strong reference.
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed unsafe class RustBatchAsyncEnumerator<TNative, T, TConv> : RustStreamEnumerator<T>
     where TNative : unmanaged
     where TConv : IFfiConverter<TNative, T>
@@ -118,6 +120,7 @@ public sealed unsafe class RustBatchAsyncEnumerator<TNative, T, TConv> : RustStr
 }
 
 /// <summary>Shared pull / dispose state machine of the stream enumerators.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEnumerator<T>, IValueTaskSource<bool>
 {
     // _state values. Native resources (GCHandle, buffers) are freed by the transition into Disposed.

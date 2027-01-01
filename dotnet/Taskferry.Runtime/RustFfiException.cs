@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -22,6 +23,7 @@ public enum RustErrorCode
 
 /// <summary>Mirror of Rust <c>FfiError</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public unsafe struct FfiError
 {
     /// <summary>A <see cref="RustErrorCode"/> value.</summary>

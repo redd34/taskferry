@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -12,6 +13,7 @@ namespace Taskferry.Runtime;
 
 /// <summary>Mirror of Rust <c>FfiOutcome&lt;T&gt;</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public struct FfiOutcome<T> where T : unmanaged
 {
     public byte IsOk;
@@ -24,22 +26,26 @@ public struct FfiOutcome<T> where T : unmanaged
 }
 
 /// <summary>Converts a C-ABI value into its managed representation (statically dispatched).</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public interface IFfiConverter<TNative, T> where TNative : unmanaged
 {
     static abstract T Convert(TNative value);
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct IdentityConverter<T> : IFfiConverter<T, T> where T : unmanaged
 {
     public static T Convert(T value) => value;
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct BoolConverter : IFfiConverter<byte, bool>
 {
     public static bool Convert(byte value) => value != 0;
 }
 
 /// <summary>Decodes a Rust <c>String</c> and immediately frees it.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly unsafe struct StringConverter : IFfiConverter<FfiOwnedSlice, string>
 {
     public static string Convert(FfiOwnedSlice value)
@@ -57,6 +63,7 @@ public readonly unsafe struct StringConverter : IFfiConverter<FfiOwnedSlice, str
 }
 
 /// <summary>Wraps a Rust <c>Vec&lt;T&gt;</c> as zero-copy <see cref="IMemoryOwner{T}"/>.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct OwnedSliceConverter<T> : IFfiConverter<FfiOwnedSlice, IMemoryOwner<T>> where T : unmanaged
 {
     public static IMemoryOwner<T> Convert(FfiOwnedSlice value) => new RustMemoryManager<T>(value);
@@ -72,6 +79,7 @@ public readonly struct OwnedSliceConverter<T> : IFfiConverter<FfiOwnedSlice, IMe
 /// Its target is set only while Rust holds it (from <see cref="BeginCall"/> to the callback),
 /// so an idle context that is dropped is collectable; the finalizer then frees the handle.
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public abstract unsafe class RustCallContext
 {
     internal static long s_liveHandles;
@@ -205,6 +213,7 @@ public static unsafe class RustTaskBridge
     }
 
     /// <summary>The single completion callback for all tasks and stream pulls.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static delegate* unmanaged[Cdecl]<nint, void*, void> Callback => &OnComplete;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -233,6 +242,7 @@ public static unsafe class RustTaskBridge
 /// <summary>UTF-8 copy of a <see cref="string"/> argument used only during a synchronous native call.</summary>
 /// <remarks>Generated code passes a <c>stackalloc</c> buffer of <see cref="StackBytes"/> bytes;
 /// longer strings are encoded into an <see cref="ArrayPool{T}"/> array returned by <see cref="Dispose"/>.</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public ref struct Utf8Arg
 {
     /// <summary>Strings up to this many UTF-16 chars are encoded on the stack (at most 512 bytes).</summary>
@@ -284,6 +294,7 @@ public ref struct Utf8Arg
 /// callback finishes last (<c>_parties</c>), so a cancel racing with completion always sees a
 /// live cell, and the cell is released exactly once.</para>
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed unsafe class RustTaskContext<TNative, T, TConv> : RustCallContext, IValueTaskSource<T>, IValueTaskSource
     where TNative : unmanaged
     where TConv : IFfiConverter<TNative, T>

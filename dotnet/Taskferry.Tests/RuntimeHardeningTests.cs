@@ -83,6 +83,29 @@ public class RuntimeHardeningTests
         Assert.Contains("docs/TROUBLESHOOTING.md", e.Message);
     }
 
+    // The public types that exist only for generated bindings stay out of IntelliSense. A new public type has to
+    // be put on one side: hidden, or listed here as part of the API users call.
+    [Fact]
+    public void OnlyTheUserFacingApi_IsVisibleInIntelliSense()
+    {
+        static bool Hidden(MemberInfo m) =>
+            m.GetCustomAttribute<System.ComponentModel.EditorBrowsableAttribute>()?.State == System.ComponentModel.EditorBrowsableState.Never;
+        string[] userFacing =
+        [
+            "RustCallbacks", "RustDiagnostics", "RustErrorCode", "RustFfiException", "RustLeakEventArgs", "RustLibrary",
+            "RustMemoryManager`1", "RustPoolStats", "RustRuntimeOptions", "RustSafeHandle", "RustTaskBridge",
+        ];
+        Assert.Equal(userFacing, typeof(RustLibrary).Assembly.GetExportedTypes()
+            .Where(t => !t.IsNested && !Hidden(t)).Select(t => t.Name).Order(StringComparer.Ordinal));
+
+        static IEnumerable<string> Visible(Type t) => t
+            .GetMembers(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(m => m is not MethodInfo { IsSpecialName: true } && !Hidden(m))
+            .Select(m => m.Name).Distinct().Order(StringComparer.Ordinal);
+        Assert.Equal(["LiveCallbacks", "LiveCancellationSources", "PendingAsyncCalls", "UnhandledException"], Visible(typeof(RustCallbacks)));
+        Assert.Equal(["DefaultMaxPooledContexts", "LiveHandles", "MaxPooledContexts"], Visible(typeof(RustTaskBridge)));
+    }
+
     [Fact]
     public unsafe void Pins_AreRefCounted()
     {

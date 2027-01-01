@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace Taskferry.Runtime;
@@ -9,6 +10,7 @@ namespace Taskferry.Runtime;
 /// owns and later frees, so no buffer crosses allocators. Valid only during the trampoline call.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly unsafe struct FfiStringSink
 {
     /// <summary>The Rust <c>String</c> (opaque, but see <see cref="WantsStackTrace"/>).</summary>

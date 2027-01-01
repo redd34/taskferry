@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Buffers;
 using System.Runtime.InteropServices;
 
@@ -5,6 +6,7 @@ namespace Taskferry.Runtime;
 
 /// <summary>Mirror of Rust <c>FfiReadOnlySlice&lt;T&gt;</c>: pinned .NET memory lent to Rust.</summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public unsafe struct FfiReadOnlySlice
 {
     /// <summary>First element; valid for the duration of the call (or until the async call completes).</summary>
@@ -25,6 +27,7 @@ public unsafe struct FfiReadOnlySlice
 /// The layout does not depend on <c>T</c>, so one non-generic struct serves every element type.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public unsafe struct FfiOwnedSlice
 {
     /// <summary>First element, or null for a slice that owns nothing.</summary>

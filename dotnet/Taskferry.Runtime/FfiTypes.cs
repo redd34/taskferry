@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -13,6 +14,7 @@ namespace Taskferry.Runtime;
 /// <see cref="Value"/> is only meaningful when <see cref="HasValue"/> is 1.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public struct FfiOption<T> where T : unmanaged
 {
     public byte HasValue;
@@ -20,18 +22,21 @@ public struct FfiOption<T> where T : unmanaged
 }
 
 /// <summary><c>Option&lt;T&gt;</c> of a primitive, record or enum -> <c>T?</c>.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct NullableConverter<T> : IFfiConverter<FfiOption<T>, T?> where T : unmanaged
 {
     public static T? Convert(FfiOption<T> value) => value.HasValue != 0 ? value.Value : null;
 }
 
 /// <summary><c>Option&lt;bool&gt;</c> -> <c>bool?</c>.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct NullableBoolConverter : IFfiConverter<FfiOption<byte>, bool?>
 {
     public static bool? Convert(FfiOption<byte> value) => value.HasValue != 0 ? value.Value != 0 : null;
 }
 
 /// <summary><c>Option&lt;String&gt;</c> -> <c>string?</c>; the Rust buffer is freed immediately.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct OptionalStringConverter : IFfiConverter<FfiOption<FfiOwnedSlice>, string?>
 {
     public static string? Convert(FfiOption<FfiOwnedSlice> value) =>
@@ -39,6 +44,7 @@ public readonly struct OptionalStringConverter : IFfiConverter<FfiOption<FfiOwne
 }
 
 /// <summary><c>Option&lt;Vec&lt;T&gt;&gt;</c> -> zero-copy <c>IMemoryOwner&lt;T&gt;?</c>.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct OptionalOwnedSliceConverter<T> : IFfiConverter<FfiOption<FfiOwnedSlice>, IMemoryOwner<T>?> where T : unmanaged
 {
     public static IMemoryOwner<T>? Convert(FfiOption<FfiOwnedSlice> value) =>
@@ -49,6 +55,7 @@ public readonly struct OptionalOwnedSliceConverter<T> : IFfiConverter<FfiOption<
 /// <c>Vec&lt;String&gt;</c> -> <c>string[]</c>: an owned slice of UTF-8 owned slices. Every string is
 /// decoded, then the outer slice is freed once (which frees the strings too).
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly unsafe struct StringArrayConverter : IFfiConverter<FfiOwnedSlice, string[]>
 {
     public static string[] Convert(FfiOwnedSlice value)
@@ -79,6 +86,7 @@ public readonly unsafe struct StringArrayConverter : IFfiConverter<FfiOwnedSlice
 /// each a strong reference. Every handle is wrapped (<typeparamref name="TConv"/>) and its slot zeroed,
 /// then the slice is freed once, which releases any handle not taken over.
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly unsafe struct ObjectArrayConverter<T, TConv> : IFfiConverter<FfiOwnedSlice, T[]>
     where T : RustSafeHandle
     where TConv : IFfiConverter<nint, T>
@@ -107,6 +115,7 @@ public readonly unsafe struct ObjectArrayConverter<T, TConv> : IFfiConverter<Ffi
 }
 
 /// <summary><c>Option&lt;Vec&lt;Arc&lt;T&gt;&gt;&gt;</c> of exported objects -> <typeparamref name="T"/>[]? (see <see cref="ObjectArrayConverter{T, TConv}"/>).</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct OptionalObjectArrayConverter<T, TConv> : IFfiConverter<FfiOption<FfiOwnedSlice>, T[]?>
     where T : RustSafeHandle
     where TConv : IFfiConverter<nint, T>
@@ -121,6 +130,7 @@ public readonly struct OptionalObjectArrayConverter<T, TConv> : IFfiConverter<Ff
 /// own reference to each before the call returns). A null or disposed element throws before any native
 /// call, releasing the references already taken.
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public unsafe ref struct ObjectArrayArg<T> where T : RustSafeHandle
 {
     private readonly T[] _objects;
@@ -169,6 +179,7 @@ public unsafe ref struct ObjectArrayArg<T> where T : RustSafeHandle
 }
 
 /// <summary>Layout check of generated <c>#[repr(C)]</c> record mirrors against the Rust structs.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static unsafe class RecordLayout
 {
     /// <summary>
