@@ -194,6 +194,14 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
   tested README / getting-started example (`scripts/check-docs.sh`), .NET 10 and 11 in the test matrix, `net10.0`
   build of `Taskferry.Runtime`
 
+- [x] 0.1.1 released 2026-12-23 and 0.2.0 released 2027-01-01 (tags `v0.1.1`, `v0.2.0`): crates.io, nuget.org (with
+  `Taskferry.Templates` from 0.2.0), GitHub Releases
+- [ ] 0.2.1 prepared (branch `release/0.2.1`, hardening, ABI 3 and manifest 6 unchanged): spanned macro errors for
+  `#[cfg]` inside exported items and `unsafe fn`, path impl targets, `macro_rules!` types; manifest lock / replace /
+  renamed-crate fixes and B32; musl builds through `TaskferryCrate`, actionable native-library load errors, CS1591,
+  one-line TASKFERRY006, TFY010, Runtime XML docs and hidden plumbing types, package validation against 0.2.0; release
+  workflow pushes NuGet in dependency order and verifies the published packages. Locally verified on macOS arm64
+  with the Rust suite and the .NET suites on net10.0 only (no .NET 11 SDK on the machine); CI is the full gate.
 - [x] 0.2.0 prepared (branch `release/0.2.0`, on `release/0.1.1`, not pushed or published): `dotnet build` runs cargo
   (`TaskferryCrate`), `Taskferry.Templates` (`scripts/check-templates.sh`), data structs, `TaskferryVisibility`, README
   split into README + `docs/REFERENCE.md`, `samples/HtmlRewriter` (`lol_html`, run in CI on Linux). Open: the library template's workflow has never run on GitHub.

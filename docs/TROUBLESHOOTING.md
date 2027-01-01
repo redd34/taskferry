@@ -27,8 +27,9 @@ three. If you run cargo yourself: `cargo build` (with the profile you use), then
 - "not found": the manifest exists but `lib<name>.so` / `lib<name>.dylib` / `<name>.dll` is not in
   `<target>/<profile>/`. Build the same profile you point at, and make sure the crate has
   `crate-type = ["cdylib"]`.
-- "no native library name": set `TaskferryLibrary` to the cdylib name (the `[lib] name`, or the package name with
-  `-` replaced by `_`).
+- "no native library name": the crate builds no cdylib. Add `[lib] crate-type = ["cdylib"]` to its `Cargo.toml` and
+  rebuild (`cargo clean -p <package>` if the warning persists). If the cdylib is another crate of the workspace, set
+  `TaskferryLibrary` to its name (the `[lib] name`, or the package name with `-` replaced by `_`).
 
 The app still builds, but it will fail at run time with `DllNotFoundException` (below).
 
@@ -45,7 +46,8 @@ Only with `TaskferryCrate`:
 - **TASKFERRY004**: the directory has no `Cargo.toml`. The path is relative to the `.csproj`.
 - **TASKFERRY005**: cargo was not found on `PATH` or in `~/.cargo/bin`. Install Rust from https://rustup.rs, or set
   `TaskferryCargo` to the executable.
-- **TASKFERRY006**: `cargo build` failed; its output is in the message. For a `RuntimeIdentifier` other than your own
+- **TASKFERRY006**: `cargo build` failed. The message is one line with the exit code and the first compiler error;
+  the full compiler output is in the build log (`dotnet build -v normal` or `--tl:off` shows it). For a `RuntimeIdentifier` other than your own
   platform's, cargo needs that target (`rustup target add <triple>`) and a linker for it.
 - **TASKFERRY007**: the `RuntimeIdentifier` is not one of the platforms in [PACKAGING.md](PACKAGING.md). Set
   `TaskferryCargoProfile` to `<triple>/release` with the cargo target you want.
@@ -62,7 +64,7 @@ versions equal. A half-written file (build interrupted) is fixed by rebuilding t
 manifest is found). Update both packages to 0.2.0 or newer. In an IDE on a fresh clone the same error shows until
 the first `dotnet build`, because design-time builds do not run cargo.
 
-### TFY002–TFY009: generator diagnostics
+### TFY002–TFY010: generator diagnostics
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -74,6 +76,7 @@ the first `dotnet build`, because design-time builds do not run cargo.
 | TFY007 | error | Two exports map to the same C# type; rename one or move it with `namespace = ".."` |
 | TFY008 | error | An exported object (`#[dotnet_export]` struct) is used by value where only records / enums / primitives work: a by-value or `Option<T>` parameter, a by-value slice / `Vec` parameter element, a record or data struct field, a callback argument or return value; or a data struct is used as a record field, callback argument or callback return value. Objects are passed as `&T` / `Arc<T>` / `Option<&T>` / `Option<Arc<T>>` / `&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>` and returned (also as stream items) as `T` / `Arc<T>` / `Option<Arc<T>>` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`. Only that member (or record) is skipped. Most of these also fail to compile in Rust first |
 | TFY009 | error | Two records / enums / structs of one native library share a name, even in different crates or namespaces (the message names each). Signatures name types by their bare Rust name, so neither type and no member using it is generated; rename all but one in Rust. Within one crate the macro already rejects this: "another #[dotnet_export] item in this crate is already named .." ([BUGS.md](BUGS.md), B21) |
+| TFY010 | error | The project's C# language version is below 11 (`LangVersion`). No bindings are generated; remove the `LangVersion` setting or raise it to 11 or later |
 
 ### An exported stream borrows `self`
 

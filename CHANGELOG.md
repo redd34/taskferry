@@ -5,6 +5,75 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## [0.2.1] - 2027-01-01
+
+A hardening release: clearer errors where 0.2.0 failed inside generated code or at run time. The ABI version (3),
+the manifest version (6) and the symbol names are unchanged, so 0.2.1 crates work with 0.2.0 packages and the
+reverse; see "Versioning and compatibility" in the README.
+
+### Added
+
+- `TFY010`: one generator error when the project's C# language version is below 11, instead of CS8936 / CS8706 errors
+  in generated files.
+
+### Changed
+
+- `#[cfg]` on a method, field, variant or parameter inside a `#[dotnet_export]` item is a compile error at the
+  attribute. It used to compile only where the condition was true and failed in generated code elsewhere, with the
+  manifest listing the member either way. Put `#[cfg]` on a separate `#[dotnet_export]` item or impl block.
+- `pub unsafe fn` can no longer be exported (compile error at `unsafe`); it used to be bound as an ordinary safe .NET
+  method.
+- `taskferry` depends on exactly its own version of `taskferry-core` and `taskferry-macros`.
+- `taskferry-macros` requires `quote` 1.0.35 and `proc-macro2` 1.0.83, and `taskferry-core` `pin-project-lite` 0.2.6:
+  the versions their other dependencies already needed.
+- Types and members of `Taskferry.Runtime` that exist only for generated code are marked `[EditorBrowsable(Never)]`
+  and no longer show in IntelliSense; the API is unchanged, and `dotnet pack` now validates it against 0.2.0.
+
+### Fixed
+
+- `dotnet build -r linux-musl-x64` / `linux-musl-arm64` with `TaskferryCrate` (and builds on a musl SDK) pass
+  `-C target-feature=-crt-static` to cargo, unless `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or the per-target variable is
+  set; before, rustc refused to produce the cdylib. Checked up to what cargo receives; not yet linked on Alpine in CI.
+- A native library that is missing or built for another platform fails with a `DllNotFoundException` /
+  `BadImageFormatException` that names the library, the runtime identifier, the process architecture and the
+  application directory and lists the usual causes; the loader's message is the inner exception.
+- Generated bindings no longer raise CS1591 when the project sets `GenerateDocumentationFile` (which broke
+  `TreatWarningsAsErrors`); the `taskferry-lib` template generates the documentation file, so Rust doc comments reach
+  package consumers.
+- A failed cargo build is a single `TASKFERRY006` error with the exit code, the crate directory and the first compiler
+  error, instead of one error per output line; for a build with `--target` it names `rustup target add <triple>`.
+- `TASKFERRY002` for a crate that builds no cdylib says to add `[lib] crate-type = ["cdylib"]` to its `Cargo.toml`.
+- `#[dotnet_export] impl` blocks that name their struct by a path (`impl engine::Engine`, `impl crate::engine::Engine`,
+  `impl super::Engine`) no longer fail with E0425.
+- Types passed through a `macro_rules!` `$t:ty` fragment, or written in parentheses, are recognised as `&str`, `&[T]`,
+  `&[&str]`, `()`, `impl Stream<..>` and object references instead of "unsupported parameter / return type".
+- A `#[deprecated]` exported function or method no longer produces a deprecation warning from its generated shim.
+- The "unsupported return type" error for `Pin<Box<dyn Stream<..>>>` / `BoxStream<..>` says to return
+  `impl Stream<Item = RustResult<T>>`.
+- After renaming a cdylib crate in place, the manifest's `default_library` is the new name even when the old one sorts
+  first.
+- A `taskferry-bindings/.lock` left by an interrupted build no longer stalls the next build for 30 s on Linux and
+  macOS; a wait of more than 2 s prints a note naming the lock file.
+- A bindings manifest that cannot be replaced (for example held open on Windows) is retried briefly and then reported
+  with a warning, instead of staying stale silently.
+- The Visual Studio / `dotnet watch` up-to-date check no longer lists a `build.rs` that does not exist, and watches
+  `Cargo.lock`, `.cargo/config.toml` and `rust-toolchain.toml` of the crate.
+- `Taskferry.Runtime` ships its XML documentation file.
+- NuGet packages are published in dependency order (Generator, Runtime, Templates), and the release workflow installs
+  the template from nuget.org afterwards to check what it published.
+
+### Documentation
+
+- The requirement is the .NET 8 SDK or newer, not .NET 10; the templates target `net10.0` by default (pass
+  `--Framework net8.0` or `net9.0` on an older SDK).
+- README: a "Supported platforms" table (musl and win-arm64 are not tested in CI) and a "Versioning and
+  compatibility" section.
+- The workaround for stale bindings (BUGS B13) was wrong: deleting `taskferry-bindings/` does not regenerate the
+  manifest for crates cargo has cached; recompile the exporting crates (`cargo clean [--release] -p <crate>`).
+- New known issue B32: after switching between build configurations cargo has cached, the manifest describes the
+  configuration compiled last, not the library on disk.
+- The library template says to merge the `taskferry` crate update and the `Taskferry.Runtime` update together.
+
 ## [0.2.0] - 2027-01-01
 
 ### Added
@@ -145,6 +214,7 @@ Apple M-series, .NET 9 (see docs/TESTING.md for methodology and the full tables)
 - Miri (Tree and Stacked Borrows, including 32-bit targets), an AddressSanitizer run of the .NET suite, and a
   32-bit Windows job (`.github/workflows/assurance.yml`, docs/ASSURANCE.md).
 
+[0.2.1]: https://github.com/redd34/taskferry/releases/tag/v0.2.1
 [0.2.0]: https://github.com/redd34/taskferry/releases/tag/v0.2.0
 [0.1.1]: https://github.com/redd34/taskferry/releases/tag/v0.1.1
 [0.1.0]: https://github.com/redd34/taskferry/releases/tag/v0.1.0
