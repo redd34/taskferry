@@ -93,7 +93,11 @@ The app targets an older .NET than the one installed, for example `net10.0` with
 
 ### DllNotFoundException
 
-The native library is not where .NET looks for it.
+The native library is not where .NET looks for it, or the system's loader rejected it. The first use of a binding
+loads the library, so the exception arrives wrapped in a `TypeInitializationException`. From 0.2.1 its message
+names the library, the process's runtime identifier and architecture and the application directory, and lists the
+causes below; the loader's own text (one line per path it tried) is the inner exception. A file that is not a
+library for this architecture is a `BadImageFormatException` on Windows, with the same message.
 
 - Building in this repository or with `TaskferryCargoTargetDir`: look for TASKFERRY002 in the build output, and
   check the library sits next to your app (`bin/<config>/<tfm>/`).

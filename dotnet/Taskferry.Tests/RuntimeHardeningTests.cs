@@ -42,6 +42,47 @@ public class RuntimeHardeningTests
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
 
+    // A missing library: the loader's DllNotFoundException (a dozen dlopen lines) is wrapped in one that says what to check.
+    [Fact]
+    public void LoadingAMissingLibrary_ThrowsDllNotFoundWithTheUsualCauses()
+    {
+        var e = Assert.Throws<DllNotFoundException>(() => RustLibrary.Load("tfy_no_such_library", typeof(RuntimeHardeningTests).Assembly));
+        AssertLoadFailureMessage(e, "tfy_no_such_library");
+        Assert.IsType<DllNotFoundException>(e.InnerException);
+    }
+
+    // A file that is not a native library (as a wrong-architecture one is to the loader): same message, and the
+    // exception type the platform's loader reports (BadImageFormatException on Windows, DllNotFoundException elsewhere).
+    [Fact]
+    public void LoadingAFileThatIsNotALibrary_ThrowsWithTheUsualCauses()
+    {
+        string dir = Directory.CreateTempSubdirectory("tfy-load-").FullName;
+        try
+        {
+            string path = Path.Combine(dir, OperatingSystem.IsWindows() ? "garbage.dll" : OperatingSystem.IsMacOS() ? "libgarbage.dylib" : "libgarbage.so");
+            File.WriteAllBytes(path, Enumerable.Range(0, 4096).Select(i => (byte)(i * 31)).ToArray());
+            Exception e = Assert.ThrowsAny<Exception>(() => RustLibrary.Load(path, typeof(RuntimeHardeningTests).Assembly));
+            Assert.True(e is DllNotFoundException or BadImageFormatException, e.ToString());
+            AssertLoadFailureMessage(e, path);
+            Assert.Equal(e.GetType(), e.InnerException?.GetType());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static void AssertLoadFailureMessage(Exception e, string name)
+    {
+        Assert.Contains($"'{name}'", e.Message);
+        Assert.Contains(RuntimeInformation.RuntimeIdentifier, e.Message);
+        Assert.Contains(RuntimeInformation.ProcessArchitecture.ToString(), e.Message);
+        Assert.Contains(AppContext.BaseDirectory, e.Message);
+        Assert.Contains($"runtimes/{RuntimeInformation.RuntimeIdentifier}/native", e.Message);
+        Assert.Contains("musl", e.Message);
+        Assert.Contains("docs/TROUBLESHOOTING.md", e.Message);
+    }
+
     [Fact]
     public unsafe void Pins_AreRefCounted()
     {
