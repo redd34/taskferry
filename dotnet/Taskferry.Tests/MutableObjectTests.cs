@@ -8,6 +8,9 @@ namespace Taskferry.Tests;
 /// <summary><c>#[dotnet_export(mutable)]</c> objects: <c>&amp;mut self</c> methods behind a lock (mutable_ops.rs).</summary>
 public class MutableObjectTests
 {
+    /// <summary>Upper bound for "this happens promptly": generous, so a loaded CI runner cannot fail it.</summary>
+    private static readonly TimeSpan Prompt = TimeSpan.FromSeconds(30);
+
     [Fact]
     public void SyncMutation_IsVisibleToLaterCalls()
     {
@@ -78,15 +81,18 @@ public class MutableObjectTests
     public async Task Cancellation_WhileQueuedForTheLock_NeverRunsTheMethod()
     {
         using var tally = Tally.Create();
-        var hold = tally.HoldAsync(300);
+        // The lock stays held until this test lets go of it, so nothing here races a timer: a queued call that
+        // only noticed its cancellation once it had the lock would never complete, and the wait below would time out.
+        using var holding = new CancellationTokenSource();
+        var hold = tally.HoldAsync(3_600_000, holding.Token);
         using var cts = new CancellationTokenSource();
-        var queued = tally.PushLaterAsync(7, 0, cts.Token);
+        var queued = tally.PushLaterAsync(7, 0, cts.Token).AsTask();
         Assert.False(queued.IsCompleted);
-        var sw = Stopwatch.StartNew();
         cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await queued);
-        Assert.True(sw.ElapsedMilliseconds < 250, $"cancellation took {sw.ElapsedMilliseconds} ms");
-        await hold;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(Prompt));
+        Assert.False(hold.IsCompleted);
+        holding.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await hold);
         Assert.Equal(0, tally.Total());
         Assert.Equal(0u, tally.Count());
     }
@@ -108,14 +114,29 @@ public class MutableObjectTests
     public async Task SyncCall_WaitsForAnAsyncCallHoldingTheLock()
     {
         using var tally = Tally.Create();
-        var hold = tally.PushLaterAsync(10, 200);
+        // An async call that holds the lock until this test releases it (it awaits a .NET delegate under the lock).
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hold = tally.PushBatchAsync(new Batch { Values = [10] }, async (v, _) =>
+        {
+            entered.SetResult();
+            await release.Task;
+            return v;
+        }).AsTask();
+        await entered.Task.WaitAsync(Prompt);
+
+        // Blocks its thread until the async call releases the lock, then sees its update.
+        var push = Task.Run(() => tally.Push(1));
+        // A call that did not wait would be done long before this; a slow machine cannot make it complete.
+        await Task.Delay(200);
+        Assert.False(push.IsCompleted, "the synchronous call did not wait for the lock");
         Assert.False(hold.IsCompleted);
-        var sw = Stopwatch.StartNew();
-        // Blocks this thread until the async call releases the lock, then sees its update.
-        Assert.Equal(11, tally.Push(1));
-        Assert.True(sw.ElapsedMilliseconds >= 100, $"did not wait: {sw.ElapsedMilliseconds} ms");
+
+        release.SetResult();
+        Assert.Equal(11, await push.WaitAsync(Prompt));
         // Its completion callback may still be on the way: Rust releases the lock first.
-        Assert.Equal(10, await hold.AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Batch added = await hold.WaitAsync(Prompt);
+        Assert.Equal([10L], added.Values);
     }
 
     [Fact]

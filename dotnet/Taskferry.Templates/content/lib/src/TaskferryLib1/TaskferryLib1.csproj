@@ -9,6 +9,8 @@
     <Version>0.1.0</Version>
     <Description>TODO: describe the package.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- The Rust doc comments become the XML documentation (IntelliSense) of the package. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
   <PropertyGroup>

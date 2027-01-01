@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace Taskferry.Runtime;
@@ -9,6 +10,7 @@ namespace Taskferry.Runtime;
 /// so the .NET memory is only lent for that call. Valid only during the trampoline call.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly unsafe struct FfiSliceSink
 {
     /// <summary>The Rust <c>Vec</c> (opaque).</summary>

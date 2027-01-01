@@ -9,5 +9,6 @@ namespace Taskferry.Runtime;
 /// </summary>
 public abstract class RustSafeHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
+    /// <summary>Takes ownership of <paramref name="handle"/>, a pointer returned by a generated constructor shim.</summary>
     protected RustSafeHandle(nint handle) : base(ownsHandle: true) => SetHandle(handle);
 }

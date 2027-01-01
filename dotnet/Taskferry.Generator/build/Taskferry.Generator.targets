@@ -88,7 +88,12 @@
 
   <!-- `dotnet watch` and Visual Studio's up-to-date check rebuild when the Rust sources change. -->
   <ItemGroup Condition="'$(TaskferryCrate)' != '' And '$(TaskferryBuildCrate)' == 'true'">
-    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.toml;$(_TaskferryCrateDir)build.rs;$(_TaskferryCrateDir)src/**/*.rs" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.toml;$(_TaskferryCrateDir)src/**/*.rs" />
+    <!-- Optional files: a missing input would make the project permanently out of date. -->
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)build.rs" Condition="Exists('$(_TaskferryCrateDir)build.rs')" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)Cargo.lock" Condition="Exists('$(_TaskferryCrateDir)Cargo.lock')" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir).cargo/config.toml" Condition="Exists('$(_TaskferryCrateDir).cargo/config.toml')" />
+    <_TaskferryRustSource Include="$(_TaskferryCrateDir)rust-toolchain.toml" Condition="Exists('$(_TaskferryCrateDir)rust-toolchain.toml')" />
     <Watch Include="@(_TaskferryRustSource)" />
     <UpToDateCheckInput Include="@(_TaskferryRustSource)" />
   </ItemGroup>
@@ -115,12 +120,27 @@
       <_TaskferryCargoHome>$(CARGO_HOME)</_TaskferryCargoHome>
       <_TaskferryCargoHome Condition="'$(_TaskferryCargoHome)' == ''">$([System.Environment]::GetFolderPath(SpecialFolder.UserProfile))/.cargo</_TaskferryCargoHome>
       <_TaskferryPath>$(PATH)$([System.IO.Path]::PathSeparator)$(_TaskferryCargoHome)/bin</_TaskferryPath>
+      <!--
+        musl targets link the C runtime statically by default (crt-static), and rustc cannot produce a cdylib that
+        way. The triple is the one cargo is given, else the SDK's own platform when that is musl (Alpine).
+        A target-specific variable, so build scripts and proc macros of a cross build keep the host's flags.
+        RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS take precedence over it in cargo, so setting any of the three
+        leaves the flags to the user.
+      -->
+      <_TaskferryMuslTriple Condition="$(_TaskferryTriple.EndsWith('-musl'))">$(_TaskferryTriple)</_TaskferryMuslTriple>
+      <_TaskferryMuslTriple Condition="'$(_TaskferryTriple)' == '' And $(NETCoreSdkRuntimeIdentifier.StartsWith('linux-musl-'))">$([System.Text.RegularExpressions.Regex]::Match('$(_TaskferryRids)', ';$(NETCoreSdkRuntimeIdentifier)=([^;]+);').Groups[1].Value)</_TaskferryMuslTriple>
+      <_TaskferryRustflagsVar Condition="'$(_TaskferryMuslTriple)' != ''">CARGO_TARGET_$(_TaskferryMuslTriple.ToUpperInvariant().Replace('-', '_'))_RUSTFLAGS</_TaskferryRustflagsVar>
+      <_TaskferryCargoEnv>PATH=$([MSBuild]::Escape($(_TaskferryPath)))</_TaskferryCargoEnv>
+      <_TaskferryCargoEnv Condition="'$(_TaskferryRustflagsVar)' != '' And '$(RUSTFLAGS)' == '' And '$(CARGO_ENCODED_RUSTFLAGS)' == '' And '$([System.Environment]::GetEnvironmentVariable($(_TaskferryRustflagsVar)))' == ''">$(_TaskferryCargoEnv);$(_TaskferryRustflagsVar)=-C target-feature=-crt-static</_TaskferryCargoEnv>
     </PropertyGroup>
     <Error Condition="!Exists('$(_TaskferryCrateDir)Cargo.toml')" Code="TASKFERRY004"
            Text="taskferry: no Cargo.toml in '$(_TaskferryCrateDir)'. Set TaskferryCrate to the directory of the #[dotnet_export] crate, relative to the project." />
-    <!-- Run from the crate, so its rust-toolchain.toml and .cargo/config.toml apply. -->
+    <!--
+      Run from the crate, so its rust-toolchain.toml and .cargo/config.toml apply. cargo's output goes to the build
+      log as it arrives (stderr at high importance); it is captured only to pick the first error and the hints below.
+    -->
     <Exec Command="$(_TaskferryCargoCommand)" WorkingDirectory="$(_TaskferryCrateDir)"
-          EnvironmentVariables="PATH=$([MSBuild]::Escape($(_TaskferryPath)))"
+          EnvironmentVariables="$(_TaskferryCargoEnv)"
           IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="high" ConsoleToMSBuild="true">
       <Output TaskParameter="ExitCode" PropertyName="_TaskferryCargoExit" />
       <Output TaskParameter="ConsoleOutput" ItemName="_TaskferryCargoOutput" />
@@ -128,8 +148,20 @@
     <!-- 127: sh, 9009 / 1 with no cargo output: cmd.exe -->
     <Error Condition="'$(_TaskferryCargoExit)' == '127' Or '$(_TaskferryCargoExit)' == '9009'" Code="TASKFERRY005"
            Text="taskferry: cargo was not found. Install Rust from https://rustup.rs, or set TaskferryCargo to the cargo executable." />
+    <!--
+      One error, on one line: the compiler's output is already in the log, and a message of several lines becomes
+      one error per line there (and again in the summary). The terminal logger and quiet verbosity show errors only,
+      so the message carries the first compiler error and where it is.
+    -->
+    <PropertyGroup Condition="'$(_TaskferryCargoExit)' != '0'">
+      <_TaskferryCargoText>@(_TaskferryCargoOutput, '%0A')</_TaskferryCargoText>
+      <_TaskferryFirstError>$([System.Text.RegularExpressions.Regex]::Match($(_TaskferryCargoText), '(?m)^error(?!: could not compile)[^\n]*(\n\s*--> [^\n]*)?').Value)</_TaskferryFirstError>
+      <_TaskferryFirstError Condition="'$(_TaskferryFirstError)' != ''"> First $([System.Text.RegularExpressions.Regex]::Replace($(_TaskferryFirstError), '\s*\n\s*--> ', ' at ').Trim()).</_TaskferryFirstError>
+      <_TaskferryMuslHint Condition="'$(_TaskferryMuslTriple)' != '' Or $([System.Text.RegularExpressions.Regex]::IsMatch($(_TaskferryCargoText), 'cannot produce cdylib|crt-static'))"> A cdylib for a musl target needs the rustc flags `-C target-feature=-crt-static` (taskferry passes them in CARGO_TARGET_&lt;TRIPLE&gt;_RUSTFLAGS unless that variable, RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS is set: add them to yours) and a musl C toolchain.</_TaskferryMuslHint>
+      <_TaskferryTargetHint Condition="'$(_TaskferryTriple)' != ''"> If the Rust target is not installed: rustup target add $(_TaskferryTriple).</_TaskferryTargetHint>
+    </PropertyGroup>
     <Error Condition="'$(_TaskferryCargoExit)' != '0'" Code="TASKFERRY006" File="$(_TaskferryCrateDir)Cargo.toml"
-           Text="taskferry: cargo build failed (exit code $(_TaskferryCargoExit)):%0A@(_TaskferryCargoOutput, '%0A')" />
+           Text="taskferry: cargo build failed with exit code $(_TaskferryCargoExit) for '$(_TaskferryCrateDir)'; the compiler output is above (the terminal logger and quiet verbosity hide it: build with --tl:off, or run cargo build in that directory).$(_TaskferryFirstError)$(_TaskferryMuslHint)$(_TaskferryTargetHint)" />
   </Target>
 
   <!--
@@ -161,9 +193,13 @@
     <Warning Condition="!$(_TaskferryManifestExists)"
              Code="TASKFERRY001"
              Text="taskferry: bindings manifest '$(_TaskferryManifest)' not found, so no bindings will be generated. Run `cargo build --release` (or the cargo build matching TaskferryCargoProfile '$(_TaskferryCargoOutput)', with --target for a &lt;triple&gt;/ profile) on the #[dotnet_export] crate first - cargo check, clippy and cargo test do not write it - or fix TaskferryCargoTargetDir / TaskferryCargoProfile." />
-    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == ''"
+    <!-- No cdylib among the crates with exports: nearly always a Cargo.toml without crate-type = ["cdylib"]. -->
+    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == '' And '$(TaskferryCrate)' != ''"
+             Code="TASKFERRY002" File="$(_TaskferryCrateDir)Cargo.toml"
+             Text="taskferry: the bindings manifest '$(_TaskferryManifest)' names no native library, so none is copied to the output and the app will fail at run time with DllNotFoundException. The crate has to build a cdylib: add a [lib] section with crate-type = [&quot;cdylib&quot;] to '$(_TaskferryCrateDir)Cargo.toml', then build again; if this warning stays, run `cargo clean -p &lt;package name&gt;` in the crate directory and build once more. (If the cdylib is another crate of the workspace, set TaskferryLibrary to its name.)" />
+    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == '' And '$(TaskferryCrate)' == ''"
              Code="TASKFERRY002"
-             Text="taskferry: no native library name found in '$(_TaskferryManifest)'. Set TaskferryLibrary to the cdylib name." />
+             Text="taskferry: no native library name found in '$(_TaskferryManifest)', so none is copied to the output. The #[dotnet_export] crate has to build a cdylib ([lib] crate-type = [&quot;cdylib&quot;] in its Cargo.toml; rebuild it after adding that), or set TaskferryLibrary to the cdylib name." />
     <Warning Condition="'@(_TaskferryNativeFile)' != '' And !Exists('%(_TaskferryNativeFile.Identity)')"
              Code="TASKFERRY002"
              Text="taskferry: native library '%(_TaskferryNativeFile.Identity)' not found, so it will not be copied to the output. Run `cargo build --release` (or the cargo profile matching TaskferryCargoProfile) first, or fix TaskferryCargoTargetDir / TaskferryCargoProfile / TaskferryLibrary." />

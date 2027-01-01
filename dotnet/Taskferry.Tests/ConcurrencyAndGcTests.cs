@@ -194,7 +194,9 @@ public class ConcurrencyAndGcTests
         {
             Assert.True(calls[i].Expected == await calls[i].Task, $"call {i}: wrong checksum");
         }
-        Assert.True(await Poll.Until(() => Gate.Drops() == dropsBefore + 1, TimeSpan.FromSeconds(1)),
+        // The last Arc clone goes when the last Tokio task is torn down, which can trail its completion callback;
+        // the bound only has to tell "soon" from "never".
+        Assert.True(await Poll.Until(() => Gate.Drops() == dropsBefore + 1, TimeSpan.FromSeconds(30)),
             $"Rust struct dropped {Gate.Drops() - dropsBefore} times after the last call");
         await Task.Delay(20);
         Assert.Equal(dropsBefore + 1, Gate.Drops());

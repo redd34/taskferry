@@ -114,6 +114,7 @@ public sealed class RustLeakEventArgs(Type elementType, long length, string stac
     /// <summary>Where the owner was created.</summary>
     public string StackTrace { get; } = stackTrace;
 
+    /// <summary>A message with the element type, the length and the creation stack trace.</summary>
     public override string ToString() =>
         $"Taskferry: an IMemoryOwner<{ElementType.Name}> of {Length} elements was never disposed (its Rust buffer leaked). Created at:\n{StackTrace}";
 }

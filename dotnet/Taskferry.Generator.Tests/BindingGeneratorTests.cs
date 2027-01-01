@@ -93,9 +93,10 @@ public class BindingGeneratorTests
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
         .ToArray();
 
-    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null, string? taskferryVisibility = null)
+    private static Result Run(string manifest, string? taskferryLibrary = null, string userCode = "", string? taskferryNamespace = null, string? taskferryVisibility = null,
+        DocumentationMode documentation = DocumentationMode.Parse, LanguageVersion language = LanguageVersion.Latest)
     {
-        var parse = new CSharpParseOptions(LanguageVersion.Latest);
+        var parse = new CSharpParseOptions(language, documentation);
         var compilation = CSharpCompilation.Create(
             "Consumer",
             userCode.Length == 0 ? [] : [CSharpSyntaxTree.ParseText(userCode, parse)],
@@ -200,6 +201,19 @@ public class BindingGeneratorTests
             }
             """;
         AssertClean(Run(Manifest(Struct("Engine"), Impl("Engine", "demo", AllShapes())), userCode: user));
+    }
+
+    /// <summary>
+    /// <c>GenerateDocumentationFile=true</c> in the consuming project: undocumented Rust items, enum members and
+    /// <c>ReleaseHandle()</c> must not raise CS1591 (an error under <c>TreatWarningsAsErrors</c>).
+    /// </summary>
+    [Fact]
+    public void DocumentationFileOn_GeneratedCodeRaisesNoDocumentationWarnings()
+    {
+        var r = Run(Manifest([.. TypeShapes(), Struct("Plain"), Impl("Plain", "demo", AllShapes()[1..]),
+            Data("Note", ("text", "string"), ("count", "option<u32>"))]), documentation: DocumentationMode.Diagnose);
+        AssertClean(r);
+        Assert.All(r.Generated, t => Assert.Contains("#pragma warning disable CS1591", t.ToString()));
     }
 
     [Fact]
@@ -1170,6 +1184,29 @@ public class BindingGeneratorTests
     {
         var d = Assert.Single(Run(Manifest(TypeShapes()), taskferryVisibility: "private").GeneratorDiagnostics);
         Assert.Contains("neither 'public' nor 'internal'", d.GetMessage());
+    }
+
+    /// <summary>Below C# 11 the generated code cannot compile: one TFY010 instead of CS8936 / CS8706 in every .g.cs.</summary>
+    [Theory]
+    [InlineData(LanguageVersion.CSharp10, false)]
+    [InlineData(LanguageVersion.CSharp7_3, false)]
+    [InlineData(LanguageVersion.CSharp11, true)]
+    [InlineData(LanguageVersion.CSharp12, true)]
+    public void LanguageVersionBelow11_ReportsTfy010_AndGeneratesNothing(LanguageVersion version, bool supported)
+    {
+        var r = Run(Manifest(TypeShapes()), language: version);
+        if (supported)
+        {
+            AssertClean(r);
+            Assert.NotEmpty(r.Generated);
+            return;
+        }
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY010", d.Id);
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Contains($"compiles with C# {version.ToDisplayString()}", d.GetMessage());
+        Assert.Empty(r.Generated);
+        Assert.Empty(r.CompileDiagnostics);
     }
 
     /// <summary>Exported objects as returns and parameters, and async constructors (manifest version 5).</summary>

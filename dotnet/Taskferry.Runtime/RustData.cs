@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -5,11 +6,16 @@ using System.Text;
 
 namespace Taskferry.Runtime;
 
+// The types in this file exist for generated bindings; members that mirror a Rust field or implement an
+// interface member one to one carry no XML comment of their own.
+#pragma warning disable CS1591
+
 /// <summary>
 /// Copies values of <typeparamref name="T"/> to and from the buffer that carries
 /// <c>#[dotnet_export(data)]</c> structs. The format is described in taskferry-core's <c>data.rs</c>.
 /// Implemented by generated types and by the codecs in <see cref="RustData"/>.
 /// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public interface IRustData<T>
 {
     static abstract void Write(ref RustDataWriter writer, T value);
@@ -17,6 +23,7 @@ public interface IRustData<T>
 }
 
 /// <summary>A data buffer being filled for Rust. Uses pooled memory: dispose it after the call.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public ref struct RustDataWriter
 {
     private byte[] _buffer;
@@ -64,6 +71,7 @@ public ref struct RustDataWriter
 }
 
 /// <summary>A data buffer received from Rust.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public ref struct RustDataReader(ReadOnlySpan<byte> bytes)
 {
     private ReadOnlySpan<byte> _rest = bytes;
@@ -91,6 +99,7 @@ public ref struct RustDataReader(ReadOnlySpan<byte> bytes)
 }
 
 /// <summary>Codecs for the field types of <c>#[dotnet_export(data)]</c> structs, used by generated code.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class RustData
 {
     /// <summary>Nesting allowed in either direction; same value as <c>MAX_DEPTH</c> in taskferry-core.</summary>
@@ -323,6 +332,7 @@ public static class RustData
 }
 
 /// <summary>A returned data struct, or list of them: decoded, then the Rust buffer is freed.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly unsafe struct RustDataConverter<T, TCodec> : IFfiConverter<FfiOwnedSlice, T> where TCodec : IRustData<T>
 {
     public static T Convert(FfiOwnedSlice value)
@@ -342,6 +352,7 @@ public readonly unsafe struct RustDataConverter<T, TCodec> : IFfiConverter<FfiOw
 }
 
 /// <summary><c>Option</c> of what <see cref="RustDataConverter{T, TCodec}"/> converts.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct OptionalRustDataConverter<T, TCodec> : IFfiConverter<FfiOption<FfiOwnedSlice>, T?>
     where T : class
     where TCodec : IRustData<T>

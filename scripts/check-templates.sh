@@ -131,6 +131,7 @@ out=\$dir/\${target:+\$target/}\$(echo "\$profile" | sed 's/^dev\$/debug/')
 mkdir -p "\$out"
 cp "$WORK/manifest.json" "\$out/taskferry-bindings.json"
 echo "\${target:-host} \$profile" > "\$out/$lib"
+env | grep 'RUSTFLAGS=' > "\$out/rustflags" || true
 SH
   chmod +x "$WORK/cargo"
   local fake=("-p:TaskferryCargo=$WORK/cargo" --nologo -v quiet) src=src/Fancy-Engine pkg=out/Fancy-Engine.0.1.0.nupkg
@@ -149,6 +150,29 @@ SH
   dotnet build "$src" -r "$other" -p:TaskferryCargoProfile=debug -o out "${fake[@]}"
   is "build -r $other, debug" "$(cat "out/$lib")" "$other_triple dev"
   fails TASKFERRY007 dotnet msbuild "$src" -t:TaskferryNativeLibrary -p:RuntimeIdentifier=linux-s390x "${fake[@]}"
+
+  # A musl target links its C runtime statically by default, which rules out a cdylib: cargo gets the flag that turns
+  # that off, for that target only, unless the user has set rustc flags.
+  local musl=native/target/x86_64-unknown-linux-musl/release/rustflags
+  local musl_flags="CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=-crt-static"
+  is "rustflags for $other" "$(cat "native/target/$other_triple/debug/rustflags")" ""
+  dotnet msbuild "$src" -t:TaskferryCargoBuild -p:RuntimeIdentifier=linux-musl-x64 "${fake[@]}"
+  is "rustflags for linux-musl-x64" "$(cat $musl)" "$musl_flags"
+  dotnet msbuild "$src" -t:TaskferryCargoBuild -p:TaskferryCargoProfile=x86_64-unknown-linux-musl/release "${fake[@]}"
+  is "rustflags for a musl triple in TaskferryCargoProfile" "$(cat $musl)" "$musl_flags"
+  RUSTFLAGS="-C opt-level=3" dotnet msbuild "$src" -t:TaskferryCargoBuild -p:RuntimeIdentifier=linux-musl-x64 "${fake[@]}"
+  is "rustflags for linux-musl-x64 with RUSTFLAGS set" "$(cat $musl)" "RUSTFLAGS=-C opt-level=3"
+  # An SDK for musl (Alpine) building for its own platform: no --target, the same flag for the host's triple.
+  dotnet msbuild "$src" -t:TaskferryCargoBuild -p:NETCoreSdkRuntimeIdentifier=linux-musl-arm64 "${fake[@]}"
+  is "rustflags on a musl host" "$(cat native/target/release/rustflags)" \
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=-crt-static"
+  dotnet msbuild "$src" -t:TaskferryCargoBuild "${fake[@]}"
+  is "rustflags on this host" "$(cat native/target/release/rustflags)" ""
+
+  # A failed cargo build is one error, which names the rustup target of a build for another platform.
+  fails "TASKFERRY006.*exit code 1 .*rustup target add $other_triple" dotnet msbuild "$src" -t:TaskferryCargoBuild \
+    -p:RuntimeIdentifier="$other" -p:TaskferryCargo=false --nologo -v quiet -clp:NoSummary
+  is "errors of a failed cargo build" "$(grep -c TASKFERRY006 fails.log)" 1
 
   local both="-p:TaskferryPackRids=\"$host;$other\"" cross="-p:TaskferryCargoProfile=$other_triple/release"
   fresh # Built for the other platform only: this machine's library is missing, not replaced by it.
