@@ -253,7 +253,7 @@ Some limits matter for real use:
 - **The synchronous prefix of an async body runs on the caller's thread.** That is the price of completing ready futures without a Tokio hop. CPU-heavy bodies should be `#[taskferry(blocking)]`, and those keep running after cancellation, with the result discarded.
 - **`RustMemoryManager<T>` has no finalizer.** A `Span<T>` doesn't keep its `MemoryManager` alive, so a finalizer could free Rust memory while a span over it is still being read. Forgetting to `Dispose` an `IMemoryOwner<T>` therefore leaks native memory instead of risking corruption. `RustDiagnostics.TrackLeaks` finds the call that leaked.
 - **.NET 8 or newer.** There is no .NET Framework or `netstandard2.0` build.
-- **No `&mut self`, no async callbacks and no enums with fields** yet.
+- **No enums with fields** yet.
 - It is experimental and has few users.
 
 The unsafe core runs under Miri and AddressSanitizer, and the test suite runs on Linux, macOS and Windows. `docs/BUGS.md` lists what is known to be broken.

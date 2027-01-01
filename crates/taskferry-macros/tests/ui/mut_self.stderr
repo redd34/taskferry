@@ -1,5 +1,35 @@
-error: exported methods must take `&self` or `self: Arc<Self>` (state is shared through an Arc; use interior mutability)
- --> tests/ui/mut_self.rs:8:17
+error[E0277]: `&mut self` methods need `#[dotnet_export(mutable)]` on the struct `Counter`
+ --> tests/ui/mut_self.rs:9:17
   |
-8 |     pub fn bump(&mut self) {}
-  |                 ^^^^^^^^^
+9 |     pub fn bump(&mut self) {}
+  |                 ^ `Counter` is not a mutable exported struct
+  |
+help: the trait `FfiMutable` is not implemented for `Counter`
+ --> tests/ui/mut_self.rs:4:1
+  |
+4 | pub struct Counter;
+  | ^^^^^^^^^^^^^^^^^^
+  = note: `#[dotnet_export(mutable)]` keeps the struct behind a lock that every exported method takes; or keep `&self` and use interior mutability
+note: required by a bound in `taskferry_core::object::borrow_mut`
+ --> $WORKSPACE/crates/taskferry-core/src/object.rs
+  |
+  | pub unsafe fn borrow_mut<'a, T: FfiMutable>(
+  |                                 ^^^^^^^^^^ required by this bound in `borrow_mut`
+
+error[E0277]: `&mut self` methods need `#[dotnet_export(mutable)]` on the struct `Counter`
+  --> tests/ui/mut_self.rs:11:29
+   |
+11 |     pub async fn bump_later(&mut self) {}
+   |                             ^ `Counter` is not a mutable exported struct
+   |
+help: the trait `FfiMutable` is not implemented for `Counter`
+  --> tests/ui/mut_self.rs:4:1
+   |
+ 4 | pub struct Counter;
+   | ^^^^^^^^^^^^^^^^^^
+   = note: `#[dotnet_export(mutable)]` keeps the struct behind a lock that every exported method takes; or keep `&self` and use interior mutability
+note: required by a bound in `clone_mut`
+  --> $WORKSPACE/crates/taskferry-core/src/object.rs
+   |
+   | pub unsafe fn clone_mut<T: FfiMutable>(handle: *const c_void) -> Arc<Mutex<T>> {
+   |                            ^^^^^^^^^^ required by this bound in `clone_mut`

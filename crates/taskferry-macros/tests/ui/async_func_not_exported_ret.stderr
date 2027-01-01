@@ -1,0 +1,31 @@
+error[E0277]: `Plain` cannot be returned by a .NET callback
+  --> tests/ui/async_func_not_exported_ret.rs:15:48
+   |
+15 |     pub async fn each(&self, f: AsyncFunc<u32, Plain>) {
+   |                                                ^^^^^ not (), a primitive, bool, String, a #[dotnet_export] record / Copy enum, or an Option / Vec of those
+   |
+help: the trait `FfiField` is not implemented for `Plain`
+  --> tests/ui/async_func_not_exported_ret.rs:6:1
+   |
+ 6 | pub struct Plain {
+   | ^^^^^^^^^^^^^^^^
+   = note: `Func<A, R>` and `AsyncFunc<A, R>` take R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`
+   = help: the following other types implement trait `FfiField`:
+             bool
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+           and $N others
+   = note: required for `Plain` to implement `CallbackReturn`
+note: required by a bound in `__callback_return`
+  --> tests/ui/async_func_not_exported_ret.rs:13:1
+   |
+13 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__callback_return`
+14 | impl Calc {
+15 |     pub async fn each(&self, f: AsyncFunc<u32, Plain>) {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

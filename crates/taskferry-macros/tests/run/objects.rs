@@ -1,5 +1,5 @@
 //! Exported objects returned from and passed to shims (also optional, in vectors and as
-//! stream items), and async constructors, called the way .NET calls them.
+//! stream items, and object arrays as parameters), and async constructors, called the way .NET calls them.
 
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -10,7 +10,9 @@ use std::time::Duration;
 use futures::{Stream, StreamExt};
 use taskferry_core::memory::{CODE_END_OF_STREAM, CODE_ERROR};
 use taskferry_core::stream_bridge::{taskferry_stream_free, taskferry_stream_next, FfiStreamCursor};
-use taskferry_core::{FfiOption, FfiOutcome, FfiOwnedSlice, RustError, RustResult};
+use taskferry_core::{
+    FfiOption, FfiOutcome, FfiOwnedSlice, FfiReadOnlySlice, RustError, RustResult,
+};
 use taskferry_macros::dotnet_export;
 
 static LIVE: AtomicI64 = AtomicI64::new(0);
@@ -77,6 +79,23 @@ impl Item {
 
     pub fn copies(self: Arc<Self>, n: usize) -> Vec<Arc<Self>> {
         vec![self; n]
+    }
+
+    pub fn sum_all(&self, others: &[Arc<Self>]) -> i64 {
+        others.iter().map(|o| o.value).sum()
+    }
+
+    pub async fn sum_later(&self, others: Vec<Arc<Item>>, millis: u64) -> i64 {
+        tokio::time::sleep(Duration::from_millis(millis)).await;
+        self.sum_all(&others)
+    }
+
+    pub fn count_all(&self, others: Option<Vec<Arc<Item>>>) -> i64 {
+        others.map_or(-1, |o| o.len() as i64)
+    }
+
+    pub fn maybe_copies(self: Arc<Self>, n: i64) -> Option<Vec<Arc<Self>>> {
+        usize::try_from(n).ok().map(|n| vec![self; n])
     }
 
     pub fn children(&self, n: i64) -> impl Stream<Item = RustResult<Item>> {
@@ -194,6 +213,47 @@ fn main() {
         __tfy_Item__count_maybe(five, five, sum.as_mut_ptr());
         assert_eq!(sum.assume_init_read().value.assume_init(), 3);
         __tfy_free__Item(taken);
+
+        // Object arrays: each handle is borrowed for a sync call; a null one is an error.
+        let handles = [five, five];
+        let slice = |h: &[*const c_void]| FfiReadOnlySlice { ptr: h.as_ptr(), len: h.len() };
+        __tfy_Item__sum_all(five, slice(&handles), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 10);
+        __tfy_Item__sum_all(five, slice(&[]), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 0);
+        let with_null = [five, std::ptr::null()];
+        __tfy_Item__sum_all(five, slice(&with_null), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().is_ok, 0);
+        __tfy_Item__count_all(five, 1, slice(&handles), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 2);
+        __tfy_Item__count_all(five, 1, slice(&[]), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 0);
+        __tfy_Item__count_all(five, 0, slice(&[]), sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), -1);
+
+        // Async `Vec<Arc<T>>`: cloned before the shim returns, so .NET may release them.
+        let nine = Arc::into_raw(Arc::new(item(9))) as *const c_void;
+        __tfy_Item__sum_later(five, slice(&[nine, nine]), 20, std::ptr::null_mut(), state(&tx_i64), record::<i64>);
+        __tfy_free__Item(nine);
+        assert_eq!(LIVE.load(Ordering::SeqCst), 2);
+        assert_eq!(rx_i64.recv_timeout(Duration::from_secs(5)).unwrap(), (1, 0, 18));
+        assert_eq!(LIVE.load(Ordering::SeqCst), 1);
+
+        // `Option<Vec<Arc<Self>>>`: `None`, `Some` of none, and `Some` of handles (released with
+        // the slice, as .NET takes none of them over here).
+        let mut maybe = MaybeUninit::<FfiOutcome<FfiOption<FfiOwnedSlice<*const c_void>>>>::uninit();
+        __tfy_Item__maybe_copies(five, -1, maybe.as_mut_ptr());
+        assert_eq!(maybe.assume_init_read().value.assume_init().has_value, 0);
+        for n in [0, 2] {
+            __tfy_Item__maybe_copies(five, n, maybe.as_mut_ptr());
+            let some = maybe.assume_init_read().value.assume_init();
+            assert_eq!(some.has_value, 1);
+            let copies = some.value.assume_init();
+            assert_eq!(copies.len, n as usize);
+            (copies.drop_fn)(copies.ptr, copies.len, copies.cap);
+        }
+        __tfy_Item__count_maybe(five, five, sum.as_mut_ptr());
+        assert_eq!(sum.assume_init_read().value.assume_init(), 2);
 
         // A stream of new objects: each pull hands over one strong reference.
         let mut out = MaybeUninit::<FfiOutcome<*const c_void>>::uninit();

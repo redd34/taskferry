@@ -62,4 +62,43 @@ public class PanicSafetyTests
         });
         Assert.Equal(0, RustTaskBridge.LiveHandles);
     }
+
+    // A panicking Rust `Drop` in free_* / stream free / stream cancel must not abort the process.
+    [Fact]
+    public void PanickingDrop_OnDispose_DoesNotAbort()
+    {
+        var bomb = DropBomb.Create();
+        Assert.Equal(7u, bomb.Ping());
+        bomb.Dispose();
+
+        using var next = DropBomb.Create();
+        Assert.Equal(7u, next.Ping());
+    }
+
+    [Fact]
+    public async Task PanickingStreamDrop_OnEarlyBreak_DoesNotAbort()
+    {
+        using var bomb = DropBomb.Create();
+        await foreach (uint item in bomb.PendingStream())
+        {
+            Assert.Equal(0u, item);
+            break; // DisposeAsync frees the cursor and drops the stream
+        }
+        Assert.Equal(7u, bomb.Ping());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task PanickingStreamDrop_OnCancel_DoesNotAbort()
+    {
+        using var bomb = DropBomb.Create();
+        using var cts = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            // Cancelling between pulls drops the stream inside the cancel export.
+            await foreach (uint _ in bomb.PendingStream(cts.Token)) cts.Cancel();
+        });
+        Assert.Equal(7u, bomb.Ping());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
 }

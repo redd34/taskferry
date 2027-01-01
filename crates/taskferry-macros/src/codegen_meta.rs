@@ -49,7 +49,16 @@ use crate::parser::{
 /// 5: exported objects: `ref<Struct>` parameters (`&T` / `Arc<T>`), struct names as return
 ///    types (also inside `option<..>`), and `async` methods without `self` returning their own
 ///    struct (async constructors); `func<..->..>` parameters (`Func<A, R>`).
-/// 6: `data` entries (`#[dotnet_export(data)]` structs), usable wherever a record is.
+/// 6: `data` entries (`#[dotnet_export(data)]` structs), usable wherever a record is;
+///    `bool` slice / vec elements (`slice<bool>`, `vec<bool>`);
+///    object arrays: `slice<ref<Struct>>` / `vec<ref<Struct>>` / `option<vec<ref<Struct>>>`
+///    parameters (`&[Arc<T>]` / `Vec<Arc<T>>` / `Option<Vec<Arc<T>>>`), `option<vec<Struct>>`
+///    returns;
+///    `option<str>` and `option<slice<..>>` parameters (`Option<&str>` / `Option<&[T]>`);
+///    `func<..->option<..>>`, `func<..->vec<..>>` and `func<..->option<vec<..>>>` returns;
+///    `asyncfunc<..->..>` parameters (`AsyncFunc<A, R>`, the same argument and return types as
+///    `func`);
+///    `option<callback<..>>`, `option<func<..->..>>` and `option<asyncfunc<..->..>>` parameters.
 const VERSION: u32 = 6;
 
 /// What we learned from rustc's command line.
@@ -743,6 +752,8 @@ mod tests {
                     d: &[&str],
                     e: Vec<String>,
                     g: &[Shape],
+                    h: Option<&str>,
+                    i: Option<&[Shape]>,
                 ) {}
             }
         };
@@ -760,7 +771,9 @@ mod tests {
                 "callback<Point,string,bool>",
                 "slice<str>",
                 "vec<string>",
-                "slice<Shape>"
+                "slice<Shape>",
+                "option<str>",
+                "option<slice<Shape>>"
             ]
         );
     }
@@ -771,6 +784,7 @@ mod tests {
             impl Foo {
                 pub fn f(&self, a: &Bar, b: Arc<Self>, c: Option<&Bar>, d: Option<Arc<Self>>) -> Vec<Arc<Self>> {}
                 pub fn g(&self) -> impl Stream<Item = RustResult<Option<Arc<Bar>>>> {}
+                pub fn h(&self, a: &[Arc<Bar>], b: Vec<Arc<Self>>, c: Option<Vec<Arc<Bar>>>) -> Option<Vec<Arc<Bar>>> {}
             }
         };
         let export = crate::parser::parse_impl(&item).unwrap();
@@ -790,6 +804,16 @@ mod tests {
         );
         assert_eq!(export.methods[0].ret.schema(), "vec<Foo>");
         assert_eq!(export.methods[1].ret.schema(), "option<Bar>");
+        let types: Vec<String> = export.methods[2]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            ["slice<ref<Bar>>", "vec<ref<Foo>>", "option<vec<ref<Bar>>>"]
+        );
+        assert_eq!(export.methods[2].ret.schema(), "option<vec<Bar>>");
     }
 
     #[test]
@@ -803,6 +827,11 @@ mod tests {
                     c: Func<(Point, bool), Shape>,
                     d: Func<u8, ()>,
                     e: Func<(), bool>,
+                    f: Func<u32, Option<Shape>>,
+                    g: Func<(), Option<String>>,
+                    h: Func<(), Vec<Point>>,
+                    i: Func<(), Option<Vec<u8>>>,
+                    j: Func<(), Vec<String>>,
                 ) {}
             }
         };
@@ -819,7 +848,70 @@ mod tests {
                 "func<string->string>",
                 "func<Point,bool->Shape>",
                 "func<u8->unit>",
-                "func<unit->bool>"
+                "func<unit->bool>",
+                "func<u32->option<Shape>>",
+                "func<unit->option<string>>",
+                "func<unit->vec<Point>>",
+                "func<unit->option<vec<u8>>>",
+                "func<unit->vec<string>>"
+            ]
+        );
+    }
+
+    #[test]
+    fn async_func_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub async fn f(
+                    &self,
+                    a: AsyncFunc<(), ()>,
+                    b: AsyncFunc<(String, u32), Option<Vec<Point>>>,
+                    c: Func<u32, u32>,
+                    d: AsyncFunc<u32, u32>,
+                ) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "asyncfunc<unit->unit>",
+                "asyncfunc<string,u32->option<vec<Point>>>",
+                "func<u32->u32>",
+                "asyncfunc<u32->u32>"
+            ]
+        );
+    }
+
+    #[test]
+    fn optional_callback_schemas() {
+        let item: syn::ItemImpl = syn::parse_quote! {
+            impl Foo {
+                pub fn f(
+                    &self,
+                    a: Option<Callback<(u32, String)>>,
+                    b: Option<Func<(), Option<u32>>>,
+                    c: Option<AsyncFunc<u32, ()>>,
+                ) {}
+            }
+        };
+        let export = crate::parser::parse_impl(&item).unwrap();
+        let types: Vec<String> = export.methods[0]
+            .params
+            .iter()
+            .map(|p| p.ty.schema())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "option<callback<u32,string>>",
+                "option<func<unit->option<u32>>>",
+                "option<asyncfunc<u32->unit>>"
             ]
         );
     }

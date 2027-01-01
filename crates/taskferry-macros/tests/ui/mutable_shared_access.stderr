@@ -1,0 +1,76 @@
+error[E0277]: `Tally` is not an exported object
+  --> tests/ui/mutable_shared_access.rs:12:1
+   |
+12 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Tally`
+  --> tests/ui/mutable_shared_access.rs:8:1
+   |
+ 8 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+help: the trait `IntoFfi` is conditionally implemented for `Arc<T>`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | impl<T: FfiObject> IntoFfi for std::sync::Arc<T> {
+   | ^^^^^^^^---------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `Tally: FfiObject`
+   = note: required for `Arc<Tally>` to implement `IntoFfi`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Tally` is not an exported object
+  --> tests/ui/mutable_shared_access.rs:14:35
+   |
+14 |     pub fn add(&mut self, other: &Tally) {
+   |                                   ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Tally`
+  --> tests/ui/mutable_shared_access.rs:8:1
+   |
+ 8 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+note: required by a bound in `borrow_object`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe fn borrow_object<'a, T: FfiObject>(
+   |                                    ^^^^^^^^^ required by this bound in `borrow_object`
+
+error[E0277]: `Tally` is not an exported object
+  --> tests/ui/mutable_shared_access.rs:18:35
+   |
+18 |     pub fn keep(&self, other: Arc<Tally>) -> i64 {
+   |                                   ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Tally`
+  --> tests/ui/mutable_shared_access.rs:8:1
+   |
+ 8 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+note: required by a bound in `clone_object`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe fn clone_object<T: FfiObject>(handle: *const c_void) -> RustResult<std::sync::Arc<T>> {
+   |                               ^^^^^^^^^ required by this bound in `clone_object`
+
+error[E0277]: `Tally` is not an exported object
+  --> tests/ui/mutable_shared_access.rs:22:12
+   |
+22 |     pub fn shared(self: Arc<Self>) -> i64 {
+   |            ^^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Tally`
+  --> tests/ui/mutable_shared_access.rs:8:1
+   |
+ 8 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+note: required by a bound in `__arc_self`
+  --> tests/ui/mutable_shared_access.rs:12:1
+   |
+12 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__arc_self`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

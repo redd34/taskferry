@@ -606,6 +606,36 @@ mod tests {
         unsafe { taskferry_stream_free(cursor as *const FfiStreamCursor) };
     }
 
+    /// A panicking stream `Drop` in `taskferry_stream_free` / `taskferry_stream_cancel` is
+    /// contained: unwinding out of an `extern "C"` fn would abort the process.
+    #[test]
+    fn freeing_or_cancelling_a_stream_whose_drop_panics_does_not_abort() {
+        struct PanicOnDrop;
+        impl Stream for PanicOnDrop {
+            type Item = RustResult<u32>;
+            fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                Poll::Ready(Some(Ok(1)))
+            }
+        }
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("drop boom");
+            }
+        }
+        let freed = FfiStreamCursor::new(PanicOnDrop);
+        assert_eq!(pull(freed), (1, 0));
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(freed as *const FfiStreamCursor) };
+
+        let cancelled = FfiStreamCursor::new(PanicOnDrop);
+        assert_eq!(pull(cancelled), (1, 0));
+        // SAFETY: live cursor, no pull in flight.
+        unsafe { taskferry_stream_cancel(cancelled as *const FfiStreamCursor) };
+        assert_eq!(pull(cancelled), (0, CODE_CANCELLED));
+        // SAFETY: not used afterwards.
+        unsafe { taskferry_stream_free(cancelled as *const FfiStreamCursor) };
+    }
+
     #[test]
     fn a_stream_panicking_mid_batch_keeps_the_items_before_it() {
         let polls = Arc::new(AtomicUsize::new(0));

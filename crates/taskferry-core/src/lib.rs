@@ -5,12 +5,16 @@ pub mod callback;
 pub mod data;
 pub mod elements;
 pub mod memory;
+pub mod object;
 pub mod panic;
 pub mod runtime;
 pub mod stream_bridge;
 pub mod task_bridge;
 
-pub use callback::{Callback, CallbackArg, CallbackError, CallbackErrorKind, CallbackReturn, Func};
+pub use callback::{
+    AsyncFunc, AsyncFuncCall, Callback, CallbackArg, CallbackError, CallbackErrorKind,
+    CallbackReturn, Func,
+};
 pub use data::FfiData;
 pub use elements::{FfiElement, FfiField};
 pub use memory::{

@@ -1,0 +1,29 @@
+error: `mutable` only applies to opaque #[dotnet_export] structs (not records, data structs, enums, impl blocks or functions)
+ --> tests/ui/mutable_misplaced.rs:3:17
+  |
+3 | #[dotnet_export(mutable)]
+  |                 ^^^^^^^
+
+error: `mutable` only applies to opaque #[dotnet_export] structs (not records, data structs, enums, impl blocks or functions)
+  --> tests/ui/mutable_misplaced.rs:10:23
+   |
+10 | #[dotnet_export(data, mutable)]
+   |                       ^^^^^^^
+
+error: `mutable` only applies to opaque #[dotnet_export] structs (not records, data structs, enums, impl blocks or functions)
+  --> tests/ui/mutable_misplaced.rs:15:17
+   |
+15 | #[dotnet_export(mutable)]
+   |                 ^^^^^^^
+
+error: `mutable` only applies to opaque #[dotnet_export] structs (not records, data structs, enums, impl blocks or functions)
+  --> tests/ui/mutable_misplaced.rs:24:17
+   |
+24 | #[dotnet_export(mutable)]
+   |                 ^^^^^^^
+
+error: `mutable` only applies to opaque #[dotnet_export] structs (not records, data structs, enums, impl blocks or functions)
+  --> tests/ui/mutable_misplaced.rs:29:17
+   |
+29 | #[dotnet_export(mutable)]
+   |                 ^^^^^^^

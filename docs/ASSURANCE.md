@@ -18,7 +18,7 @@ rustup toolchain install nightly --component miri   # once
 
 The script runs four passes, all with `-Zmiri-strict-provenance`:
 
-1. **Tree Borrows**, host target: every test (in the unit tests, 47 run; 3 are ignored under Miri: `hook_child`
+1. **Tree Borrows**, host target: every test (in the unit tests, 73 run; 3 are ignored under Miri: `hook_child`
    and the two `hook_*` tests that spawn it as a child process, which Miri's isolation forbids).
 2. **Stacked Borrows**, host target: the same, minus three tests. It skips the three tests whose test streams are
    `futures::stream::unfold` with a `tokio::task::yield_now().await` inside
@@ -42,7 +42,7 @@ Only the child-process panic-hook tests carry `#[cfg_attr(miri, ignore)]`. Miri 
 runtime, its timers and blocking pool. A run took about 5 s per pass on an M1 Pro (measured with 19 tests, before
 the callback, error-reporting and runtime tests were added).
 
-**Result (2026-12-11, nightly 2026-11-28, macOS arm64, branch `next-wave`): all four passes pass. No undefined
+**Result (2026-12-24, nightly 2026-11-28, macOS arm64, branch `feature/0.2.0-wave5`): all four passes pass. No undefined
 behaviour found.**
 
 ## AddressSanitizer
@@ -93,6 +93,7 @@ it. `./scripts/asan.sh --filter Output_IsTheRustBuffer` then aborted with an ASa
 
 | Platform | Result |
 |---|---|
+| macOS arm64 (local, 2026-12-24, branch `feature/0.2.0-wave5`) | `Taskferry.Tests` 208/208 on net10.0, no ASan reports. |
 | macOS arm64 (local, 2026-12-11, branch `next-wave`) | `Taskferry.Tests` 84/84, no ASan reports. (Before the callback, error-reporting and runtime tests were merged: 53/53 on net9.0 and on net8.0.) |
 | Linux x64 (CI `asan` job) | Green on GitHub for `main` (`e627ec3`, 2026-12-21) with net8.0 and net9.0; net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12). |
 
@@ -115,6 +116,8 @@ the rules in `dotnet/Taskferry.Tests/Abi.cs`.
 | `FfiOutcome<FfiOption<FfiOwnedSlice>>` | 8 + 18P | `err` at 6P |
 | Callback argument tuples (example) | e.g. `(i64, String)`: 8 + 2P | see `callback_ops::tests::callback_arg_layouts` |
 | `FfiStringSink` (`Func<.., String>` returns, exception text) | 2P | `write` at P |
+| `FfiSliceSink` (`Func<.., Vec<T>>` returns) | 2P | `write` at P |
+| `FfiOption<Pixel>` (`Func<.., Option<Pixel>>` return, example) | A + size of `Pixel` | `value` at A |
 | `Segment` (example record) | round_up(A + 36, A) | `from` A, `to` A + 16, `id` A + 32 |
 
 The CI `x86` job (windows-latest) does the following:
@@ -126,10 +129,12 @@ The CI `x86` job (windows-latest) does the following:
   `-p:TaskferryCargoProfile=i686-pc-windows-msvc/release`.
 - sets `TASKFERRY_EXPECT_POINTER_SIZE=4`, which `LayoutParity` asserts. A job that silently ran 64-bit fails.
   (Loading the i686 DLL into a 64-bit process would also fail.)
+- publishes `Taskferry.AotSmoke` with NativeAOT for win-x86 and runs it, on net9.0 to net11.0. .NET 8 has no NativeAOT
+  for win-x86 ([Microsoft's list](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#platformarchitecture-restrictions)).
 
 **What has run:** the Rust 32-bit layout expectations pass under Miri for `i686-unknown-linux-gnu` and
 `i686-pc-windows-msvc` (locally, above). The C# expectations pass on 64-bit (`verify.sh`, every target framework). The
 `x86` job is green on GitHub for `main` (`e627ec3`, 2026-12-21) on net8.0 and net9.0; net10.0 and
-net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12).
+net11.0 passed on [PR #12](https://github.com/redd34/taskferry/pull/12). The NativeAOT step has not run yet.
 
-Not covered: NativeAOT for win-x86, and .NET on 32-bit Linux or ARM (no supported .NET runtime there).
+Not covered: .NET on 32-bit Linux or ARM (no supported .NET runtime there).

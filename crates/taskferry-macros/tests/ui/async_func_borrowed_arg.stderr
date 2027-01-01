@@ -1,0 +1,5 @@
+error: callback arguments are owned types (`String`, not `&str`); `Callback::<String>::call_str` passes a `&str` without allocating
+ --> tests/ui/async_func_borrowed_arg.rs:9:43
+  |
+9 |     pub async fn each(&self, f: AsyncFunc<&str, ()>) {
+  |                                           ^^^^

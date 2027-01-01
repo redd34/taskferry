@@ -1,0 +1,5 @@
+error: unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`)
+ --> tests/ui/async_func_returned.rs:9:27
+  |
+9 |     pub fn make(&self) -> AsyncFunc<u32, u32> {
+  |                           ^^^^^^^^^

@@ -147,6 +147,45 @@ impl CallbackOps {
         })
     }
 
+    /// Calls `cb`, if there is one, with `0..n` and returns the number of calls; `n == 0` is an error.
+    pub fn maybe_count_to(&self, n: u32, cb: Option<Callback<u32>>) -> RustResult<u32> {
+        if n == 0 {
+            return Err(RustError::new("nothing to count"));
+        }
+        let Some(cb) = cb else { return Ok(0) };
+        (0..n).for_each(|i| cb.call(i));
+        Ok(n)
+    }
+
+    /// An optional delegate next to a required one; returns whether there was a first one.
+    pub async fn maybe_first_async(
+        &self,
+        first: Option<Callback<u32>>,
+        second: Callback<()>,
+    ) -> bool {
+        tokio::task::yield_now().await;
+        if let Some(first) = &first {
+            first.call(1);
+        }
+        second.invoke();
+        first.is_some()
+    }
+
+    /// `with_progress` with an optional `progress`.
+    pub fn maybe_progress(
+        &self,
+        n: u32,
+        progress: Option<Callback<u32>>,
+    ) -> impl Stream<Item = RustResult<u32>> {
+        stream::iter(0..n)
+            .inspect(move |&i| {
+                if let Some(progress) = &progress {
+                    progress.call(i);
+                }
+            })
+            .map(Ok)
+    }
+
     /// Returns an error before using the callback (it must still be released).
     pub fn fail_with(&self, _cb: Callback<u32>, message: String) -> RustResult<u32> {
         Err(RustError::new(message))

@@ -125,7 +125,7 @@ where
 /// callback fires before this returns and nothing is spawned, which avoids the Tokio wake-up
 /// and the .NET ThreadPool hop. Only a pending future is handed to a Tokio worker. The body
 /// therefore runs on the caller's thread until its first `.await` that is not ready;
-/// CPU-bound bodies should use [`run_blocking`] (which is pending at once).
+/// CPU-bound bodies should use [`run_blocking`], which runs them on the blocking pool.
 pub fn spawn_task<R, F>(guard: CompletionGuard<R::Ffi>, cancel: Option<Arc<CancelCell>>, fut: F)
 where
     R: IntoFfi + Send + 'static,

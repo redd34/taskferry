@@ -106,7 +106,8 @@ await foreach (uint m in scaler.Multiples(3))
 ```
 
 The code above is built and run in CI. [Reference](docs/REFERENCE.md) lists every supported type, including objects,
-records, [structs with strings and lists](docs/REFERENCE.md#data-structs), callbacks and typed errors.
+records, [structs with strings and lists](docs/REFERENCE.md#data-structs), callbacks (Rust can also
+[await a C# `async` delegate](docs/REFERENCE.md#async-callbacks-asyncfunca-r)) and typed errors.
 
 ## A real example: rewriting HTML as it streams
 

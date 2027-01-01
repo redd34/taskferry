@@ -5,7 +5,7 @@ All notable changes to the crates (`taskferry`, `taskferry-core`, `taskferry-mac
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-24
 
 ### Added
 
@@ -15,12 +15,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   package with native libraries for every platform, and its GitHub Actions workflow).
 - `#[dotnet_export(data)]` structs: strings, lists, maps, options and nested structs, copied to and from C# records.
 - `TaskferryVisibility=internal` keeps the generated types out of a library's public API.
+- `AsyncFunc<A, R>` parameters: Rust awaits a C# `async` delegate (`Func<.., CancellationToken, ValueTask<R>>`), and
+  dropping the call cancels its token.
+- `#[dotnet_export(mutable)]` structs may have `&mut self` methods; every exported method locks the object for its whole
+  call.
+- `Func<A, R>` delegates may return `Option<R>`, `Vec<T>`, `Option<Vec<T>>` and `Vec<String>`.
+- `Option<Callback<A>>`, `Option<Func<A, R>>` and `Option<AsyncFunc<A, R>>` parameters: nullable delegates in C#.
+- `CallbackError::stack_trace()`: the .NET stack trace of a failed `Func` or `AsyncFunc` delegate, while backtrace
+  capture is on (off by default).
+- Lists of exported objects as parameters (`&[Arc<T>]`, `Vec<Arc<T>>`, `Option<Vec<Arc<T>>>`), and
+  `Option<Vec<Arc<T>>>` returns.
+- `&[bool]` and `Vec<bool>` parameters, returns and stream items.
 - `Vec<T>` parameters of enums that are not `Clone`.
+- `Option<&str>` and `Option<&[T]>` parameters, as `string?` and `ReadOnlyMemory<T>?`; the slice is read in place.
 
 ### Changed
 
 - Manifest version 6: use the same version of the crates and the NuGet packages.
-- `taskferry_core::FfiValue::from_ffi` is an `unsafe fn`. This only affects code that calls it directly.
+- `taskferry_core::FfiValue::from_ffi` is an `unsafe fn`, and `Vec<T>` implements `IntoFfi` through the new `IntoFfiVec`
+  trait. This only affects code that uses these traits directly.
+- `#[dotnet_export] impl` with `self` methods or constructors on a type that is not an exported object (no
+  `#[dotnet_export]`, a record or an enum) is a Rust compile error. Before, the methods were skipped with warning TFY003.
+
+### Fixed
+
+- An exported function may have a parameter with its own name.
 
 ### Documentation
 
@@ -126,5 +145,6 @@ Apple M-series, .NET 9 (see docs/TESTING.md for methodology and the full tables)
 - Miri (Tree and Stacked Borrows, including 32-bit targets), an AddressSanitizer run of the .NET suite, and a
   32-bit Windows job (`.github/workflows/assurance.yml`, docs/ASSURANCE.md).
 
+[0.2.0]: https://github.com/redd34/taskferry/releases/tag/v0.2.0
 [0.1.1]: https://github.com/redd34/taskferry/releases/tag/v0.1.1
 [0.1.0]: https://github.com/redd34/taskferry/releases/tag/v0.1.0

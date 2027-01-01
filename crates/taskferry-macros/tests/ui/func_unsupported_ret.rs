@@ -6,7 +6,7 @@ pub struct Calc;
 
 #[dotnet_export]
 impl Calc {
-    pub fn each(&self, f: Func<u32, Vec<u8>>) {
+    pub fn each(&self, f: Func<u32, Vec<Vec<u8>>>) {
         drop(f);
     }
 }

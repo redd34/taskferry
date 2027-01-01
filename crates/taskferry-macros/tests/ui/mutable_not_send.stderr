@@ -1,0 +1,47 @@
+error[E0277]: `Rc<i64>` cannot be sent between threads safely
+ --> tests/ui/mutable_not_send.rs:7:12
+  |
+7 | pub struct Local {
+  |            ^^^^^ `Rc<i64>` cannot be sent between threads safely
+  |
+  = help: within `Local`, the trait `Send` is not implemented for `Rc<i64>`
+note: required because it appears within the type `Local`
+ --> tests/ui/mutable_not_send.rs:8:5
+  |
+7 | pub struct Local {
+8 |     shared: Rc<i64>,
+  |     ^^^^^^^^^^^^^^^ required by this field
+note: required by a bound in `FfiMutable`
+ --> $WORKSPACE/crates/taskferry-core/src/object.rs
+  |
+  | pub unsafe trait FfiMutable: Send + 'static {}
+  |                              ^^^^ required by this bound in `FfiMutable`
+
+error[E0277]: `Rc<i64>` cannot be sent between threads safely
+ --> tests/ui/mutable_not_send.rs:6:1
+  |
+6 | #[dotnet_export(mutable)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<i64>` cannot be sent between threads safely
+  |
+  = help: within `Local`, the trait `Send` is not implemented for `Rc<i64>`
+help: the trait `Access<T>` is conditionally implemented for `Locked`
+ --> $WORKSPACE/crates/taskferry-core/src/object.rs
+  |
+  | impl<T: Send + 'static> Access<T> for Locked {
+  | ^^^^^^^^----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |         |
+  |         unsatisfied requirement introduced here: `Local: Send`
+note: required because it appears within the type `Local`
+ --> tests/ui/mutable_not_send.rs:8:5
+  |
+7 | pub struct Local {
+8 |     shared: Rc<i64>,
+  |     ^^^^^^^^^^^^^^^ required by this field
+  = note: required for `Locked` to implement `Access<Local>`
+note: required by a bound in `taskferry_core::object::FfiReceiver::Access`
+ --> $WORKSPACE/crates/taskferry-core/src/object.rs
+  |
+  | pub unsafe trait FfiReceiver: Sized + 'static {
+  |     type Access: Access<Self>;
+  |                  ^^^^^^^^^^^^ required by this bound in `FfiReceiver::Access`
+  = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -393,6 +393,170 @@ public class ObjectSurfaceTests
     }
 
     [Fact]
+    public async Task ObjectArrayParameters_RoundTrip_SyncAsyncAndStream()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using (Ledger ledger = await NewLedger("one"))
+        {
+            using Account a = ledger.OpenAccount(1, 10);
+            using Account b = ledger.OpenAccount(2, 20);
+
+            // &[Arc<T>] (also with a repeated element) and Vec<Arc<T>>, sync and async.
+            Assert.Equal(40, ledger.Total([a, b, a]));
+            Assert.Equal(0, ledger.Total([]));
+            Assert.Equal(0, ledger.Total(default));
+            Assert.Equal(30, await ledger.TotalAsync(new[] { a, b }, 1));
+            Assert.Equal(1, (int)ledger.RegisterAll([a]));
+            Assert.Equal(2, (int)await ledger.RegisterAllAsync([a, b], 1));
+            Assert.Equal(2, (int)ledger.RegisterAll([]));
+            // The ledger holds its own references: the .NET wrappers keep working and stay owned by .NET.
+            Assert.Equal([1u, 2], ledger.Accounts().Select(x => { using (x) return x.Id(); }));
+
+            // &[Arc<Self>].
+            using Ledger twin = await NewLedger("one");
+            using Ledger other = await NewLedger("two");
+            Assert.Equal(2u, ledger.CountSameName([ledger, twin, other]));
+
+            // Vec<Arc<T>> on a stream method (an array): read as the stream is pulled.
+            var balances = new List<long>();
+            await foreach (long balance in Ledger.Balances(new[] { b, a })) balances.Add(balance);
+            Assert.Equal([20L, 10], balances);
+            ledger.Clear();
+        }
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task ObjectArrayParameters_TenThousandHandles()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using (Ledger ledger = await NewLedger())
+        {
+            Account[] many = Enumerable.Range(1, 10_000).Select(i => ledger.OpenAccount((uint)i, 1)).ToArray();
+            Assert.Equal(10_000, ledger.Total(many));
+            Assert.Equal(10_000, await ledger.TotalAsync(many, 0));
+            Assert.Equal(10_000, ledger.CountOr(many));
+            Assert.Equal(10_000, (int)ledger.RegisterAll(many));
+            foreach (Account account in many) account.Dispose();
+            Assert.Equal(before + 10_000, ObjectFunctions.LiveAccounts()); // the ledger's references
+            ledger.Clear();
+        }
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+    }
+
+    [Fact]
+    public async Task ObjectArrayParameters_NullOrDisposedElement_ThrowsAndLeaksNoReference()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using (Ledger ledger = await NewLedger())
+        {
+            Account a = ledger.OpenAccount(1, 10);
+            Account b = ledger.OpenAccount(2, 20);
+            Account dead = ledger.OpenAccount(3, 30);
+            dead.Dispose();
+
+            // The disposed element comes after live ones: their references are released again.
+            Assert.Throws<ObjectDisposedException>(() => ledger.Total([a, b, dead]));
+            Assert.Throws<ObjectDisposedException>(() => ledger.TotalAsync(new[] { a, dead }, 0));
+            Assert.Throws<ObjectDisposedException>(() => ledger.RegisterAll([a, dead]));
+            Assert.Throws<ObjectDisposedException>(() => ledger.CountOr([b, dead]));
+            Assert.Throws<ObjectDisposedException>(() => ledger.TotalOrAsync([a, b, dead], 0));
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            {
+                await foreach (long _ in Ledger.Balances(new[] { a, dead })) { }
+            });
+
+            var nullElement = Assert.Throws<ArgumentNullException>(() => ledger.Total([a, null!]));
+            Assert.Equal("accounts", nullElement.ParamName);
+            Assert.Contains("Element 1", nullElement.Message);
+            Assert.Throws<ArgumentNullException>(() => ledger.TotalAsync(new[] { null!, a }, 0));
+            Assert.Throws<ArgumentNullException>(() => ledger.CountOr([b, null!]));
+            await Assert.ThrowsAsync<ArgumentNullException>(async () =>
+            {
+                await foreach (long _ in Ledger.Balances(null!)) { }
+            });
+
+            // Nothing was registered, and no AddRef leaked: disposing frees the Rust objects.
+            Assert.Empty(ledger.Accounts());
+            Assert.Equal(30, ledger.Total([a, b]));
+            a.Dispose();
+            b.Dispose();
+            Assert.True(a.IsClosed && b.IsClosed);
+            Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        }
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task ObjectArrayParameters_DisposedRightAfterAsyncStart_StayAliveInRust()
+    {
+        long before = ObjectFunctions.LiveAccounts();
+        using Ledger ledger = await NewLedger();
+        Account[] accounts = [ledger.OpenAccount(1, 5), ledger.OpenAccount(2, 6), ledger.OpenAccount(3, 7)];
+        var total = ledger.TotalAsync(accounts, 50).AsTask();
+        var totalOr = ledger.TotalOrAsync(accounts, 50).AsTask();
+        var registered = ledger.RegisterAllAsync(accounts, 50).AsTask();
+        foreach (Account account in accounts) account.Dispose();
+        Assert.Equal(before + 3, ObjectFunctions.LiveAccounts());
+
+        Assert.Equal(18, await total);
+        Assert.Equal(18, await totalOr);
+        Assert.Equal(3, (int)await registered);
+        Assert.Equal(before + 3, ObjectFunctions.LiveAccounts()); // now held by the ledger
+        ledger.Clear();
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
+    public async Task OptionalObjectArrays_NoneVersusEmpty_ParametersAndReturns()
+    {
+        long before = ObjectFunctions.LiveAccounts(), buffers = NativeMethods.Library.LiveBuffers;
+        using (Ledger ledger = await NewLedger())
+        {
+            using Account a = ledger.OpenAccount(1, 10);
+            using Account b = ledger.OpenAccount(2, 20);
+
+            // Option<Vec<Arc<T>>> parameters: null is None, an empty array Some(empty).
+            Assert.Equal(-1, ledger.CountOr(null));
+            Assert.Equal(0, ledger.CountOr([]));
+            Assert.Equal(2, ledger.CountOr([a, b]));
+            Assert.Equal(-1, await ledger.TotalOrAsync(null, 1));
+            Assert.Equal(0, await ledger.TotalOrAsync([], 1));
+            Assert.Equal(30, await ledger.TotalOrAsync([a, b], 1));
+
+            ledger.RegisterAll([a, b]);
+            // Option<Vec<Arc<T>>> returns, sync and async (RustResult).
+            Assert.Null(ledger.FindAll([1, 9]));
+            Account[]? none = ledger.FindAll([]);
+            Assert.NotNull(none);
+            Assert.Empty(none);
+            Account[]? found = ledger.FindAll([2, 1]);
+            Assert.Equal([2u, 1], found!.Select(x => x.Id()));
+            Assert.Null(await ledger.FindAllAsync(new uint[] { 3 }, 1));
+            Assert.Empty((await ledger.FindAllAsync(Array.Empty<uint>(), 1))!);
+            Account[]? foundAsync = await ledger.FindAllAsync(new uint[] { 1 }, 1);
+            Assert.Equal(10, Assert.Single(foundAsync!).Balance());
+            foreach (Account x in found!.Concat(foundAsync!)) x.Dispose();
+
+            // As stream items, with an early break that leaves some prefetched.
+            var seen = new List<int?>();
+            await foreach (Account[]? items in ledger.Prefixes(new[] { -1, 0, 2, 1, 2, 2 }))
+            {
+                seen.Add(items?.Length);
+                foreach (Account x in items ?? []) x.Dispose();
+                if (seen.Count == 4) break;
+            }
+            Assert.Equal([null, 0, 2, 1], seen);
+            ledger.Clear();
+        }
+        Assert.Equal(before, ObjectFunctions.LiveAccounts());
+        Assert.Equal(buffers, NativeMethods.Library.LiveBuffers);
+        Assert.Equal(0, RustTaskBridge.LiveHandles);
+    }
+
+    [Fact]
     public async Task UnobservedObjectResults_AreReleasedByTheFinalizer()
     {
         long before = ObjectFunctions.LiveAccounts();

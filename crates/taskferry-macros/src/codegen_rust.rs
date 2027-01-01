@@ -19,11 +19,15 @@
 //! * `&[&str]`, `Vec<String>` as `FfiReadOnlySlice<FfiReadOnlySlice<u8>>`;
 //! * `&T` / `Arc<T>` of an exported object as its handle (`*const c_void`); `Option<&T>` /
 //!   `Option<Arc<T>>` likewise, null for `None`;
-//! * other `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above;
+//! * `&[Arc<T>]` / `Vec<Arc<T>>` of an exported object as `FfiReadOnlySlice<*const c_void>`
+//!   (handles; the shim takes a strong reference to each before anything else);
+//! * other `Option<T>` as two arguments: `__some_<name>: u8`, then `T` lowered as above (only
+//!   the flag says `None`: an empty `&[T]` / `&str` may have a null pointer too);
 //! * `Callback<A>` as three arguments: `<name>: *mut c_void` (the delegate's GCHandle),
 //!   `__cbcall_<name>: CallbackFn`, `__cbrelease_<name>: ReleaseFn`. The shim takes ownership
 //!   of them before anything else can fail (see `taskferry_core::callback`). `Func<A, R>`
-//!   likewise, with a `FuncCallFn` trampoline;
+//!   likewise, with a `FuncCallFn` trampoline; `AsyncFunc<A, R>` with an `AsyncFuncStartFn`.
+//!   In an `Option` likewise, with a null `<name>` for `None` (nothing to release);
 //!
 //! Return values cross as `<T as IntoFfi>::Ffi` (`Option<T>` as `FfiOption`, `Vec<String>` as
 //! an `FfiOwnedSlice` of UTF-8 `FfiOwnedSlice`s, `Vec<Arc<T>>` as an `FfiOwnedSlice` of handles).
@@ -215,14 +219,14 @@ pub fn data_shims(d: &DataExport) -> TokenStream {
         impl #core::IntoFfi for #name {
             type Ffi = #core::FfiOwnedSlice<u8>;
             fn into_ffi(self) -> #core::FfiOwnedSlice<u8> {
-                #core::data::encode(&self)
+                #core::data::encode(self)
             }
         }
 
         impl #core::IntoFfiVec for #name {
             type Ffi = #core::FfiOwnedSlice<u8>;
             fn vec_into_ffi(items: ::std::vec::Vec<#name>) -> #core::FfiOwnedSlice<u8> {
-                #core::data::encode(&items)
+                #core::data::encode(items)
             }
         }
 
@@ -403,26 +407,49 @@ pub fn enum_shims(e: &EnumExport) -> TokenStream {
     }
 }
 
-pub fn struct_shims(name: &Ident) -> TokenStream {
+/// `mutable`: `#[dotnet_export(mutable)]`, the handle holds the object behind a Tokio mutex
+/// (`taskferry_core::object`).
+pub fn struct_shims(name: &Ident, mutable: bool) -> TokenStream {
     let free = free_symbol(name);
     let core = crate::codegen_meta::core_path();
     let alias = format_ident!("__tfy_free__{}", name.unraw());
-    quote! {
-        // Handles are shared across .NET threads and Tokio workers.
-        const _: fn() = || {
-            fn assert_shareable<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
-            assert_shareable::<#name>();
-        };
+    let kind = if mutable {
+        quote! {
+            // SAFETY: every handle of a `mutable` struct is
+            // `Arc::into_raw(Arc<tokio::sync::Mutex<#name>>)` (`object::into_handle` with
+            // `Locked`), released by `#free`. `FfiMutable: Send + 'static`: one call at a time
+            // uses the object (the lock), but it moves between threads.
+            unsafe impl #core::object::FfiMutable for #name {}
+            // SAFETY: as above.
+            unsafe impl #core::object::FfiReceiver for #name {
+                type Access = #core::object::Locked;
+            }
+        }
+    } else {
+        quote! {
+            // Handles are shared across .NET threads and Tokio workers.
+            const _: fn() = || {
+                fn assert_shareable<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+                assert_shareable::<#name>();
+            };
 
-        // SAFETY: an opaque `#[dotnet_export]` struct: every handle .NET holds is
-        // `Arc::into_raw(Arc<#name>)` and `#free` releases it with `Arc::from_raw`.
-        unsafe impl #core::FfiObject for #name {}
+            // SAFETY: an opaque `#[dotnet_export]` struct: every handle .NET holds is
+            // `Arc::into_raw(Arc<#name>)` and `#free` releases it with `Arc::from_raw`.
+            unsafe impl #core::FfiObject for #name {}
+            // SAFETY: as above (`Shared`: the handle's `Arc` holds the object itself).
+            unsafe impl #core::object::FfiReceiver for #name {
+                type Access = #core::object::Shared;
+            }
+        }
+    };
+    quote! {
+        #kind
 
         /// Returned by value: boxed into a new `Arc` exactly like a constructor's result.
         impl #core::IntoFfi for #name {
             type Ffi = *const ::core::ffi::c_void;
             fn into_ffi(self) -> *const ::core::ffi::c_void {
-                ::std::sync::Arc::into_raw(::std::sync::Arc::new(self)) as *const ::core::ffi::c_void
+                #core::object::into_handle(self)
             }
         }
 
@@ -430,17 +457,23 @@ pub fn struct_shims(name: &Ident) -> TokenStream {
         #[no_mangle]
         #[allow(non_snake_case, clippy::missing_safety_doc)]
         pub unsafe extern "C" fn #free(this: *const ::core::ffi::c_void) {
-            // SAFETY: `this` came from `Arc::into_raw` in a constructor shim and
-            // SafeHandle.ReleaseHandle releases .NET's single reference exactly once.
-            // In-flight async calls hold their own clones.
-            let this = unsafe { ::std::sync::Arc::from_raw(this as *const #name) };
-            #core::panic::guarded_drop(move || drop(this));
+            // SAFETY: `this` came from `object::into_handle` in a constructor shim (or a
+            // returned object) and SafeHandle.ReleaseHandle releases .NET's single reference
+            // exactly once. In-flight async calls hold their own clones.
+            #core::panic::guarded_drop(move || unsafe { #core::object::release::<#name>(this) });
         }
 
         #[doc(hidden)]
         #[allow(unused_imports, non_snake_case)]
         pub use self::#free as #alias;
     }
+}
+
+/// `ty` reported at `span` (a missing-trait error on a type argument points at the type).
+fn respan(ty: &Ident, span: proc_macro2::Span) -> Ident {
+    let mut ty = ty.clone();
+    ty.set_span(span);
+    ty
 }
 
 pub fn impl_shims(export: &ImplExport) -> TokenStream {
@@ -475,7 +508,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
     // completion callback has run - which `Bridged` only fires after dropping the future.
     // (`borrow_object` / `clone_object`: an object argument is null or `Arc::into_raw` of a
     // live object, which .NET keeps alive with `DangerousAddRef` for the synchronous call;
-    // async shims clone it before returning, so the future owns its own reference.)
+    // async shims clone it before returning, so the future owns its own reference.
+    // `clone_objects`: likewise for each handle of an object array, which .NET keeps
+    // readable and AddRef'd for the synchronous call.)
     // (String arrays are only kept for the call: async shims copy them before returning.)
     // (By-value data arguments are decoded, i.e. copied, before an async shim returns.)
     // Borrows are tied to a local `()` scope (`__scope` in the body, `__copy_scope`
@@ -511,8 +546,15 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 quote!(unsafe { #core::FfiReadOnlySlice::borrow_str(#n, &()) }.map(#to_owned)),
             )
         };
-        let (raw, borrow, own) = match &p.ty {
-            Ty::Callback { arg, ret, .. } => {
+        // `Option<Callback<A>>` ..: a callback whose handle may be null.
+        let (param, nullable) = match &p.ty {
+            Ty::Option(o) if matches!(**o, Ty::Callback { .. }) => (&**o, true),
+            other => (other, false),
+        };
+        let (raw, borrow, own) = match param {
+            Ty::Callback {
+                arg, ret, awaited, ..
+            } => {
                 let call = format_ident!("__cbcall_{}", n.unraw());
                 let release = format_ident!("__cbrelease_{}", n.unraw());
                 let (call_ty, cb_ty) = match ret {
@@ -527,10 +569,16 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                                 __callback_return::<#r>();
                             };
                         ));
-                        (
-                            quote!(#core::callback::FuncCallFn),
-                            quote!(#core::Func::<#arg, #r>),
-                        )
+                        match awaited {
+                            false => (
+                                quote!(#core::callback::FuncCallFn),
+                                quote!(#core::Func::<#arg, #r>),
+                            ),
+                            true => (
+                                quote!(#core::callback::AsyncFuncStartFn),
+                                quote!(#core::AsyncFunc::<#arg, #r>),
+                            ),
+                        }
                     }
                 };
                 ffi_params.push(quote!(#n: *mut #void));
@@ -542,11 +590,13 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                         __callback_arg::<#arg>();
                     };
                 ));
-                early.push(quote! {
-                    // SAFETY: .NET passes a GCHandle to the delegate together with the
-                    // trampoline generated for this argument (and return) shape and the release
-                    // function; ownership moves here, so the delegate is released exactly once.
-                    let #n = unsafe { #cb_ty::from_raw(#n, #call, #release) };
+                // SAFETY: .NET passes a GCHandle to the delegate (null only for `None`) together
+                // with the trampoline generated for this argument (and return) shape and the
+                // release function; ownership moves here, so the delegate is released exactly once.
+                let own = quote!(unsafe { #cb_ty::from_raw(#n, #call, #release) });
+                early.push(match nullable {
+                    false => quote!(let #n = #own;),
+                    true => quote!(let #n = (!#n.is_null()).then(|| #own);),
                 });
                 continue;
             }
@@ -620,6 +670,42 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                 }
                 continue;
             }
+            Ty::Objects { ty: t, owned, .. } => {
+                // A strong reference to each object, taken before the shim returns (also for
+                // sync calls: a `&[Arc<T>]` needs `Arc`s to point at).
+                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<*const #void>));
+                let clone = quote_spanned!(t.span()=> #core::memory::clone_objects::<#t>(#n));
+                if is_async {
+                    pre.push(quote!(let #n = unsafe { #clone };));
+                    inner.push(quote!(let #n = #n?;));
+                } else {
+                    inner.push(quote!(let #n = unsafe { #clone }?;));
+                }
+                if !*owned {
+                    inner.push(quote!(let #n: &[::std::sync::Arc<#t>] = &#n;));
+                }
+                continue;
+            }
+            Ty::Option(o) if matches!(**o, Ty::Objects { .. }) => {
+                let Ty::Objects { ty: t, .. } = &**o else {
+                    unreachable!()
+                };
+                // `Option<Vec<Arc<T>>>`: a `u8` flag, then the handles as above.
+                let some = format_ident!("__some_{}", n.unraw());
+                ffi_params.push(quote!(#some: u8));
+                ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<*const #void>));
+                let clone = quote_spanned!(t.span()=> #core::memory::clone_objects::<#t>(#n));
+                let clone = quote! {
+                    (#some != 0).then(|| unsafe { #clone }).transpose()
+                };
+                if is_async {
+                    pre.push(quote!(let #n = #clone;));
+                    inner.push(quote!(let #n = #n?;));
+                } else {
+                    inner.push(quote!(let #n = #clone?;));
+                }
+                continue;
+            }
             Ty::Option(o) if matches!(**o, Ty::Object { .. }) => {
                 let Ty::Object { ty: t, arc, .. } = &**o else {
                     unreachable!()
@@ -649,9 +735,18 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             Ty::Option(t) => {
                 let some = format_ident!("__some_{}", n.unraw());
                 ffi_params.push(quote!(#some: u8));
-                let (raw, _, own) = match &**t {
-                    Ty::Vec(e) => element(e, &mut inner),
-                    Ty::String => string(),
+                if let Ty::Slice(Elem::Named(_, t)) = &**t {
+                    // Only what is read in place: a data struct would be copied anyway.
+                    inner.push(quote_spanned!(t.span()=>
+                        const _: fn() = || {
+                            fn __in_place<T: #core::FfiField>() {}
+                            __in_place::<#t>();
+                        };
+                    ));
+                }
+                let (raw, borrow, own) = match &**t {
+                    Ty::Slice(e) | Ty::Vec(e) => element(e, &mut inner),
+                    Ty::Str | Ty::String => string(),
                     value => {
                         let t = value.value_tokens();
                         ffi_params.push(quote!(#n: <#t as #core::FfiValue>::Ffi));
@@ -668,13 +763,21 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                     }
                 };
                 ffi_params.push(quote!(#n: #core::FfiReadOnlySlice<#raw>));
-                // Owned payloads: copied before an async shim returns, else inside the body.
+                // Copied or borrowed at the same points as the plain types below.
                 let copy = quote!((#some != 0).then(|| #own).transpose());
-                if is_async {
+                let owned = matches!(**t, Ty::Vec(_) | Ty::String);
+                if is_async && (owned || m.blocking) {
                     pre.push(quote!(let #n = #copy;));
                     inner.push(quote!(let #n = #n?;));
-                } else {
+                } else if owned {
                     inner.push(quote!(let #n = #copy?;));
+                } else {
+                    inner.push(quote! {
+                        let #n = (#some != 0).then(|| unsafe { #borrow(#n, &__scope) }).transpose()?;
+                    });
+                }
+                if !owned {
+                    inner.push(quote!(let #n = #n.as_deref();));
                 }
                 continue;
             }
@@ -701,24 +804,62 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
     }
 
     let this_param = m.has_self.then(|| quote!(__this: *const #void,));
+    let self_ref = match m.mut_self {
+        Some(_) => quote!(&mut *__this),
+        None => quote!(&*__this),
+    };
     let call = match (ty, m.has_self) {
         (Some(ty), true) if m.arc_self => quote!(#ty::#name(__this, #(#args),*)),
-        (Some(ty), true) => quote!(#ty::#name(&*__this, #(#args),*)),
+        (Some(ty), true) => quote!(#ty::#name(#self_ref, #(#args),*)),
         (Some(ty), false) => quote!(#ty::#name(#(#args),*)),
+        // `self::`: a parameter with the function's own name hides it. Not always, as `self` is
+        // the module, which a function inside another function's body is not in.
+        (None, _) if m.params.iter().any(|p| p.name.unraw() == name.unraw()) => {
+            quote!(self::#name(#(#args),*))
+        }
         (None, _) => quote!(#name(#(#args),*)),
     };
-    let call = if m.kind == Kind::Async {
-        quote!(#call.await)
-    } else {
-        call
+    // Async `&self` / `&mut self`: the object is locked (a `mutable` one; a plain one is used
+    // as is) and stays locked until the method's future completes or is dropped
+    // (cancellation). The lock is requested in the shim's inline first poll, so calls get it
+    // in call order; a blocking body gets it before it moves to the blocking pool (`lock`).
+    let locked = m.kind == Kind::Async && m.has_self && !m.arc_self;
+    let lock = match (ty, m.mut_self) {
+        (Some(_), Some(_)) => quote!(let __this = __this.lock_owned().await;),
+        (Some(ty), None) => quote!(let __this = #core::object::lock_self::<#ty>(__this).await;),
+        (None, _) => quote!(),
+    };
+    let call = match (ty, m.kind) {
+        (Some(ty), Kind::Async) if locked => {
+            let lock = (!m.blocking).then_some(&lock);
+            // Converted while the object is still locked: the error may borrow from it.
+            let call = if m.fallible {
+                quote!(async { #call.await.map_err(::core::convert::Into::into) })
+            } else {
+                call
+            };
+            match m.mut_self {
+                Some(_) => quote! {{
+                    #lock
+                    let mut __this = __this;
+                    let __key = #core::object::lock_key(&__this);
+                    #core::object::Running::new(__key, #call).await
+                }},
+                None => quote! {{
+                    #lock
+                    #core::object::run_self::<#ty, _>(&__this, #call).await
+                }},
+            }
+        }
+        (_, Kind::Async) => quote!(#call.await),
+        _ => call,
     };
 
     // `r_ty` is the Rust success type; its `IntoFfi::Ffi` is what crosses the boundary.
     let ret_syn = &m.ret_syn;
     let (r_ty, result) = match m.kind {
         Kind::Ctor => {
-            let into_handle =
-                quote!(::std::sync::Arc::into_raw(::std::sync::Arc::new(v)) as *const #void);
+            let into_handle = quote!(#core::object::into_handle::<#ty>(v));
             let result = if m.fallible {
                 quote!(#call.map_err(::core::convert::Into::into).map(|v| #into_handle))
             } else {
@@ -731,7 +872,9 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             quote!(::core::result::Result::Ok(#core::stream_bridge::FfiStreamCursor::new(#call))),
         ),
         Kind::Sync | Kind::Async => {
-            let result = if m.fallible {
+            let result = if m.fallible && locked {
+                call
+            } else if m.fallible {
                 quote!(#call.map_err(::core::convert::Into::into))
             } else {
                 quote!(::core::result::Result::Ok(#call))
@@ -752,14 +895,35 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
                     ::std::sync::Arc::from_raw(__this as *const #ty)
                 };
             }
+        } else if let Some(span) = m.mut_self {
+            let t = ty.map(|ty| respan(ty, span));
+            let borrow_mut = quote_spanned!(span=> #core::object::borrow_mut::<#t>);
+            quote! {
+                // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
+                // duration of this synchronous call, so the handle is alive. The guard locks
+                // the object for the call and is tied to `__scope`.
+                let mut __this = unsafe { #borrow_mut(&__scope, __this) }?;
+            }
         } else {
             quote! {
                 // SAFETY: .NET holds a SafeHandle reference (DangerousAddRef) for the
-                // duration of this synchronous call, so the Arc allocation is alive.
-                // `borrow_handle` ties the borrow to `__scope`, so nothing returned from
-                // the call (e.g. a stream) can keep borrowing the object.
-                let __this = unsafe { #core::memory::borrow_handle::<#ty>(&__scope, __this) };
+                // duration of this synchronous call, so the handle is alive.
+                // `borrow_self` ties the borrow to `__scope`, so nothing returned from
+                // the call (e.g. a stream) can keep borrowing the object (a `mutable` one is
+                // locked for the call).
+                let __this = unsafe { #core::object::borrow_self::<#ty>(&__scope, __this) }?;
             }
+        }
+    });
+    // `self: Arc<Self>` hands out the handle's own `Arc<T>`: only plain objects have one.
+    let arc_check = (m.arc_self).then(|| {
+        let t = ty.map(|ty| respan(ty, name.span()));
+        let check = quote_spanned!(name.span()=> __arc_self::<#t>(););
+        quote! {
+            const _: fn() = || {
+                fn __arc_self<T: #core::FfiObject>() {}
+                #check
+            };
         }
     });
     let body = quote! {
@@ -788,21 +952,35 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
     };
 
     let shim = if is_async {
-        let work = if m.blocking {
+        let work = if m.blocking && locked {
+            quote!(async move {
+                #lock
+                #core::task_bridge::run_blocking(async move { #body }).await
+            })
+        } else if m.blocking {
             quote!(#core::task_bridge::run_blocking(async move { #body }))
         } else {
             quote!(async move { #body })
         };
         let this_clone = m.has_self.then(|| {
+            let clone = if m.arc_self {
+                quote! {{
+                    ::std::sync::Arc::increment_strong_count(__this as *const #ty);
+                    ::std::sync::Arc::from_raw(__this as *const #ty)
+                }}
+            } else if let Some(span) = m.mut_self {
+                let t = ty.map(|ty| respan(ty, span));
+                let clone_mut = quote_spanned!(span=> #core::object::clone_mut::<#t>);
+                quote!(#clone_mut(__this))
+            } else {
+                quote!(#core::object::clone_self::<#ty>(__this))
+            };
             quote! {
                 // SAFETY: .NET holds a SafeHandle reference for the duration of this
                 // synchronous shim, so the Arc is alive; taking our own strong count
                 // here keeps the state alive until the Tokio task finishes even if
                 // .NET disposes the handle right after this call returns.
-                let __this = unsafe {
-                    ::std::sync::Arc::increment_strong_count(__this as *const #ty);
-                    ::std::sync::Arc::from_raw(__this as *const #ty)
-                };
+                let __this = unsafe { #clone };
             }
         });
         quote! {
@@ -842,5 +1020,5 @@ fn method_shim(ty: Option<&Ident>, m: &Method) -> TokenStream {
             }
         }
     };
-    quote!(#shim #alias)
+    quote!(#shim #alias #arc_check)
 }

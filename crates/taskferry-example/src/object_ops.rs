@@ -203,6 +203,80 @@ impl Ledger {
         Ok(self.accounts())
     }
 
+    /// `&[Arc<T>]` parameter: the sum of the balances.
+    pub fn total(&self, accounts: &[Arc<Account>]) -> i64 {
+        accounts.iter().map(|a| a.balance()).sum()
+    }
+
+    /// `Vec<Arc<T>>` parameter: the ledger keeps every account; returns how many it holds.
+    pub fn register_all(&self, accounts: Vec<Arc<Account>>) -> usize {
+        let mut map = self.accounts.lock().unwrap();
+        map.extend(accounts.into_iter().map(|a| (a.id, a)));
+        map.len()
+    }
+
+    /// Async `&[Arc<T>]`: the accounts stay alive while the call waits, even if .NET disposes them.
+    pub async fn total_async(&self, accounts: &[Arc<Account>], delay_ms: u64) -> i64 {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        self.total(accounts)
+    }
+
+    /// Async `Vec<Arc<T>>`.
+    pub async fn register_all_async(&self, accounts: Vec<Arc<Account>>, delay_ms: u64) -> usize {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        self.register_all(accounts)
+    }
+
+    /// `&[Arc<Self>]`: how many of `others` share this ledger's name.
+    pub fn count_same_name(&self, others: &[Arc<Self>]) -> u32 {
+        others.iter().filter(|o| o.name == self.name).count() as u32
+    }
+
+    /// `Option<Vec<Arc<T>>>` parameter: the number of accounts, or -1 for none.
+    pub fn count_or(&self, accounts: Option<Vec<Arc<Account>>>) -> i64 {
+        accounts.map_or(-1, |a| a.len() as i64)
+    }
+
+    /// Async `Option<Vec<Arc<T>>>`: the sum of the balances, or -1 for none.
+    pub async fn total_or_async(&self, accounts: Option<Vec<Arc<Account>>>, delay_ms: u64) -> i64 {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        accounts.map_or(-1, |a| self.total(&a))
+    }
+
+    /// `Option<Vec<Arc<T>>>` return: the registered accounts with these ids, or none if one is
+    /// missing (so no ids is `Some` of none).
+    pub fn find_all(&self, ids: Vec<u32>) -> Option<Vec<Arc<Account>>> {
+        ids.into_iter().map(|id| self.find(id)).collect()
+    }
+
+    /// Async `RustResult<Option<Vec<Arc<T>>>>`.
+    pub async fn find_all_async(
+        &self,
+        ids: Vec<u32>,
+        delay_ms: u64,
+    ) -> RustResult<Option<Vec<Arc<Account>>>> {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        Ok(self.find_all(ids))
+    }
+
+    /// Stream of optional object vectors: for each length, the first `len` registered accounts,
+    /// or none for a negative length.
+    pub fn prefixes(
+        self: Arc<Self>,
+        lens: Vec<i32>,
+    ) -> impl Stream<Item = RustResult<Option<Vec<Arc<Account>>>>> {
+        stream::iter(lens).map(move |len| {
+            Ok(usize::try_from(len)
+                .ok()
+                .map(|len| self.accounts().into_iter().take(len).collect()))
+        })
+    }
+
+    /// Stream taking `Vec<Arc<T>>`: the balance of each account, read as the stream is pulled.
+    pub fn balances(accounts: Vec<Arc<Account>>) -> impl Stream<Item = RustResult<i64>> {
+        stream::iter(accounts).map(|a| Ok(a.balance()))
+    }
+
     /// Stream of new objects: accounts `first..first + count` (balance = id), all ready at
     /// once (so .NET prefetches them in batches) or one every `delay_ms`; fails instead of
     /// yielding the account `fail_at` (0: never).

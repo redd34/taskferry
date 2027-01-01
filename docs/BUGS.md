@@ -78,7 +78,9 @@ taskferry's hook is installed before its body runs. Related details:
 - If the very first exported call ever happens while the thread is already panicking (during an unwind),
   `std::panic::take_hook` panics and the process aborts. Theoretical.
 - `SetBacktraceCapture` / `set_backtrace_capture` is process-wide: it overrides `RUST_BACKTRACE` /
-  `TASKFERRY_BACKTRACE` until `ResetBacktraceCapture` / `reset_backtrace_capture` (fixed, see below).
+  `TASKFERRY_BACKTRACE` until `ResetBacktraceCapture` / `reset_backtrace_capture` (fixed, see below). It also decides
+  whether a failed `Func` / `AsyncFunc` call brings its .NET stack trace (`CallbackError::stack_trace`), which works
+  without the hook.
 
 ### B19 — `EncodeBatch` has poor tail latency under concurrent callers
 The example's `TokenizerEngine.EncodeBatch` / `EncodeBatchAsync` run each batch on rayon's shared pool,
@@ -109,10 +111,68 @@ the same `#[dotnet_export]` record in two modules leaves one manifest entry for 
 crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macros/src/codegen_meta.rs`,
 `insert_fragment`).
 
+### B30 — Sharp edges of `AsyncFunc` (async .NET delegates)
+- **The synchronous part of the delegate runs on the Rust thread that calls `AsyncFunc::call`** (a Tokio worker, a
+  blocking-pool thread, or the .NET caller during a sync method), up to its first incomplete `await`; slow
+  synchronous work there stalls that thread (as B15). Only the continuation after that runs on .NET threads.
+- **The token of a call that finished synchronously is reused** for the next call started on the same thread (its
+  source is `TryReset`, which also removes what the delegate registered on the token). A delegate that keeps its
+  token and uses it after its task finished may see a later, unrelated call's cancellation. Tokens of calls that
+  went asynchronous are never reused.
+- **Cancellation is a request:** dropping the Rust call cancels the token (callbacks run on the thread pool, via
+  `CancelAsync`) and discards the late result; a delegate that ignores its token keeps running until it finishes.
+  Its result still crosses into Rust (and is dropped there).
+- **Any `OperationCanceledException`** from the delegate is `CallbackErrorKind::Cancelled`, also one that has
+  nothing to do with the token Rust passed.
+- **Blocking on a call in a sync method** (`futures::executor::block_on(f.call(x))`) deadlocks when the delegate
+  needs the blocked thread, e.g. a .NET caller with a `SynchronizationContext` (a UI thread) whose delegate awaits
+  without `ConfigureAwait(false)`. Spawn the call on Tokio instead.
+- **Process exit:** after `ProcessExit` new calls complete at once with `RustCallbacks.ProcessExitingMessage`
+  (the delegate is not called, B23) and token releases are skipped (B17). A call whose task is still running at
+  exit completes into Rust normally if the task finishes before the process ends; otherwise its Rust future simply
+  never resolves.
+
+### B31 — Sharp edges of `#[dotnet_export(mutable)]` objects
+Every exported method of a `mutable` object holds its Tokio mutex for the whole call (`taskferry_core::object`):
+- **Calls are serialized**, `&self` ones included (no concurrent readers), and an async call holds the lock across
+  its awaits, so one slow `async fn(&mut self)` delays every other call on that object.
+- **A sync call blocks its thread** until the lock is free, also behind an async call. From a .NET thread that is
+  the intended mutex behaviour. A callback running on a Tokio worker blocks that worker, but the worker's other
+  tasks and timers move to a thread of the blocking pool first (`block_in_place`), since the call holding the lock
+  may need them. If every blocking thread is busy (`TASKFERRY_MAX_BLOCKING_THREADS`), they wait for one.
+- **The blocking pool must not fill up with callers of one object.** A `#[taskferry(blocking)]` method gets the lock
+  first and then waits for a pool thread. If every pool thread runs a blocking body whose delegate makes a sync call to
+  that object, they wait for the lock and its holder waits for one of them, forever. With the default 512 threads this
+  takes 512 such callbacks at once; keep that in mind when lowering the limit.
+- **Opening a stream is a sync call:** the first `MoveNextAsync` of a stream method blocks its thread until the lock is
+  free, and does not see a cancellation while it waits. Reading the stream afterwards does not need the lock.
+- **Re-entrancy:** a sync call into an object from a callback that one of the object's own methods invoked on the
+  same thread (a sync method, or an async one while it is being polled, or dropped because it was cancelled) fails
+  with a `RustFfiException`
+  ("re-entrant call ..."), `&self` methods included, instead of deadlocking. An *async* call made from such a
+  callback queues for the lock and runs after the outer method returns; blocking on it inside the callback
+  (`.GetAwaiter().GetResult()`) deadlocks.
+- **An async delegate must not call its own object.** While a method awaits an `AsyncFunc`, it holds the lock. If the
+  delegate calls the same object after its first `await`, or awaits an async call to it at any point, each waits for the
+  other, forever, with no error. Cancelling the outer call ends it, if the delegate passes its token on.
+- **Lock order:** methods of two `mutable` objects that call into each other from opposite sides (through
+  callbacks or Rust code) can deadlock like any two mutexes.
+- **No poisoning:** a panic inside a `&mut self` method becomes a `RustFfiException` and releases the lock; the
+  object keeps whatever state the method left behind.
+- **Cancellation** drops a call waiting for the lock (it never runs) or running with it (the lock is released at
+  its next await). A `#[taskferry(blocking)]` body that already started keeps the lock until it finishes (B9).
+
 ## Fixed
 
 | Bug | Fix | Covered by |
 |---|---|---|
+| A sync call on a `mutable` object that waited for the lock on a Tokio worker (in a callback) could hang for good, with the async calls using the object: the call holding the lock, or next in line for it, was queued on that worker or slept on the timers it drove | The wait runs in `tokio::task::block_in_place`, which first hands the worker's tasks and timers to another thread. Where Tokio forbids that (a current-thread runtime or `LocalSet` of the user's) the thread just waits, as before | `object::tests::a_sync_call_waiting_on_a_worker_hands_over_its_queued_tasks`, `a_sync_call_waiting_on_a_worker_hands_over_the_timers`, `a_sync_call_waits_where_tokio_forbids_blocking` |
+| Cancelling an async method of a `mutable` object deadlocked if a local's `Drop` called a delegate that called the object synchronously: the future was dropped with the lock held, but not marked as running | `object::Running` marks the thread while it drops the method's future too, so the inner call fails as re-entrant | `object::tests::dropping_an_async_holder_counts_as_running_it` |
+| A list of objects passed to Rust released the wrong ones if the caller's array changed during the call (its own delegate is enough): the new element was closed under its owner, the original leaked | `ObjectArrayArg<T>` copies the array and releases exactly the objects it AddRef'd | `CrossFeatureTests.ObjectArrays_ChangedByTheCallsOwnDelegate` |
+| An exported async method whose error borrows from `self` (`Result<u32, &str>`) did not compile (E0716) | The shim converts the error while it still holds the object | trybuild run-pass `shims`, `mutable` |
+| A method with a parameter named `nameof` and an object list generated C# that did not compile | The generator writes the parameter name as a string literal | generator `Objects_ArrayParametersAndOptionalArrayReturns` |
+| A panicking `Drop` on a returned data struct aborted the process: the value was dropped after encoding, outside the panic guard | `data::encode` takes the value and drops it under `guarded_drop` | `data::tests::a_panicking_drop_after_encoding_is_contained` |
+| A panic in the `Eq`, `Hash` or `Ord` of a map key aborted the process when an async method took the data struct: async shims decode their arguments outside the panic guard | `data::decode` catches it, so the call fails with `Code = Panic` as sync calls did | `data::tests::a_panicking_key_comparison_is_an_error` |
 | B29: exported stream methods taking `&self` did not compile in edition 2024 crates (the `cargo new` default), E0716: there an `impl Stream` return type captures the `&self` lifetime automatically, but the shim needs a stream that does not borrow `self` | The macro adds `+ 'static`, which the shim needs anyway, to the return type of exported `&self` stream methods that have no lifetime or `use<..>` bound of their own; other methods and functions are left alone. (Not `+ use<>`: it is an error next to a trait bound that mentions a lifetime, even an elided one the macro cannot see.) An exported stream that really borrows `self` fails to compile on the user's method ("lifetime may not live long enough") | `parser::tests::make_stream_static_only_where_needed`; trybuild compile-fail `self_borrowing_stream_inferred`; `tests/edition2024` (checked by `verify.sh`) |
 | A cancelled batched stream kept yielding the items already fetched (up to 15 owned items or 63 plain values) | `MoveNextAsync` checks the token before serving a buffered item; buffered items are freed on dispose | `BatchedStreamTests.CancellationWithItemsBuffered_StopsAtOnce_AndFreesThem` |
 | B23: Rust could still call a `Callback` / `Func` delegate (from a Tokio thread) while .NET shut down after `AppDomain.ProcessExit` | Once `RustCallbacks.ShutdownStarted` is set, generated `Callback` trampolines return without calling the delegate and `Func` trampolines return an error (`RustCallbacks.RefuseAfterExit`, text `ProcessExitingMessage`) that Rust sees as `Err(CallbackError)`. Same limit as B17: a call that reaches a trampoline after the runtime stopped running managed code cannot be intercepted. (B15, a delegate blocks the Rust thread that calls it, applies to `Func` as to `Callback` and stays open.) | `CallbackTests.DelegatesAreNotCalledAfterProcessExit`; generator `Callbacks_MapToActions_WithOneTrampolinePerShape`, `Funcs_MapToFuncDelegates_WithOneTrampolinePerShape` |
@@ -152,7 +212,7 @@ crate per process, so it is skipped under rust-analyzer (`crates/taskferry-macro
 | Cancelled stream ended silently instead of throwing | Cursor reports cancellation when the stream was dropped by `cancel` | `StreamCancellation_DuringPendingPull_ThrowsAndDropsRustStream` |
 | Parameter names `ctx` / `out` / `cancellation_token` clashed with generated locals | Generator locals are prefixed `__tfy_`; the token parameter is renamed on clash | `CancellableCall_ThatCompletes_ReturnsNormally` (`EchoAsync`) |
 | Rust parameters named `__out`, `__state`, ... clashed with shim locals | Parser rejects parameter names starting with `__` | trybuild `reserved_param_name` |
-| Methods named `clone`, `to_string`, ... resolved to `Arc`'s method in async shims | Shims call `Type::method(&*this, ..)` | — |
-| A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | — |
+| Methods named `clone`, `to_string`, ... resolved to `Arc`'s method in async shims | Shims call `Type::method(&*this, ..)` | trybuild `run/shadowed_names.rs` (async `clone`, `to_owned`, `as_ref`, `to_string`) |
+| A panicking `Drop` in `free_*` / stream free / cancel aborted the process | Teardown runs under `guarded_drop` (catch_unwind + Tokio context) | `freeing_or_cancelling_a_stream_whose_drop_panics_does_not_abort`, trybuild `run/shadowed_names.rs`, `PanickingDrop_OnDispose_DoesNotAbort`, `PanickingStreamDrop_OnEarlyBreak_DoesNotAbort`, `PanickingStreamDrop_OnCancel_DoesNotAbort` |
 | A managed exception could escape the `[UnmanagedCallersOnly]` callback | `Complete` implementations catch and route to the task/enumerator; `OnComplete` fails fast with a message only on a runtime bug | `ThrowingUnpin_FailsTaskWithoutLeakingResult` |
-| A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | — |
+| A disposed `RustMemoryManager` could still be pinned | `Pin` throws `ObjectDisposedException` | `DisposedOwner_CannotBePinned` |

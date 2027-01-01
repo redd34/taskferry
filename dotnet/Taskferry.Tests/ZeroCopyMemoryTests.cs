@@ -120,6 +120,26 @@ public class ZeroCopyMemoryTests
         Assert.Throws<ObjectDisposedException>(() => sync.Memory.Span.Length);
     }
 
+    /// <summary>
+    /// A <see cref="Memory{T}"/> taken before <c>Dispose</c> (it no longer checks the owner) must not
+    /// pin a disposed owner's buffer, neither while an earlier pin defers the free nor after it.
+    /// </summary>
+    [Fact]
+    public void DisposedOwner_CannotBePinned()
+    {
+        using var ops = StressOps.Create();
+        long before = NativeMethods.Library.LiveBuffers;
+        IMemoryOwner<byte> owner = ops.Transform(new byte[16]);
+        Memory<byte> memory = owner.Memory;
+        MemoryHandle pinned = memory.Pin();
+
+        owner.Dispose(); // still pinned: the free waits for the unpin
+        Assert.Throws<ObjectDisposedException>(() => memory.Pin());
+        pinned.Dispose();
+        Assert.Equal(before, NativeMethods.Library.LiveBuffers);
+        Assert.Throws<ObjectDisposedException>(() => memory.Pin());
+    }
+
     [Fact]
     public void EmptyBuffers_RoundTrip()
     {

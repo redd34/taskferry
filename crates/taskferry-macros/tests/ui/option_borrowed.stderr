@@ -1,5 +1,41 @@
-error: `Option` of a borrowed type is not supported; use `Option<String>` / `Option<Vec<T>>`
- --> tests/ui/option_borrowed.rs:8:36
-  |
-8 |     pub fn len(&self, data: Option<&[u8]>) -> usize {
-  |                                    ^^^^^
+error: unsupported borrowed `Option` payload (expected `&str`, `&[T]` of a primitive, bool or #[dotnet_export] record / enum, or `&T` of a #[dotnet_export] struct; an optional list of objects is `Option<Vec<Arc<T>>>`)
+  --> tests/ui/option_borrowed.rs:10:28
+   |
+10 | pub fn words(words: Option<&[&str]>) -> bool {
+   |                            ^^^^^^^
+
+error: unsupported borrowed `Option` payload (expected `&str`, `&[T]` of a primitive, bool or #[dotnet_export] record / enum, or `&T` of a #[dotnet_export] struct; an optional list of objects is `Option<Vec<Arc<T>>>`)
+  --> tests/ui/option_borrowed.rs:15:29
+   |
+15 | pub fn sessions(all: Option<&[Arc<Session>]>) -> bool {
+   |                             ^^^^^^^^^^^^^^^
+
+error: unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> / Option<&T> / Option<Arc<T>> / &[Arc<T>] / Vec<Arc<T>> / Option<Vec<Arc<T>>> of a #[dotnet_export] struct)
+  --> tests/ui/option_borrowed.rs:20:25
+   |
+20 | pub fn number(n: Option<&u32>) -> bool {
+   |                         ^
+
+error: unsupported parameter type (expected a primitive, bool, &[T], &str, &[&str], String, Vec<T>, Vec<String>, Option<T>, Callback<A>, a #[dotnet_export] record / enum, or &T / Arc<T> / Option<&T> / Option<Arc<T>> / &[Arc<T>] / Vec<Arc<T>> / Option<Vec<Arc<T>>> of a #[dotnet_export] struct)
+  --> tests/ui/option_borrowed.rs:25:26
+   |
+25 | pub fn fill(data: Option<&mut [u8]>) -> bool {
+   |                          ^
+
+error: borrowed parameters must use an elided lifetime (`&[T]` / `&str`): .NET only pins the memory for the call; take `Vec<T>` / `String` to keep the data
+  --> tests/ui/option_borrowed.rs:30:32
+   |
+30 | pub fn keep_text(text: Option<&'static str>) -> bool {
+   |                                ^^^^^^^
+
+error: borrowed parameters must use an elided lifetime (`&[T]` / `&str`): .NET only pins the memory for the call; take `Vec<T>` / `String` to keep the data
+  --> tests/ui/option_borrowed.rs:35:32
+   |
+35 | pub fn keep_data(data: Option<&'static [u8]>) -> bool {
+   |                                ^^^^^^^
+
+error: `Option` of a borrowed type is only supported as a parameter; use `Option<String>` / `Option<Vec<T>>`
+  --> tests/ui/option_borrowed.rs:40:25
+   |
+40 | pub fn name() -> Option<&'static str> {
+   |                         ^^^^^^^^^^^^

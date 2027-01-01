@@ -1,0 +1,5 @@
+error: take callbacks by value (`Callback<A>` / `Func<A, R>` / `AsyncFunc<A, R>`): it is a cheap, cloneable handle that Rust may keep
+ --> tests/ui/async_func_by_ref.rs:9:33
+  |
+9 |     pub async fn tick(&self, f: &AsyncFunc<u32, u32>) {
+  |                                 ^^^^^^^^^^^^^^^^^^^^

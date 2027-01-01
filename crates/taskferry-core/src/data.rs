@@ -100,14 +100,17 @@ fn encode_count(count: usize, out: &mut Vec<u8>) {
     out.extend_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_ne_bytes());
 }
 
-/// Encodes a value into a buffer that .NET frees.
-pub fn encode<T: FfiData>(value: &T) -> FfiOwnedSlice<u8> {
+/// Encodes a value into a buffer that .NET frees. The value is dropped here, outside the shim's
+/// panic guard, so a panic in a user's `Drop` is caught.
+pub fn encode<T: FfiData>(value: T) -> FfiOwnedSlice<u8> {
     let mut out = Vec::new();
     value.encode(&mut out);
+    crate::panic::guarded_drop(move || drop(value));
     out.into()
 }
 
-/// Decodes a whole buffer .NET passed.
+/// Decodes a whole buffer .NET passed. Async shims call this outside their panic guard, and maps
+/// run the `Eq`, `Hash` and `Ord` of their keys, so a panic is caught here.
 ///
 /// # Safety
 /// As for [`FfiReadOnlySlice::borrow_valid`], for the duration of this call.
@@ -119,12 +122,15 @@ pub unsafe fn decode<T: FfiData>(data: FfiReadOnlySlice<u8>) -> RustResult<T> {
         bytes: &bytes,
         depth: 0,
     };
-    let value = T::decode(&mut input)?;
-    if input.bytes.is_empty() {
-        Ok(value)
-    } else {
-        Err(invalid("it is longer than expected"))
-    }
+    crate::panic::catch(|| {
+        let value = T::decode(&mut input)?;
+        if input.bytes.is_empty() {
+            Ok(value)
+        } else {
+            Err(invalid("it is longer than expected"))
+        }
+    })
+    .and_then(|r| r)
 }
 
 macro_rules! numbers {
@@ -342,6 +348,61 @@ mod tests {
         assert!(read::<bool>(&[2]).is_err());
         assert!(read::<BTreeMap<u8, bool>>(&[2, 0, 0, 0, 7, 1, 7, 0]).is_err());
         assert!(read::<String>(&[1, 0, 0, 0, 0xFF]).is_err());
+    }
+
+    /// A map key's own `Ord` runs while an async shim decodes its arguments, outside its panic guard.
+    #[test]
+    fn a_panicking_key_comparison_is_an_error() {
+        #[derive(PartialEq, Eq)]
+        struct Key(u8);
+        impl Ord for Key {
+            fn cmp(&self, _: &Key) -> std::cmp::Ordering {
+                panic!("not comparable")
+            }
+        }
+        impl PartialOrd for Key {
+            fn partial_cmp(&self, other: &Key) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl FfiData for Key {
+            fn encode(&self, out: &mut Vec<u8>) {
+                self.0.encode(out);
+            }
+            fn decode(input: &mut DataReader<'_>) -> RustResult<Key> {
+                FfiData::decode(input).map(Key)
+            }
+        }
+        let err = read::<BTreeMap<Key, bool>>(&[2, 0, 0, 0, 7, 1, 8, 0])
+            .err()
+            .unwrap();
+        assert_eq!(err.code, crate::memory::CODE_PANIC);
+        assert_eq!(err.message, "not comparable");
+    }
+
+    #[test]
+    fn a_panicking_drop_after_encoding_is_contained() {
+        struct Bomb(u8);
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                panic!("drop")
+            }
+        }
+        impl FfiData for Bomb {
+            fn encode(&self, out: &mut Vec<u8>) {
+                self.0.encode(out);
+            }
+            fn decode(input: &mut DataReader<'_>) -> RustResult<Bomb> {
+                FfiData::decode(input).map(Bomb)
+            }
+        }
+        let encoded = encode(vec![Bomb(7)]);
+        // SAFETY: the slice is live until `drop_fn`, which is called once.
+        unsafe {
+            let bytes = std::slice::from_raw_parts(encoded.ptr, encoded.len);
+            assert_eq!(bytes, [1, 0, 0, 0, 7]);
+            (encoded.drop_fn)(encoded.ptr, encoded.len, encoded.cap);
+        }
     }
 
     #[test]

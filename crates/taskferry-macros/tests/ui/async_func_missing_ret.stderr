@@ -1,0 +1,23 @@
+error: expected `AsyncFunc<A, R>` (`AsyncFunc<(), R>` for no arguments)
+ --> tests/ui/async_func_missing_ret.rs:9:33
+  |
+9 |     pub async fn each(&self, f: AsyncFunc<u32>) {
+  |                                 ^^^^^^^^^^^^^^
+
+error[E0107]: struct takes 2 generic arguments but 1 generic argument was supplied
+ --> tests/ui/async_func_missing_ret.rs:9:33
+  |
+9 |     pub async fn each(&self, f: AsyncFunc<u32>) {
+  |                                 ^^^^^^^^^ --- supplied 1 generic argument
+  |                                 |
+  |                                 expected 2 generic arguments
+  |
+note: struct defined here, with 2 generic parameters: `A`, `R`
+ --> $WORKSPACE/crates/taskferry-core/src/callback/async_func.rs
+  |
+  | pub struct AsyncFunc<A, R> {
+  |            ^^^^^^^^^ -  -
+help: add missing generic argument
+  |
+9 |     pub async fn each(&self, f: AsyncFunc<u32, R>) {
+  |                                              +++

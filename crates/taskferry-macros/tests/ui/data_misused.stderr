@@ -1,0 +1,301 @@
+error[E0277]: `#[dotnet_export] impl` needs `Batch` to be an exported object
+  --> tests/ui/data_misused.rs:19:6
+   |
+19 | impl Batch {
+   |      ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `data`)
+   |
+help: the trait `FfiReceiver` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: records and `data` structs are copied to .NET and cannot have exported methods; use exported free functions that take them
+help: the trait `FfiReceiver` is implemented for `Tally`
+  --> tests/ui/data_misused.rs:13:1
+   |
+13 | #[dotnet_export(mutable)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `borrow_self`
+  --> $WORKSPACE/crates/taskferry-core/src/object.rs
+   |
+   | pub unsafe fn borrow_self<'a, T: FfiReceiver>(
+   |                                  ^^^^^^^^^^^ required by this bound in `borrow_self`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `#[dotnet_export] impl` needs `Batch` to be an exported object
+  --> tests/ui/data_misused.rs:18:1
+   |
+18 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `data`)
+   |
+help: the trait `FfiReceiver` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: records and `data` structs are copied to .NET and cannot have exported methods; use exported free functions that take them
+help: the trait `FfiReceiver` is implemented for `Tally`
+  --> tests/ui/data_misused.rs:13:1
+   |
+13 | #[dotnet_export(mutable)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `&mut self` methods need `#[dotnet_export(mutable)]` on the struct `Batch`
+  --> tests/ui/data_misused.rs:24:18
+   |
+24 |     pub fn clear(&mut self) {
+   |                  ^ `Batch` is not a mutable exported struct
+   |
+help: the trait `FfiMutable` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: `#[dotnet_export(mutable)]` keeps the struct behind a lock that every exported method takes; or keep `&self` and use interior mutability
+help: the trait `FfiMutable` is implemented for `Tally`
+  --> tests/ui/data_misused.rs:13:1
+   |
+13 | #[dotnet_export(mutable)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `taskferry_core::object::borrow_mut`
+  --> $WORKSPACE/crates/taskferry-core/src/object.rs
+   |
+   | pub unsafe fn borrow_mut<'a, T: FfiMutable>(
+   |                                 ^^^^^^^^^^ required by this bound in `borrow_mut`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Batch` cannot be a callback argument
+  --> tests/ui/data_misused.rs:31:43
+   |
+31 |     pub fn each(&mut self, done: Callback<Batch>) {
+   |                                           ^^^^^ not a primitive, bool, String, #[dotnet_export] record / Copy enum, or a tuple of up to 3 of those
+   |
+help: the trait `FfiField` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: `Callback<A>` takes A = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, or a tuple of up to 3 of them
+   = help: the following other types implement trait `FfiField`:
+             bool
+             f32
+             f64
+             i16
+             i32
+             i64
+             i8
+             isize
+           and $N others
+   = note: required for `Batch` to implement `CallbackArg`
+note: required by a bound in `tfy_$CRATE__Tally__each_796eb429::{closure#0}::_::{closure#0}::__callback_arg`
+  --> tests/ui/data_misused.rs:29:1
+   |
+29 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__callback_arg`
+30 | impl Tally {
+31 |     pub fn each(&mut self, done: Callback<Batch>) {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Batch` cannot be a callback argument
+  --> tests/ui/data_misused.rs:31:43
+   |
+31 |     pub fn each(&mut self, done: Callback<Batch>) {
+   |                                           ^^^^^ not a primitive, bool, String, #[dotnet_export] record / Copy enum, or a tuple of up to 3 of those
+   |
+help: the trait `Copy` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: `Callback<A>` takes A = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, or a tuple of up to 3 of them
+help: the following other types implement trait `CallbackArg`
+  --> $WORKSPACE/crates/taskferry-core/src/callback.rs
+   |
+   |   impl CallbackArg for () {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^ `()`
+...
+   |   impl CallbackArg for String {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `String`
+...
+   | / impl<A: CallbackArg, B: CallbackArg> CallbackArg for (A, B)
+   | | where
+   | |     A::Ffi: Copy,
+   | |     B::Ffi: Copy,
+   | |_________________^ `(A, B)`
+...
+   | / impl<A: CallbackArg, B: CallbackArg, C: CallbackArg> CallbackArg for (A, B, C)
+   | | where
+   | |     A::Ffi: Copy,
+   | |     B::Ffi: Copy,
+   | |     C::Ffi: Copy,
+   | |_________________^ `(A, B, C)`
+   = note: required for `Batch` to implement `CallbackArg`
+note: required by a bound in `tfy_$CRATE__Tally__each_796eb429::{closure#0}::_::{closure#0}::__callback_arg`
+  --> tests/ui/data_misused.rs:29:1
+   |
+29 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__callback_arg`
+30 | impl Tally {
+31 |     pub fn each(&mut self, done: Callback<Batch>) {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<Batch>` cannot be returned by a .NET callback
+  --> tests/ui/data_misused.rs:35:44
+   |
+35 |     pub fn next(&mut self, next: Func<u32, Option<Batch>>) {
+   |                                            ^^^^^^^^^^^^^ not (), a primitive, bool, String, a #[dotnet_export] record / Copy enum, or an Option / Vec of those
+   |
+   = help: the trait `CallbackReturn` is not implemented for `Option<Batch>`
+   = note: `Func<A, R>` and `AsyncFunc<A, R>` take R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`
+help: the following other types implement trait `CallbackReturn`
+  --> $WORKSPACE/crates/taskferry-core/src/callback/func.rs
+   |
+   | impl<T: FfiField + Copy> CallbackReturn for Option<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<T>`
+...
+   | impl CallbackReturn for Option<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<String>`
+...
+   | impl<T: FfiField + Copy> CallbackReturn for Option<Vec<T>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<Vec<T>>`
+note: required by a bound in `tfy_$CRATE__Tally__next_82338146::{closure#0}::_::{closure#0}::__callback_return`
+  --> tests/ui/data_misused.rs:29:1
+   |
+29 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__callback_return`
+...
+35 |     pub fn next(&mut self, next: Func<u32, Option<Batch>>) {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<Batch>` cannot be returned by a .NET callback
+  --> tests/ui/data_misused.rs:39:55
+   |
+39 |     pub async fn load(&mut self, load: AsyncFunc<u32, Vec<Batch>>) {
+   |                                                       ^^^^^^^^^^ not (), a primitive, bool, String, a #[dotnet_export] record / Copy enum, or an Option / Vec of those
+   |
+   = help: the trait `CallbackReturn` is not implemented for `Vec<Batch>`
+   = note: `Func<A, R>` and `AsyncFunc<A, R>` take R = (), a primitive, bool, String, a #[dotnet_export] record or Copy enum, `Option` of one of those, `Vec<T>` / `Option<Vec<T>>` of a primitive, record or enum, or `Vec<String>`
+help: the following other types implement trait `CallbackReturn`
+  --> $WORKSPACE/crates/taskferry-core/src/callback/func.rs
+   |
+   | impl CallbackReturn for Vec<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Vec<String>`
+...
+   | impl<T: FfiField + Copy> CallbackReturn for Vec<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Vec<T>`
+note: required by a bound in `tfy_$CRATE__Tally__load_d09d27ae::{closure#0}::_::{closure#0}::__callback_return`
+  --> tests/ui/data_misused.rs:29:1
+   |
+29 | #[dotnet_export]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `__callback_return`
+...
+39 |     pub async fn load(&mut self, load: AsyncFunc<u32, Vec<Batch>>) {
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Batch` is not an exported object
+  --> tests/ui/data_misused.rs:43:35
+   |
+43 |     pub fn add(&mut self, batch: &Batch) {
+   |                                   ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+note: required by a bound in `borrow_object`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe fn borrow_object<'a, T: FfiObject>(
+   |                                    ^^^^^^^^^ required by this bound in `borrow_object`
+
+error[E0277]: `Batch` is not an exported object
+  --> tests/ui/data_misused.rs:47:54
+   |
+47 |     pub async fn add_all(&mut self, batches: Vec<Arc<Batch>>) {
+   |                                                      ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Batch`
+  --> tests/ui/data_misused.rs:9:1
+   |
+ 9 | pub struct Batch {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+note: required by a bound in `clone_objects`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe fn clone_objects<T: FfiObject>(
+   |                                ^^^^^^^^^ required by this bound in `clone_objects`
+
+error[E0277]: `Tally` is not an exported object
+  --> tests/ui/data_misused.rs:51:43
+   |
+51 |     pub fn merge(&mut self, others: &[Arc<Tally>]) {
+   |                                           ^^^^^ not a #[dotnet_export] struct (without #[repr(C)] or `mutable`)
+   |
+help: the trait `FfiObject` is not implemented for `Tally`
+  --> tests/ui/data_misused.rs:14:1
+   |
+14 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: `&T` / `Arc<T>` parameters, `self: Arc<Self>` and `Arc<T>` returns need a #[dotnet_export] opaque struct; records, enums and data structs are passed by value; a `mutable` struct's object is only reached through its own methods and returned by value (`T`)
+note: required by a bound in `clone_objects`
+  --> $WORKSPACE/crates/taskferry-core/src/memory.rs
+   |
+   | pub unsafe fn clone_objects<T: FfiObject>(
+   |                                ^^^^^^^^^ required by this bound in `clone_objects`
+
+error[E0277]: `Tally` cannot be a field of a #[dotnet_export(data)] struct
+  --> tests/ui/data_misused.rs:58:16
+   |
+58 |     pub tally: Tally,
+   |                ^^^^^ not data that can be copied to .NET
+   |
+help: the trait `FfiData` is not implemented for `Tally`
+  --> tests/ui/data_misused.rs:14:1
+   |
+14 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: fields may be primitives, bool, String, #[dotnet_export(data)] structs, #[dotnet_export] records and enums, and Option, Vec, HashMap and BTreeMap of those
+   = help: the following other types implement trait `FfiData`:
+             BTreeMap<K, V>
+             Batch
+             HashMap<K, V, S>
+             Option<T>
+             Report
+             String
+             Vec<T>
+             bool
+           and $N others
+note: required by a bound in `_::{closure#0}::__field`
+  --> tests/ui/data_misused.rs:56:1
+   |
+56 | #[dotnet_export(data)]
+   | ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__field`
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Tally` cannot be a field of a #[dotnet_export(data)] struct
+  --> tests/ui/data_misused.rs:56:1
+   |
+56 | #[dotnet_export(data)]
+   | ^^^^^^^^^^^^^^^^^^^^^^ not data that can be copied to .NET
+   |
+help: the trait `FfiData` is not implemented for `Tally`
+  --> tests/ui/data_misused.rs:14:1
+   |
+14 | pub struct Tally {
+   | ^^^^^^^^^^^^^^^^
+   = note: fields may be primitives, bool, String, #[dotnet_export(data)] structs, #[dotnet_export] records and enums, and Option, Vec, HashMap and BTreeMap of those
+   = help: the following other types implement trait `FfiData`:
+             BTreeMap<K, V>
+             Batch
+             HashMap<K, V, S>
+             Option<T>
+             Report
+             String
+             Vec<T>
+             bool
+           and $N others
+   = note: this error originates in the attribute macro `dotnet_export` (in Nightly builds, run with -Z macro-backtrace for more info)

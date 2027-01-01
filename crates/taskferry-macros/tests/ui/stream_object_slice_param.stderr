@@ -1,0 +1,5 @@
+error: stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` / `Vec<Arc<T>>` instead of borrowed parameters
+  --> tests/ui/stream_object_slice_param.rs:16:18
+   |
+16 |     pub fn items(&self, all: &[Arc<Session>]) -> impl Stream<Item = RustResult<u32>> {
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^

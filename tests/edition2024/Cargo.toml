@@ -17,8 +17,24 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 
 # The macro's run-pass tests, compiled a second time (src/bin/streams.rs is found automatically).
 [[bin]]
+name = "async_funcs"
+path = "../../crates/taskferry-macros/tests/run/async_funcs.rs"
+
+[[bin]]
+name = "bool_elements"
+path = "../../crates/taskferry-macros/tests/run/bool_elements.rs"
+
+[[bin]]
+name = "callback_stack_traces"
+path = "../../crates/taskferry-macros/tests/run/callback_stack_traces.rs"
+
+[[bin]]
 name = "callbacks"
 path = "../../crates/taskferry-macros/tests/run/callbacks.rs"
+
+[[bin]]
+name = "mutable"
+path = "../../crates/taskferry-macros/tests/run/mutable.rs"
 
 [[bin]]
 name = "named_like_callbacks"
@@ -27,6 +43,14 @@ path = "../../crates/taskferry-macros/tests/run/named_like_callbacks.rs"
 [[bin]]
 name = "objects"
 path = "../../crates/taskferry-macros/tests/run/objects.rs"
+
+[[bin]]
+name = "optional_callbacks"
+path = "../../crates/taskferry-macros/tests/run/optional_callbacks.rs"
+
+[[bin]]
+name = "shadowed_names"
+path = "../../crates/taskferry-macros/tests/run/shadowed_names.rs"
 
 [[bin]]
 name = "shims"

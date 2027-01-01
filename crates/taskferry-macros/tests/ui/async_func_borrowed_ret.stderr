@@ -1,0 +1,5 @@
+error: callback return values must be (), a primitive, bool, String, a #[dotnet_export] record / enum, an Option of one of those, Vec<T> / Option<Vec<T>> (T a primitive, bool or #[dotnet_export] record / enum), or Vec<String>
+ --> tests/ui/async_func_borrowed_ret.rs:9:48
+  |
+9 |     pub async fn each(&self, f: AsyncFunc<u32, &'static str>) {
+  |                                                ^^^^^^^^^^^^

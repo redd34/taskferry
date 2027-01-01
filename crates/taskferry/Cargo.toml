@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Call async Rust from .NET: #[dotnet_export] turns async fn into Task<T> and Stream into IAsyncEnumerable<T>. Facade over taskferry-core and taskferry-macros."
+description = "Call async Rust from .NET: #[dotnet_export] turns async fn into ValueTask<T> and Stream into IAsyncEnumerable<T>. Facade over taskferry-core and taskferry-macros."
 readme = "../../README.md"
 
 [dependencies]

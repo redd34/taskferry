@@ -1,0 +1,11 @@
+error: stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` / `Vec<Arc<T>>` instead of borrowed parameters
+ --> tests/ui/stream_option_borrowed.rs:6:14
+  |
+6 | pub fn bytes(data: Option<&[u8]>) -> impl Stream<Item = RustResult<u32>> {
+  |              ^^^^^^^^^^^^^^^^^^^
+
+error: stream methods outlive the call: take `String` / `Vec<T>` / `Vec<String>` / `Arc<T>` / `Vec<Arc<T>>` instead of borrowed parameters
+  --> tests/ui/stream_option_borrowed.rs:11:14
+   |
+11 | pub fn chars(text: Option<&str>) -> impl Stream<Item = RustResult<u32>> {
+   |              ^^^^^^^^^^^^^^^^^^

@@ -20,8 +20,11 @@ namespace Taskferry.Runtime;
 /// into Rust. The trampoline catches it and raises <see cref="UnhandledException"/> (or writes it to standard
 /// error when nothing is subscribed); the Rust call then returns normally. A <c>Func</c> (Rust <c>Func&lt;A, R&gt;</c>)
 /// exception is returned to Rust as an error instead, and is not raised here.</para>
+/// <para>Async delegates (Rust <c>AsyncFunc&lt;A, R&gt;</c>, C# <c>Func&lt;.., CancellationToken, ValueTask&lt;R&gt;&gt;</c>)
+/// are started on the Rust thread that calls them and complete on whichever .NET thread finishes their task; see
+/// <see cref="CompleteAsyncCall{T}"/>.</para>
 /// </remarks>
-public static unsafe class RustCallbacks
+public static unsafe partial class RustCallbacks
 {
     private static long s_live;
     private static volatile bool s_shutdown;

@@ -310,6 +310,11 @@ public class BindingGeneratorTests
             Struct("Engine2", "app", crate: "b"), Impl("Engine", "b", M("orphan"))));
         Assert.Equal("TFY003", Assert.Single(r.GeneratorDiagnostics).Id);
         Assert.DoesNotContain("Orphan", r.Source);
+
+        // A data struct is not an object. Rust accepts such a block when no method takes `self`.
+        r = Run(Manifest(Data("Batch", ("n", "u32")), Impl("Batch", "demo", M("load", "async", self: false, ret: "Batch"))));
+        Assert.Contains("'data'", Assert.Single(r.GeneratorDiagnostics, d => d.Id == "TFY003").GetMessage());
+        Assert.Empty(r.CompileDiagnostics);
     }
 
     [Fact]
@@ -407,6 +412,81 @@ public class BindingGeneratorTests
         Assert.DoesNotContain("Encoding.UTF8.GetBytes", r.Source);
         Assert.Contains("global::Taskferry.Runtime.FfiOutcome<global::Taskferry.Runtime.FfiOption<int>>", r.Source);
         Assert.Contains("global::Taskferry.Runtime.StringArrayConverter", r.Source);
+    }
+
+    /// <summary><c>Option&lt;&amp;str&gt;</c> / <c>Option&lt;&amp;[T]&gt;</c>: like the owned payloads, but kept until an async call completes.</summary>
+    [Fact]
+    public void OptionBorrowedParameters_PassAFlag_AndArePinnedForAsyncCalls()
+    {
+        (string, string)[] ps = [("text", "option<str>"), ("data", "option<slice<u8>>"), ("points", "option<slice<Point>>"), ("shapes", "option<slice<Shape>>"), ("flags", "option<slice<bool>>")];
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    int n = e.Use(null, null, null, null, null) + e.Use("", new byte[1], new Point[1], new Shape[1], new bool[1]);
+                    n += await e.UseLaterAsync(null, null, null, null, null, ct);
+                    n += await e.UseLaterAsync("", new byte[1], new Point[1], new Shape[1], new bool[1]);
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+            Enum("Shape", "u8", variants: [("Circle", "1")]),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor, M("use", ps: ps), M("use_later", "async", ps: ps))), userCode: user);
+        AssertClean(r);
+        const string Params = "(string? @text, global::System.ReadOnlyMemory<byte>? @data, global::System.ReadOnlyMemory<global::Demo.Point>? @points, global::System.ReadOnlyMemory<global::Demo.Shape>? @shapes, global::System.ReadOnlyMemory<bool>? @flags";
+        Assert.Contains($"int Use{Params})", r.Source);
+        Assert.Contains($"UseLaterAsync{Params}, ", r.Source);
+        const string Slice = "new global::Taskferry.Runtime.FfiReadOnlySlice";
+        Assert.Contains($"(byte)(@text is null ? 0 : 1), {Slice}(__p_text_ptr, __p_text.Length), (byte)(@data.HasValue ? 1 : 0), {Slice}(__p_data_ptr, @data.GetValueOrDefault().Length)", r.Source);
+        Assert.Contains("(byte)(@text is null ? 0 : 1), __tfy_ctx.PinUtf8(@text ?? \"\"), (byte)(@data.HasValue ? 1 : 0), __tfy_ctx.Pin(@data.GetValueOrDefault())", r.Source);
+    }
+
+    /// <summary><c>&amp;[bool]</c> / <c>Vec&lt;bool&gt;</c> (manifest version 6): C# <c>bool</c> elements, one byte each.</summary>
+    [Fact]
+    public void BoolElements_MapToBoolSpansAndMemoryOwners()
+    {
+        var shapes = new[]
+        {
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("count", ret: "u32", ps: [("flags", "slice<bool>"), ("more", "vec<bool>")]),
+                M("negate", ret: "vec<bool>", ps: [("flags", "option<vec<bool>>")]),
+                M("maybe", ret: "option<vec<bool>>"),
+                M("count_async", "async", ret: "vec<bool>", ps: [("flags", "slice<bool>"), ("more", "vec<bool>")]),
+                M("chunks", "stream", ret: "vec<bool>", ps: [("flags", "vec<bool>")])),
+        };
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(System.Threading.CancellationToken ct)
+                {
+                    using var e = Engine.Create();
+                    bool[] flags = { true, false };
+                    uint n = e.Count(flags, flags);
+                    using System.Buffers.IMemoryOwner<bool> negated = e.Negate(null);
+                    using System.Buffers.IMemoryOwner<bool>? maybe = e.Maybe();
+                    using System.Buffers.IMemoryOwner<bool> owner = await e.CountAsync(flags, flags, ct);
+                    await foreach (System.Buffers.IMemoryOwner<bool> chunk in e.Chunks(flags, ct)) chunk.Dispose();
+                }
+            }
+            """;
+        var r = Run(Manifest(shapes), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe uint Count(global::System.ReadOnlySpan<bool> @flags, global::System.ReadOnlySpan<bool> @more)", r.Source);
+        Assert.Contains("fixed (bool* __p_flags_ptr = @flags)", r.Source);
+        Assert.Contains("global::System.ReadOnlyMemory<bool>? @flags", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.OwnedSliceConverter<bool>", r.Source);
+        Assert.Contains("global::Taskferry.Runtime.OptionalOwnedSliceConverter<bool>", r.Source);
+        Assert.Contains("CountAsync(global::System.ReadOnlyMemory<bool> @flags, global::System.ReadOnlyMemory<bool> @more,", r.Source);
+        Assert.Contains("__tfy_ctx.Pin(@flags)", r.Source);
+        Assert.Contains("IAsyncEnumerable<global::System.Buffers.IMemoryOwner<bool>> Chunks(global::System.ReadOnlyMemory<bool> @flags,", r.Source);
     }
 
     /// <summary>Callbacks, string arrays and enums inside records / slices (manifest version 4).</summary>
@@ -529,7 +609,7 @@ public class BindingGeneratorTests
         Assert.Contains(" Add()", r.Source);
     }
 
-    /// <summary><c>Func&lt;A, R&gt;</c> parameters (manifest version 5).</summary>
+    /// <summary><c>Func&lt;A, R&gt;</c> parameters (manifest version 5; option / vec returns: 6).</summary>
     private static string[] FuncShapes() =>
     [
         Record("Point", fields: [("x", "f64"), ("y", "f64")]),
@@ -597,6 +677,91 @@ public class BindingGeneratorTests
         Assert.True(r.Output.Emit(Stream.Null).Success);
     }
 
+    [Fact]
+    public void FuncReturns_OptionsAndVectors_WriteThroughOptionsAndSinks()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static void Go()
+                {
+                    using var e = Engine.Create();
+                    e.Maybe(v => v > 1 ? v : null);
+                    e.MaybeBool(() => null);
+                    e.MaybeName(() => null);
+                    e.MaybeShape(s => Shape.Square);
+                    e.MaybePoint(() => new Point(1, 2));
+                    e.Values(n => new uint[n]);
+                    e.Points(() => new System.ReadOnlyMemory<Point>(new Point[] { new(1, 2), new(3, 4) }, 0, 1));
+                    e.Shapes(() => System.Array.Empty<Shape>());
+                    e.MaybeBytes(() => null);
+                    e.MaybeBytes(() => new byte[] { 1 });
+                    e.Words(() => new[] { "a" });
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+            Enum("Shape", "u8", variants: [("Circle", "1"), ("Square", "4")]),
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("maybe", ps: [("f", "func<u32->option<u32>>")]),
+                M("maybe_bool", ps: [("f", "func<unit->option<bool>>")]),
+                M("maybe_name", ps: [("f", "func<unit->option<string>>")]),
+                M("maybe_shape", ps: [("f", "func<Shape->option<Shape>>")]),
+                M("maybe_point", ps: [("f", "func<unit->option<Point>>")]),
+                M("values", ps: [("f", "func<u32->vec<u32>>")]),
+                M("values_again", ps: [("f", "func<u32->vec<u32>>")]),
+                M("plain", ps: [("f", "func<u32->u32>")]),
+                M("points", ps: [("f", "func<unit->vec<Point>>")]),
+                M("shapes", ps: [("f", "func<unit->vec<Shape>>")]),
+                M("maybe_bytes", ps: [("f", "func<unit->option<vec<u8>>>")]),
+                M("words", ps: [("f", "func<unit->vec<string>>")]))), userCode: user);
+        AssertClean(r);
+        Assert.Contains("public unsafe int Maybe(global::System.Func<uint, uint?> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybeBool(global::System.Func<bool?> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybeName(global::System.Func<string?> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybePoint(global::System.Func<global::Demo.Point?> @f)", r.Source);
+        Assert.Contains("public unsafe int Values(global::System.Func<uint, global::System.ReadOnlyMemory<uint>> @f)", r.Source);
+        Assert.Contains("public unsafe int MaybeBytes(global::System.Func<global::System.ReadOnlyMemory<byte>?> @f)", r.Source);
+        Assert.Contains("public unsafe int Words(global::System.Func<string[]> @f)", r.Source);
+
+        // Return wrappers are letters in the shape name, so `option<u32>` is not `u32` and never collides
+        // with an argument list (every argument name starts with its length).
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static byte __tfy_fn_3u32V3u32\("));
+        Assert.Contains("internal static byte __tfy_fn_3u32O3u32(", r.Source);
+        Assert.Contains("internal static byte __tfy_fn_3u323u32(", r.Source);
+        Assert.Contains("internal static byte __tfy_fn_OV2u8(", r.Source);
+        Assert.Contains("internal static byte __tfy_fn_V6string(", r.Source);
+
+        const string rt = "global::Taskferry.Runtime.";
+        Assert.Contains($"*({rt}FfiOption<uint>*)ret = {rt}RustCallbacks.Target<global::System.Func<uint, uint?>>(state)(*(uint*)args) is {{ }} __v ? new {rt}FfiOption<uint> {{ HasValue = 1, Value = __v }} : default;", r.Source);
+        Assert.Contains($"*({rt}FfiOption<byte>*)ret = {rt}RustCallbacks.Target<global::System.Func<bool?>>(state)() is {{ }} __v ? new {rt}FfiOption<byte> {{ HasValue = 1, Value = __v ? (byte)1 : (byte)0 }} : default;", r.Source);
+        Assert.Contains($"*({rt}FfiOption<global::Demo.Point>*)ret = ", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.Target<global::System.Func<string?>>(state)() is {{ }} __v) {rt}FfiStringSink.Set(({rt}FfiStringSink*)ret, __v);", r.Source);
+        Assert.Contains($"{rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, {rt}RustCallbacks.Target<global::System.Func<uint, global::System.ReadOnlyMemory<uint>>>(state)(*(uint*)args));", r.Source);
+        Assert.Contains($"{rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, {rt}RustCallbacks.Target<global::System.Func<global::System.ReadOnlyMemory<global::Demo.Shape>>>(state)());", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.Target<global::System.Func<global::System.ReadOnlyMemory<byte>?>>(state)() is {{ }} __v) {rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, __v);", r.Source);
+        Assert.Contains($"{rt}FfiStringSink.SetAll(({rt}FfiStringSink*)ret, {rt}RustCallbacks.Target<global::System.Func<string[]>>(state)());", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("func<u32->option<Ghost>>", "TFY006")]
+    [InlineData("func<u32->vec<Ghost>>", "TFY006")]
+    [InlineData("func<u32->option<Engine>>", "TFY008")]
+    [InlineData("func<u32->vec<Engine>>", "TFY008")]
+    public void FuncReturningUnsupportedWrappedTypes_IsReported(string type, string id)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", type)]), M("add"))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain(" Each(", r.Source);
+        Assert.Contains(" Add()", r.Source);
+    }
+
     [Theory]
     [InlineData("func<u32->Ghost>")]
     [InlineData("func<Ghost->u32>")]
@@ -607,6 +772,157 @@ public class BindingGeneratorTests
         Assert.Empty(r.CompileDiagnostics);
         Assert.DoesNotContain("Ghost", r.Source);
         Assert.Contains(" Add()", r.Source);
+    }
+
+    /// <summary><c>AsyncFunc&lt;A, R&gt;</c> parameters (manifest version 6).</summary>
+    [Fact]
+    public void AsyncFuncs_MapToValueTaskDelegates_WithStartTrampolinesAndSharedWriters()
+    {
+        const string user = """
+            using Demo;
+            using System.Threading;
+            using System.Threading.Tasks;
+            static class Use
+            {
+                static async Task Go(CancellationToken token)
+                {
+                    using var e = Engine.Create();
+                    int n = await e.MapAsync(3, async (v, ct) => { await Task.Yield(); return (int)v; }, token);
+                    n = await e.MapAsync(3, (v, ct) => ValueTask.FromResult(1));
+                    await e.RunAsync(ct => ValueTask.CompletedTask);
+                    Point p = await e.MoveAsync((pt, by, ct) => ValueTask.FromResult(pt));
+                    string? s = await e.NameAsync((x, ct) => ValueTask.FromResult<string?>(null));
+                    using var values = await e.ValuesAsync((v, ct) => ValueTask.FromResult(new System.ReadOnlyMemory<uint>(new uint[] { v })));
+                    n = e.Sync((v, ct) => ValueTask.FromResult(2), v => 3);
+                    await foreach (uint i in e.Mapped((v, ct) => ValueTask.FromResult(v), token)) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Record("Point", fields: [("x", "f64"), ("y", "f64")]),
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("map", "async", ret: "i32", ps: [("n", "u32"), ("f", "asyncfunc<u32->i32>")]),
+                M("run", "async", ps: [("f", "asyncfunc<unit->unit>")]),
+                M("move", "async", ret: "Point", ps: [("f", "asyncfunc<Point,f64->Point>")]),
+                M("name", "async", ret: "option<string>", ps: [("f", "asyncfunc<string->option<string>>")]),
+                M("values", "async", ret: "vec<u32>", ps: [("f", "asyncfunc<u32->vec<u32>>")]),
+                M("sync", ret: "i32", ps: [("f", "asyncfunc<u32->i32>"), ("g", "func<u32->i32>")]),
+                M("mapped", "stream", ret: "u32", ps: [("f", "asyncfunc<u32->u32>")]))), userCode: user);
+        AssertClean(r);
+        const string rt = "global::Taskferry.Runtime.";
+        const string ct = "global::System.Threading.CancellationToken";
+        Assert.Contains($"MapAsync(uint @n, global::System.Func<uint, {ct}, global::System.Threading.Tasks.ValueTask<int>> @f, {ct} cancellationToken = default)", r.Source);
+        Assert.Contains($"RunAsync(global::System.Func<{ct}, global::System.Threading.Tasks.ValueTask> @f", r.Source);
+        Assert.Contains($"global::System.Func<global::Demo.Point, double, {ct}, global::System.Threading.Tasks.ValueTask<global::Demo.Point>> @f", r.Source);
+        Assert.Contains($"global::System.Func<string, {ct}, global::System.Threading.Tasks.ValueTask<string?>> @f", r.Source);
+
+        // Start trampolines per shape; func and asyncfunc shapes with the same signature do not collide.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_afn_3u323i32\("));
+        Assert.Contains("internal static byte __tfy_fn_3u323i32(", r.Source);
+        Assert.Contains($"internal static void __tfy_afn_4unit(nint state, void* args, nint ctx, delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, void*, {rt}FfiStringSink*, byte>, nint, void> complete, {rt}FfiCancelToken* token)", r.Source);
+        Assert.Contains("internal static void __tfy_afn_6stringO6string(", r.Source);
+        Assert.Contains($"__task = {rt}RustCallbacks.Target<global::System.Func<uint, {ct}, global::System.Threading.Tasks.ValueTask<int>>>(state)(*(uint*)args, __source.Token);", r.Source);
+        Assert.Contains($"__task = {rt}RustCallbacks.Target<global::System.Func<{ct}, global::System.Threading.Tasks.ValueTask>>(state)(__source.Token);", r.Source);
+        Assert.Contains("__task = global::System.Threading.Tasks.ValueTask.FromException<int>(e);", r.Source);
+        Assert.Contains("__task = global::System.Threading.Tasks.ValueTask.FromException(e);", r.Source);
+        Assert.Contains($"{rt}RustCallbacks.CompleteAsyncCall(__task, ctx, complete, &__tfy_afw_3i32, __source, token);", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.ShutdownStarted)\n        {{\n            {rt}RustCallbacks.RefuseAfterExit(ctx, complete);", r.Source);
+        // The argument struct is shared with func shapes of the same arguments.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal struct __tfy_fnargs_5Point3f64\b"));
+
+        // One writer per return type, shared by every shape returning it.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static byte __tfy_afw_3i32\("));
+        Assert.Contains($"*(int*)ret = {rt}RustCallbacks.AsyncResult<int>(source);", r.Source);
+        Assert.Contains($"{rt}RustCallbacks.AsyncResult(source);\n            return 0;", r.Source);
+        Assert.Contains($"if ({rt}RustCallbacks.AsyncResult<string?>(source) is {{ }} __v) {rt}FfiStringSink.Set(({rt}FfiStringSink*)ret, __v);", r.Source);
+        Assert.Contains($"{rt}FfiSliceSink.Set(({rt}FfiSliceSink*)ret, {rt}RustCallbacks.AsyncResult<global::System.ReadOnlyMemory<uint>>(source));", r.Source);
+        Assert.Contains($"return {rt}RustCallbacks.SetAsyncException(error, e);", r.Source);
+
+        // Native arguments: the handle, the start trampoline and the release function.
+        Assert.Contains($"__p_f, &__TaskferryNative.__tfy_afn_3u323i32, {rt}RustCallbacks.Release", r.Source);
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("asyncfunc<u32->Ghost>", "TFY006")]
+    [InlineData("asyncfunc<Ghost->u32>", "TFY006")]
+    [InlineData("asyncfunc<u32->option<Engine>>", "TFY008")]
+    public void AsyncFuncOfUnsupportedType_IsReported(string type, string id)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", "async", ps: [("f", type)]), M("add"))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain(" EachAsync(", r.Source);
+        Assert.Contains(" Add()", r.Source);
+    }
+
+    /// <summary><c>Option&lt;Callback&lt;A&gt;&gt;</c> and the like: nullable delegates (manifest version 6).</summary>
+    [Fact]
+    public void OptionalCallbacks_AreNullableDelegates_WithHandleZeroForNull()
+    {
+        const string user = """
+            using Demo;
+            using System.Threading.Tasks;
+            static class Use
+            {
+                static async Task Go()
+                {
+                    using var e = Engine.Create();
+                    e.Count(v => { }, null);
+                    e.Count(v => { }, () => { });
+                    uint n = e.Map(null);
+                    n = e.Map(v => v + 1);
+                    n = await e.MapAsync(null);
+                    n = await e.MapAsync((v, ct) => ValueTask.FromResult(v));
+                    await foreach (uint i in e.Progress(null)) { }
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"),
+            Impl("Engine", "demo",
+                Ctor,
+                M("count", ret: "unit", ps: [("cb", "callback<u32>"), ("done", "option<callback<unit>>")]),
+                M("map", ret: "u32", ps: [("f", "option<func<u32->u32>>")]),
+                M("map_async", "async", ret: "u32", ps: [("f", "option<asyncfunc<u32->u32>>")]),
+                M("progress", "stream", ret: "u32", ps: [("cb", "option<callback<u32>>")]))), userCode: user);
+        AssertClean(r);
+        const string cbs = "global::Taskferry.Runtime.RustCallbacks";
+        Assert.Contains("public unsafe void Count(global::System.Action<uint> @cb, global::System.Action? @done)", r.Source);
+        Assert.Contains("public unsafe uint Map(global::System.Func<uint, uint>? @f)", r.Source);
+        Assert.Contains("MapAsync(global::System.Func<uint, global::System.Threading.CancellationToken, global::System.Threading.Tasks.ValueTask<uint>>? @f, ", r.Source);
+        // Only the required delegate is null-checked; a null optional one registers and frees nothing.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"ThrowIfNull\("));
+        Assert.Contains("ArgumentNullException.ThrowIfNull(@cb);", r.Source);
+        Assert.Contains($"nint __p_cb = {cbs}.Alloc(@cb);\n        nint __p_done = @done is null ? 0 : {cbs}.Alloc(@done);", r.Source);
+        Assert.Contains($"{cbs}.Free(__p_cb);\n            if (__p_done != 0) {cbs}.Free(__p_done);\n            throw;", r.Source);
+        Assert.Contains($"__tfy_ctx.Abort();\n            if (__p_f != 0) {cbs}.Free(__p_f);\n            throw;", r.Source);
+        // The same native arguments and trampolines as the callback inside.
+        Assert.Contains($"(this.handle, __p_cb, &__TaskferryNative.__tfy_cb_3u32, {cbs}.Release, __p_done, &__TaskferryNative.__tfy_cb__unit, {cbs}.Release, &__tfy_out);", r.Source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Source, @"internal static void __tfy_cb_3u32\("));
+        Assert.True(r.Output.Emit(Stream.Null).Success);
+    }
+
+    [Theory]
+    [InlineData("option<callback<Ghost>>", "TFY006")]
+    [InlineData("option<func<u32->option<Engine>>>", "TFY008")]
+    public void OptionalCallbackOfUnsupportedType_IsReported(string type, string id)
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", type)]), M("add"))));
+        Assert.Equal(id, Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.Contains(" Add()", r.Source);
+    }
+
+    [Fact]
+    public void AsyncFuncWithoutReturnType_IsAnInvalidManifest()
+    {
+        var r = Run(Manifest(Struct("Engine"), Impl("Engine", "demo", Ctor, M("each", ps: [("f", "asyncfunc<u32>")]))));
+        var d = Assert.Single(r.GeneratorDiagnostics);
+        Assert.Equal("TFY001", d.Id);
+        Assert.Contains("has no return type", d.GetMessage());
     }
 
     [Fact]
@@ -795,6 +1111,21 @@ public class BindingGeneratorTests
     }
 
     [Theory]
+    [InlineData("callback<Query>")]
+    [InlineData("func<u32->Query>")]
+    [InlineData("func<u32->option<Query>>")]
+    [InlineData("func<u32->vec<Query>>")]
+    [InlineData("asyncfunc<Query->unit>")]
+    [InlineData("asyncfunc<u32->option<vec<Query>>>")]
+    public void DataStructs_InCallbacks_AreReportedAsTfy008(string type)
+    {
+        var r = Run(Manifest([.. DataShapes(), Function(M("each", self: false, ps: [("f", type)]))]));
+        Assert.Equal("TFY008", Assert.Single(r.GeneratorDiagnostics).Id);
+        Assert.Empty(r.CompileDiagnostics);
+        Assert.DoesNotContain(" Each(", r.Source);
+    }
+
+    [Theory]
     [InlineData(null, true)]
     [InlineData("public", true)]
     [InlineData("internal", false)]
@@ -805,6 +1136,33 @@ public class BindingGeneratorTests
         string[] visible = r.Output.GlobalNamespace.GetNamespaceMembers().Single(n => n.Name == "Demo").GetTypeMembers()
             .Where(t => t.DeclaredAccessibility == Accessibility.Public).Select(t => t.Name).Order().ToArray();
         Assert.Equal(isPublic ? ["Big", "DemoFunctions", "Engine", "Options", "Point", "Segment", "Shape"] : [], visible);
+    }
+
+    /// <summary>Internal bindings with every type of manifest version 6, mixed within one method.</summary>
+    [Fact]
+    public void InternalVisibility_CompilesWithDataDelegatesObjectsAndBoolLists()
+    {
+        (string, string)[] all =
+        [
+            ("query", "Query"), ("flags", "slice<bool>"), ("more", "option<vec<bool>>"), ("others", "slice<ref<Engine>>"),
+            ("rest", "option<vec<ref<Engine>>>"), ("pick", "func<Point,bool->option<vec<bool>>>"), ("words", "func<unit->vec<string>>"),
+            ("ask", "asyncfunc<string,Shape->option<Point>>"), ("load", "asyncfunc<unit->vec<bool>>"), ("done", "callback<bool>"),
+        ];
+        // Streams have no borrowed parameters.
+        (string, string)[] owned = [.. all.Select(p => (p.Item1, p.Item2.StartsWith("slice<") ? "vec<" + p.Item2["slice<".Length..] : p.Item2))];
+        var r = Run(Manifest([.. DataShapes(), Data("Mask", ("bits", "vec<bool>"), ("maybe", "option<vec<bool>>")),
+            Struct("Engine"),
+            Impl("Engine", "demo", Ctor,
+                M("run", ret: "option<Query>", ps: all),
+                M("run_later", "async", ret: "vec<Mask>", ps: all),
+                M("run_each", "stream", ret: "Mask", ps: owned),
+                M("engines", ret: "option<vec<Engine>>"),
+                M("bits", "stream", ret: "vec<bool>")),
+            Function(M("run_free", "async", self: false, ret: "option<vec<Mask>>", ps: all))]),
+            taskferryVisibility: "internal");
+        AssertClean(r);
+        Assert.DoesNotContain(r.Output.GlobalNamespace.GetNamespaceMembers().Single(n => n.Name == "Demo").GetTypeMembers(),
+            t => t.DeclaredAccessibility == Accessibility.Public);
     }
 
     [Fact]
@@ -874,7 +1232,7 @@ public class BindingGeneratorTests
                 M("opt", ps: [("s", "option<Session>")]),
                 M("many", ps: [("s", "slice<Session>")]),
                 M("each", ps: [("cb", "callback<Session>")]),
-                M("maybe_many", ret: "option<vec<Session>>"),
+                M("owned", ps: [("s", "vec<Session>")]),
                 M("add")),
             Record("Holder", fields: [("s", "Session")])));
         Assert.Equal(["TFY008", "TFY008", "TFY008", "TFY008", "TFY008", "TFY008"], r.GeneratorDiagnostics.Select(d => d.Id));
@@ -928,6 +1286,54 @@ public class BindingGeneratorTests
         Assert.Contains("@s?.DangerousAddRef(ref __p_s_ref);", r.Source);
         Assert.Contains("if (__p_s_ref) @s!.DangerousRelease();", r.Source);
         Assert.DoesNotContain("ThrowIfNull(@s)", r.Source);
+    }
+
+    /// <summary>Object arrays as parameters (also optional) and optional object arrays as returns (manifest version 6).</summary>
+    [Fact]
+    public void Objects_ArrayParametersAndOptionalArrayReturns()
+    {
+        const string user = """
+            using Demo;
+            static class Use
+            {
+                static async System.Threading.Tasks.Task Go(Engine e, Session s, System.Threading.CancellationToken ct)
+                {
+                    int n = e.Sum([s, s]) + e.Keep(new[] { s }) + e.Peers([e]);
+                    n += await e.SumAsync(new[] { s }, ct) + await e.KeepAsync([], ct);
+                    n += e.Count(null) + e.Count([s]) + await e.CountAsync(null, ct);
+                    await foreach (int i in e.Each(new[] { s }, ct)) { }
+                    Session[]? some = e.Maybe();
+                    some = await e.MaybeAsync(ct);
+                    await foreach (Session[]? items in e.Maybes(ct)) { }
+                    n += DemoFunctions.Total([s]);
+                }
+            }
+            """;
+        var r = Run(Manifest(
+            Struct("Engine"), Struct("Session"),
+            Impl("Engine", "demo", Ctor,
+                M("sum", ret: "i32", ps: [("all", "slice<ref<Session>>")]),
+                M("keep", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
+                M("peers", ret: "i32", ps: [("all", "slice<ref<Engine>>")]),
+                M("sum_async", "async", ret: "i32", ps: [("all", "slice<ref<Session>>")]),
+                M("keep_async", "async", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
+                M("count", ret: "i32", ps: [("all", "option<vec<ref<Session>>>")]),
+                M("count_async", "async", ret: "i32", ps: [("all", "option<vec<ref<Session>>>")]),
+                M("shadow", ps: [("nameof", "ref<Session>"), ("some", "slice<ref<Session>>"), ("rest", "option<vec<ref<Session>>>")]),
+                M("each", "stream", ret: "i32", ps: [("all", "vec<ref<Session>>")]),
+                M("maybe", ret: "option<vec<Session>>"),
+                M("maybe_async", "async", ret: "option<vec<Session>>"),
+                M("maybes", "stream", ret: "option<vec<Session>>")),
+            Function(M("total", self: false, ret: "i32", ps: [("all", "slice<ref<Session>>")]))), userCode: user);
+        AssertClean(r);
+        // Every element is AddRef'd (and released) by the argument helper; streams take an array.
+        Assert.Contains("global::System.ReadOnlySpan<global::Demo.Session> @all", r.Source);
+        Assert.Contains("using var __p_all = new global::Taskferry.Runtime.ObjectArrayArg<global::Demo.Session>(@all, \"all\");", r.Source);
+        Assert.Contains("global::Demo.Session[] @all", r.Source);
+        Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(@all);", r.Source);
+        Assert.Contains("global::Demo.Session[]? @all", r.Source);
+        Assert.Contains("(byte)(@all is null ? 0 : 1)", r.Source);
+        Assert.Contains("RustBatchAsyncEnumerator<global::Taskferry.Runtime.FfiOption<global::Taskferry.Runtime.FfiOwnedSlice>, global::Demo.Session[]?, global::Taskferry.Runtime.OptionalObjectArrayConverter<global::Demo.Session, global::Demo.Session.__TaskferryConverter>>", r.Source);
     }
 
     [Fact]
@@ -1000,6 +1406,7 @@ public class BindingGeneratorTests
     [InlineData("""{"version":2,"entries":[]}""", "version 2 is not supported")]
     [InlineData("""{"version":3,"entries":[]}""", "version 3 is not supported (expected 6)")]
     [InlineData("""{"version":4,"entries":[]}""", "version 4 is not supported (expected 6)")]
+    [InlineData("""{"version":5,"entries":[]}""", "version 5 is not supported (expected 6)")]
     [InlineData("""{"version":6,"entries":[{"kind":"struct"}]}""", "missing string field 'crate'")]
     [InlineData("""{"version":6,"entries":[]} trailing""", "after the JSON value")]
     [InlineData("", "truncated")]

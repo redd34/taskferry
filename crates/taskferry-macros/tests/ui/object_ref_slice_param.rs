@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use taskferry_macros::dotnet_export;
 
 #[dotnet_export]
@@ -10,8 +8,8 @@ pub struct Calc;
 
 #[dotnet_export]
 impl Calc {
-    /// `Vec<Arc<T>>` is a return type only.
-    pub fn count(&self, all: Vec<Arc<Session>>) -> usize {
+    /// Object arrays take `Arc<T>` elements: the shim takes a reference to each.
+    pub fn count(&self, all: &[&Session]) -> usize {
         all.len()
     }
 }
