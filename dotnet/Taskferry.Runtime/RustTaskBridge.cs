@@ -6,6 +6,10 @@ using System.Threading.Tasks.Sources;
 
 namespace Taskferry.Runtime;
 
+// The types in this file exist for generated bindings; members that mirror a Rust field or implement an
+// interface member one to one carry no XML comment of their own.
+#pragma warning disable CS1591
+
 /// <summary>Mirror of Rust <c>FfiOutcome&lt;T&gt;</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct FfiOutcome<T> where T : unmanaged
@@ -139,6 +143,10 @@ public abstract unsafe class RustCallContext
     }
 }
 
+/// <summary>
+/// Entry points of generated async bindings, and the settings of the pool of call contexts they share
+/// (<see cref="MaxPooledContexts"/>; see docs/CONFIGURATION.md).
+/// </summary>
 public static unsafe class RustTaskBridge
 {
     /// <summary>Same as <see cref="RustDiagnostics.LiveHandles"/>.</summary>

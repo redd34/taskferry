@@ -29,7 +29,9 @@ public sealed unsafe class RustBatchAsyncEnumerator<TNative, T, TConv> : RustStr
     private TNative* _buffer;
     private int _index, _count;
 
+    /// <param name="library">The library the stream comes from.</param>
     /// <param name="cursor">Pointer returned by a generated stream-open shim; ownership is taken.</param>
+    /// <param name="cancellationToken">Cancels the Rust stream and ends the enumeration.</param>
     public RustBatchAsyncEnumerator(RustLibrary library, nint cursor, CancellationToken cancellationToken)
         : base(library, cursor, cancellationToken)
         => _buffer = (TNative*)NativeMemory.Alloc((nuint)BatchSize, (nuint)sizeof(TNative));
@@ -137,6 +139,7 @@ public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEn
 
     private protected CancellationToken CancellationToken { get; }
 
+    /// <inheritdoc />
     public T Current { get; private protected set; } = default!;
 
     /// <summary>Serves an already-fetched item without a native call; a conversion failure is
@@ -224,6 +227,7 @@ public abstract unsafe class RustStreamEnumerator<T> : RustCallContext, IAsyncEn
         }
     }
 
+    /// <summary>Drops the Rust stream (aborting upstream work) and frees the items it had prefetched.</summary>
     public ValueTask DisposeAsync()
     {
         while (true)

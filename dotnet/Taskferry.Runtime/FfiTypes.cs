@@ -4,6 +4,10 @@ using System.Text;
 
 namespace Taskferry.Runtime;
 
+// The types in this file exist for generated bindings; members that mirror a Rust field or implement an
+// interface member one to one carry no XML comment of their own.
+#pragma warning disable CS1591
+
 /// <summary>
 /// Mirror of Rust <c>FfiOption&lt;T&gt;</c> (an <c>Option&lt;T&gt;</c> return value):
 /// <see cref="Value"/> is only meaningful when <see cref="HasValue"/> is 1.

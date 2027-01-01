@@ -5,6 +5,10 @@ using System.Text;
 
 namespace Taskferry.Runtime;
 
+// The types in this file exist for generated bindings; members that mirror a Rust field or implement an
+// interface member one to one carry no XML comment of their own.
+#pragma warning disable CS1591
+
 /// <summary>
 /// Copies values of <typeparamref name="T"/> to and from the buffer that carries
 /// <c>#[dotnet_export(data)]</c> structs. The format is described in taskferry-core's <c>data.rs</c>.

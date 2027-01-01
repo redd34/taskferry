@@ -41,7 +41,7 @@ public static unsafe partial class RustCallbacks
     /// leaves the handle alone (the process is exiting; nothing is leaked for long) instead of
     /// touching runtime state that may be torn down, and generated trampolines no longer run
     /// delegates: an <c>Action</c> call returns at once, a <c>Func</c> call returns an error to Rust
-    /// (see <see cref="RefuseAfterExit"/>). Settable by tests.
+    /// (see <see cref="RefuseAfterExit(FfiStringSink*)"/>). Settable by tests.
     /// </summary>
     public static bool ShutdownStarted
     {
@@ -161,6 +161,7 @@ public unsafe ref struct Utf8ArrayArg
     private void* _block;
     private readonly int _count;
 
+    /// <summary>Encodes <paramref name="values"/> into one native block.</summary>
     public Utf8ArrayArg(ReadOnlySpan<string> values)
     {
         int bytes = 0;
@@ -190,6 +191,7 @@ public unsafe ref struct Utf8ArrayArg
     /// <summary>The array as Rust receives it.</summary>
     public readonly FfiReadOnlySlice Slice => new(_block, _count);
 
+    /// <summary>Frees the block; call after the native call returned.</summary>
     public void Dispose()
     {
         if (_block != null) NativeMemory.Free(_block);

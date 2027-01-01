@@ -28,6 +28,11 @@ public sealed unsafe partial class RustLibrary
     /// <summary>Must equal <c>taskferry_core::ABI_VERSION</c> of every loaded library.</summary>
     public const uint AbiVersion = 3;
 
+    /// <summary>
+    /// Wraps a library that is already loaded (a <see cref="NativeLibrary"/> handle), after checking its ABI version.
+    /// Generated bindings use <see cref="Load"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The library's taskferry ABI version is not <see cref="AbiVersion"/>.</exception>
     public RustLibrary(nint handle)
     {
         _handle = handle;
@@ -89,6 +94,7 @@ public sealed unsafe partial class RustLibrary
             "Upgrade the Taskferry.Runtime package or the taskferry-core crate so both use the same ABI version, then rebuild.");
     }
 
+    /// <summary>The address of an exported symbol; throws <see cref="EntryPointNotFoundException"/> if the library has none of that name.</summary>
     public nint GetExport(string symbol) => NativeLibrary.GetExport(_handle, symbol);
 
     /// <summary>

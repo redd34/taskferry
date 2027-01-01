@@ -7,9 +7,12 @@ namespace Taskferry.Runtime;
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct FfiReadOnlySlice
 {
+    /// <summary>First element; valid for the duration of the call (or until the async call completes).</summary>
     public void* Ptr;
+    /// <summary>Number of elements.</summary>
     public nuint Len;
 
+    /// <summary>A slice of <paramref name="len"/> elements at <paramref name="ptr"/>.</summary>
     public FfiReadOnlySlice(void* ptr, int len)
     {
         Ptr = ptr;
@@ -24,9 +27,13 @@ public unsafe struct FfiReadOnlySlice
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct FfiOwnedSlice
 {
+    /// <summary>First element, or null for a slice that owns nothing.</summary>
     public void* Ptr;
+    /// <summary>Number of elements.</summary>
     public nuint Len;
+    /// <summary>Capacity of the Rust allocation, in elements.</summary>
     public nuint Cap;
+    /// <summary>Rust's destructor for this buffer: <c>drop_fn(ptr, len, cap)</c>.</summary>
     public delegate* unmanaged[Cdecl]<void*, nuint, nuint, void> DropFn;
 
     /// <summary>Returns the buffer to Rust. Must be called at most once per slice.</summary>
@@ -55,12 +62,14 @@ public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unm
     // Only while RustDiagnostics.TrackLeaks is on: reports this owner if it is collected undisposed.
     private readonly LeakSentinel? _sentinel;
 
+    /// <summary>Takes ownership of <paramref name="slice"/>, a buffer of <typeparamref name="T"/> returned by Rust.</summary>
     public RustMemoryManager(FfiOwnedSlice slice)
     {
         _slice = slice;
         if (RustDiagnostics.TrackLeaks) _sentinel = new LeakSentinel(typeof(T), (long)slice.Len);
     }
 
+    /// <summary>The Rust buffer; throws <see cref="ObjectDisposedException"/> after <c>Dispose</c>.</summary>
     public override Span<T> GetSpan()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -89,6 +98,7 @@ public sealed unsafe class RustMemoryManager<T> : MemoryManager<T> where T : unm
     /// <summary>Called once per <see cref="Pin"/> by <see cref="MemoryHandle.Dispose"/>.</summary>
     public override void Unpin() => Release();
 
+    /// <summary>Returns the buffer to Rust, or defers that to the last <see cref="Unpin"/> while it is pinned. Idempotent.</summary>
     protected override void Dispose(bool disposing)
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
