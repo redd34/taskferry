@@ -14,7 +14,7 @@
     <ProjectReference Include="../../../dotnet/Taskferry.Generator/Taskferry.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="AngleSharp" Version="1.11.3" />
+    <PackageReference Include="AngleSharp" Version="1.11.4" />
     <PackageReference Include="HtmlAgilityPack" Version="1.13.2" />
   </ItemGroup>
   <Import Project="../../../dotnet/Taskferry.Generator/build/Taskferry.Generator.targets" />
