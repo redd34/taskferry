@@ -12,6 +12,7 @@ name: Release
 #     CRATES_IO_TRUSTED_PUBLISHING=false and/or NUGET_TRUSTED_PUBLISHING=false, and provide the environment
 #     secrets CARGO_REGISTRY_TOKEN and/or NUGET_API_KEY.
 # Every publish step skips what is already published, so a failed run can simply be re-run.
+# The last job installs the published template from nuget.org and runs a project made from it.
 on:
   push:
     tags: ["v*"]
@@ -33,6 +34,7 @@ jobs:
   build:
     name: verify + pack
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:
@@ -40,7 +42,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the whole history, for the check below
           persist-credentials: false
+      - name: Check the tagged commit is on main
+        run: |
+          # The repository is public, so this needs no credentials; it only runs if the checkout did not fetch main.
+          git rev-parse --quiet --verify refs/remotes/origin/main >/dev/null \
+            || git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($(git rev-parse HEAD)) is not on main; merge to main first, then tag that commit"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
@@ -101,6 +113,7 @@ jobs:
     name: publish crates.io
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: release
     permissions:
       contents: read
@@ -137,6 +150,7 @@ jobs:
     name: publish nuget.org
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: release
     permissions:
       id-token: write # trusted publishing
@@ -154,18 +168,24 @@ jobs:
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
-      # Pushes the .snupkg symbol packages next to each .nupkg too; --skip-duplicate makes re-runs safe.
+      # In dependency order: Taskferry.Runtime depends on Taskferry.Generator and cannot be restored before that is
+      # listed, and the templates reference Taskferry.Runtime.
+      # Pushes the .snupkg symbol package next to a .nupkg too; --skip-duplicate makes re-runs safe.
       - name: Push packages
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          dotnet nuget push "artifacts/nuget/*.nupkg" --api-key "$NUGET_API_KEY" \
-            --source https://api.nuget.org/v3/index.json --skip-duplicate
+          for p in Generator Runtime Templates; do
+            dotnet nuget push "artifacts/nuget/Taskferry.$p.$VERSION.nupkg" --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
 
   github-release:
     name: GitHub Release
     needs: [build, crates, nuget]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write # create the release and upload assets
     steps:
@@ -194,6 +214,60 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --verify-tag --notes-file notes.md --title "$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" --verify-tag --notes-file notes.md --title "$TAG"
+          fi
           gh release upload "$TAG" artifacts/nuget/* --clobber
+
+  verify-published:
+    # What a new user does, against the registries: no checkout, no local feed, no [patch.crates-io].
+    # Nothing depends on this job: a failure shows the run as failed, but everything is already published.
+    name: verify the published packages
+    needs: [build, crates, nuget]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions: {}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      # New folders, so nothing comes from a package or HTTP cache.
+      NUGET_PACKAGES: ${{ github.workspace }}/nuget-packages
+      NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/nuget-http-cache
+    steps:
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      # The templates' default framework.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Wait until nuget.org lists the packages
+        run: |
+          for id in taskferry.generator taskferry.runtime taskferry.templates; do
+            for _ in $(seq 90); do
+              if curl -fsS "https://api.nuget.org/v3-flatcontainer/$id/index.json" | grep -qF "\"$VERSION\""; then
+                echo "$id $VERSION is listed"
+                continue 2
+              fi
+              sleep 10
+            done
+            echo "::error::nuget.org does not list $id $VERSION after 15 minutes"
+            exit 1
+          done
+      - name: Create and run a project from the published template
+        run: |
+          dotnet new install "Taskferry.Templates@$VERSION"
+          dotnet new taskferry -n Hello
+          cd Hello
+          dotnet restore --no-http-cache
+          dotnet run > ../actual
+          cat ../actual
+          printf '%s\n' 'Hello from Rust, C#!' 3 2 1 'Rust error 1: the name is empty' > ../expected
+          diff -u ../expected ../actual
+          # The template asks for the newest compatible crates; they must be the ones just published.
+          for c in taskferry taskferry-core taskferry-macros; do
+            grep -A1 "^name = \"$c\"$" native/Cargo.lock | grep -qF "version = \"$VERSION\"" \
+              || { echo "::error::the project was built with another $c than $VERSION"; grep -A1 "^name = \"$c\"$" native/Cargo.lock; exit 1; }
+          done
+          ls "$NUGET_PACKAGES/taskferry.runtime/$VERSION" "$NUGET_PACKAGES/taskferry.generator/$VERSION" > /dev/null
