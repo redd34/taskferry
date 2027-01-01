@@ -314,6 +314,28 @@ fn no_helpers(attrs: &[Attribute], what: &str) -> Result<()> {
     }
 }
 
+/// Whether `meta` is `cfg(..)`, or a `cfg_attr(..)` that can expand to one.
+fn is_cfg(meta: &Meta) -> bool {
+    meta.path().is_ident("cfg")
+        || meta.path().is_ident("cfg_attr")
+            && meta
+                .require_list()
+                .and_then(|l| l.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated))
+                .is_ok_and(|attrs| attrs.iter().skip(1).any(is_cfg))
+}
+
+/// The macro sees `#[cfg]` inside an item before rustc applies it, so the shim and the
+/// manifest would name a method / field / variant / parameter that may not be compiled.
+fn no_cfg(attrs: &[Attribute], what: &str) -> Result<()> {
+    match attrs.iter().find(|a| is_cfg(&a.meta)) {
+        Some(a) => Err(Error::new_spanned(
+            a,
+            format!("`#[cfg]` is not supported on {what} of an exported item; put it on a separate `#[dotnet_export]` item or impl block"),
+        )),
+        None => Ok(()),
+    }
+}
+
 // ---------------------------------------------------------------- items
 
 /// `#[repr(..)]` items, flattened (`#[repr(C, align(8))]` -> `C`, `align`).
@@ -377,6 +399,7 @@ pub fn parse_record(item: &ItemStruct) -> Result<RecordExport> {
     };
     let mut fields = Vec::new();
     for f in &named.named {
+        no_cfg(&f.attrs, "a field")?;
         let ty = &f.ty;
         let elem = elem_ty(ty).ok_or_else(|| {
             Error::new_spanned(ty, "record fields must be integer / float primitives, bool or #[dotnet_export] records / enums")
@@ -426,6 +449,7 @@ pub fn parse_data(item: &ItemStruct) -> Result<DataExport> {
         .iter()
         .map(|f| {
             no_helpers(&f.attrs, "fields")?;
+            no_cfg(&f.attrs, "a field")?;
             Ok(DataField {
                 name: f.ident.clone().expect("named field"),
                 ty: f.ty.clone(),
@@ -516,6 +540,7 @@ pub fn parse_enum(item: &ItemEnum) -> Result<EnumExport> {
     let mut variants = Vec::new();
     let mut next: i128 = 0;
     for v in &item.variants {
+        no_cfg(&v.attrs, "a variant")?;
         if !matches!(v.fields, Fields::Unit) {
             return Err(Error::new_spanned(
                 v,
@@ -589,6 +614,7 @@ pub fn parse_impl(item: &ItemImpl) -> Result<ImplExport> {
     for it in &item.items {
         if let ImplItem::Fn(f) = it {
             if let Some(h) = exported(f)? {
+                no_cfg(&f.attrs, "a method")?;
                 methods.push(parse_sig(&f.sig, &f.attrs, h, Some(this))?);
             }
         }
@@ -641,6 +667,7 @@ fn parse_sig(
     for arg in &sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
+                no_cfg(&r.attrs, "a parameter")?;
                 if self_name.is_none() {
                     return Err(Error::new_spanned(r, "free functions cannot take `self`"));
                 }
@@ -664,6 +691,7 @@ fn parse_sig(
                 has_self = true;
             }
             FnArg::Typed(p) => {
+                no_cfg(&p.attrs, "a parameter")?;
                 let Pat::Ident(id) = &*p.pat else {
                     return Err(Error::new_spanned(
                         &p.pat,
