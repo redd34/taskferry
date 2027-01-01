@@ -130,7 +130,10 @@
     </PropertyGroup>
     <Error Condition="!Exists('$(_TaskferryCrateDir)Cargo.toml')" Code="TASKFERRY004"
            Text="taskferry: no Cargo.toml in '$(_TaskferryCrateDir)'. Set TaskferryCrate to the directory of the #[dotnet_export] crate, relative to the project." />
-    <!-- Run from the crate, so its rust-toolchain.toml and .cargo/config.toml apply. -->
+    <!--
+      Run from the crate, so its rust-toolchain.toml and .cargo/config.toml apply. cargo's output goes to the build
+      log as it arrives (stderr at high importance); it is captured only to pick the first error and the hints below.
+    -->
     <Exec Command="$(_TaskferryCargoCommand)" WorkingDirectory="$(_TaskferryCrateDir)"
           EnvironmentVariables="$(_TaskferryCargoEnv)"
           IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="high" ConsoleToMSBuild="true">
@@ -140,8 +143,20 @@
     <!-- 127: sh, 9009 / 1 with no cargo output: cmd.exe -->
     <Error Condition="'$(_TaskferryCargoExit)' == '127' Or '$(_TaskferryCargoExit)' == '9009'" Code="TASKFERRY005"
            Text="taskferry: cargo was not found. Install Rust from https://rustup.rs, or set TaskferryCargo to the cargo executable." />
+    <!--
+      One error, on one line: the compiler's output is already in the log, and a message of several lines becomes
+      one error per line there (and again in the summary). The terminal logger and quiet verbosity show errors only,
+      so the message carries the first compiler error and where it is.
+    -->
+    <PropertyGroup Condition="'$(_TaskferryCargoExit)' != '0'">
+      <_TaskferryCargoText>@(_TaskferryCargoOutput, '%0A')</_TaskferryCargoText>
+      <_TaskferryFirstError>$([System.Text.RegularExpressions.Regex]::Match($(_TaskferryCargoText), '(?m)^error(?!: could not compile)[^\n]*(\n\s*--> [^\n]*)?').Value)</_TaskferryFirstError>
+      <_TaskferryFirstError Condition="'$(_TaskferryFirstError)' != ''"> First $([System.Text.RegularExpressions.Regex]::Replace($(_TaskferryFirstError), '\s*\n\s*--> ', ' at ').Trim()).</_TaskferryFirstError>
+      <_TaskferryMuslHint Condition="'$(_TaskferryMuslTriple)' != '' Or $([System.Text.RegularExpressions.Regex]::IsMatch($(_TaskferryCargoText), 'cannot produce cdylib|crt-static'))"> A cdylib for a musl target needs the rustc flags `-C target-feature=-crt-static` (taskferry passes them in CARGO_TARGET_&lt;TRIPLE&gt;_RUSTFLAGS unless that variable, RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS is set: add them to yours) and a musl C toolchain.</_TaskferryMuslHint>
+      <_TaskferryTargetHint Condition="'$(_TaskferryTriple)' != ''"> If the Rust target is not installed: rustup target add $(_TaskferryTriple).</_TaskferryTargetHint>
+    </PropertyGroup>
     <Error Condition="'$(_TaskferryCargoExit)' != '0'" Code="TASKFERRY006" File="$(_TaskferryCrateDir)Cargo.toml"
-           Text="taskferry: cargo build failed (exit code $(_TaskferryCargoExit)):%0A@(_TaskferryCargoOutput, '%0A')" />
+           Text="taskferry: cargo build failed with exit code $(_TaskferryCargoExit) for '$(_TaskferryCrateDir)'; the compiler output is above (the terminal logger and quiet verbosity hide it: build with --tl:off, or run cargo build in that directory).$(_TaskferryFirstError)$(_TaskferryMuslHint)$(_TaskferryTargetHint)" />
   </Target>
 
   <!--

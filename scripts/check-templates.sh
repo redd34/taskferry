@@ -169,6 +169,11 @@ SH
   dotnet msbuild "$src" -t:TaskferryCargoBuild "${fake[@]}"
   is "rustflags on this host" "$(cat native/target/release/rustflags)" ""
 
+  # A failed cargo build is one error, which names the rustup target of a build for another platform.
+  fails "TASKFERRY006.*exit code 1 .*rustup target add $other_triple" dotnet msbuild "$src" -t:TaskferryCargoBuild \
+    -p:RuntimeIdentifier="$other" -p:TaskferryCargo=false --nologo -v quiet -clp:NoSummary
+  is "errors of a failed cargo build" "$(grep -c TASKFERRY006 fails.log)" 1
+
   local both="-p:TaskferryPackRids=\"$host;$other\"" cross="-p:TaskferryCargoProfile=$other_triple/release"
   fresh # Built for the other platform only: this machine's library is missing, not replaced by it.
   fails "TASKFERRY003.*for RID '$host'" dotnet pack "$src" -o out "$both" "$cross" "${fake[@]}"
