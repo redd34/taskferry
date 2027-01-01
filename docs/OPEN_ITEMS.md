@@ -22,7 +22,13 @@ Status of the four phases and the deliberate deviations from the original spec a
   tests skipped for a `futures::stream::unfold` false positive reproduced without taskferry code; no UB found) and
   `scripts/asan.sh` (macOS arm64: `Taskferry.Tests` 208/208, no reports). CI: `.github/workflows/assurance.yml` (pull
   requests, weekly, on demand). Open: Miri ignores
-  leaks (B20); the NativeAOT step for win-x86 has not run on CI yet.
+  leaks (B20). The NativeAOT step for win-x86 (net9.0 to net11.0) has run on CI: green on 2026-12-24 for the last
+  commit of the 0.2.0 pull request (#28).
+- **W7 — Versions that must work together.** Open: a CI job that builds a project with the crates of one 0.x patch
+  release and the NuGet packages of another (and the previous patch release against the current one), to test the
+  promise in the README's "Versioning and compatibility". Today nothing tests it.
+- **W8 — Platforms without CI.** Open: `linux-musl-x64`, `linux-musl-arm64` and `win-arm64` are known to
+  `TaskferryPackRids` but nothing in this repository's CI builds or runs them (README, "Supported platforms").
 
 ## Features
 
@@ -131,11 +137,13 @@ Done in `wave4-dotnet`:
 
 ## Packaging
 
-- **P1 — Publish the NuGet packages.** Done: 0.1.0 released on 2026-12-15 through
-  `.github/workflows/release.yml` (`Taskferry.Runtime`, `Taskferry.Generator`; nuget.org trusted publishing).
-- **P2 — Publish to crates.io.** Done: `taskferry`, `taskferry-core`, `taskferry-macros` 0.1.0 published by the
-  same run, with a token (`CRATES_IO_TRUSTED_PUBLISHING=false`). Remaining: add a trusted publisher for each
-  crate, then remove that variable and the `CARGO_REGISTRY_TOKEN` secret.
+- **P1 — Publish the NuGet packages.** Done: 0.1.0 (2026-12-15), 0.1.1 (2026-12-23) and 0.2.0 (2027-01-01) were
+  released through `.github/workflows/release.yml` with nuget.org trusted publishing: `Taskferry.Runtime` and
+  `Taskferry.Generator`, and from 0.2.0 on `Taskferry.Templates`.
+- **P2 — Publish to crates.io.** Done: `taskferry`, `taskferry-core`, `taskferry-macros` are published by the
+  same runs, still with a token (`CRATES_IO_TRUSTED_PUBLISHING=false`; the 0.2.0 run skipped the trusted-publishing
+  step). Remaining: add a trusted publisher for each crate, then remove that variable and the `CARGO_REGISTRY_TOKEN`
+  secret.
 - **P3 — Facade crate alone.** Resolved: the macro emits `::taskferry_core` when the crate depends on it
   directly (rustc `--extern`), else `::taskferry::__core`, so depending only on `taskferry` works.
 - **P4 — `tokenizers` 1.0.** 1.0 is still a release candidate (1.0.0-rc.6). The example uses the newest stable
@@ -149,3 +157,11 @@ Done in `wave4-dotnet`:
   packs use the right target. Its Linux arm64 builds (glibc, musl) ran in their
   containers. The template's GitHub Actions workflow has not been run on GitHub yet.
 - **P7 — `cargo fmt --check`.** Resolved: the workspace is formatted (`cargo fmt --all --check` passes).
+- **P8 — Manifest from the built artifact.** Open: the bindings manifest is written while the crate compiles, next
+  to the library. Deriving it from the built library itself would remove the ways the two get out of step (a
+  configured `build-dir`, `cargo check` writing nothing, a stale file next to a newer library).
+- **P9 — Supply-chain checks.** Open: `cargo deny` / `cargo audit` in CI, `cargo semver-checks` against the last
+  release, and build provenance attestations for the crates, the `.nupkg` files and the release assets.
+  `.github/dependabot.yml` proposes dependency updates.
+- **P10 — Repository settings.** Open (owner): `main` has no branch protection, so nothing requires CI to be green
+  before a merge or a tag; private vulnerability reporting, which SECURITY.md points to, is turned off.

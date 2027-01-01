@@ -17,12 +17,14 @@ a Tokio `async fn` is a `ValueTask<T>`, a `Stream` is an `IAsyncEnumerable<T>`, 
   backpressure, `break` drops the stream, and a Rust `panic!` is an exception with `file:line:col`.
 - **No copies for bulk data.** Slices are read in place and vectors are handed over. For everything else, structs with
   strings, lists and maps are copied into C# records.
-- **Ships as a normal NuGet package.** The library template's workflow builds the native library for Linux (glibc and Alpine), macOS and
-  Windows in GitHub Actions; your users do not need Rust.
+- **Ships as a normal NuGet package.** The library template's workflow builds the native library for Linux (glibc and
+  musl), macOS and Windows in GitHub Actions; your users do not need Rust. What this project itself tests is under
+  [Supported platforms](#supported-platforms).
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.85 or newer and the .NET 10 SDK or newer.
+You need [Rust](https://rustup.rs) 1.85 or newer and the .NET 8 SDK or newer. The templates target `net10.0` by
+default: on an older SDK pass `--Framework net8.0` or `--Framework net9.0` to `dotnet new`.
 
 ```sh
 dotnet new install Taskferry.Templates
@@ -31,7 +33,8 @@ cd Hello
 dotnet run
 ```
 
-This creates a console app with a Rust crate in `native/`. Edit `native/src/lib.rs`, run again, and the C# API has
+This creates a console app with a Rust crate in `native/`. The first `dotnet run` compiles the Rust dependencies and
+can print nothing for about a minute. Edit `native/src/lib.rs`, run again, and the C# API has
 changed with it. To start a NuGet package instead, use `dotnet new taskferry-lib -n MyLibrary`.
 
 For an existing project, two lines in the `.csproj` are enough:
@@ -175,10 +178,43 @@ that: a query, a request, a batch, not a single addition. Methods, baselines and
 Experimental (0.x): minor versions may break the API, and there are few users so far. What stands behind it:
 
 - The test suite runs on .NET 8, 9, 10 and 11, on Linux (x64, arm64), macOS (arm64, x64) and Windows (x64), including a
-  NativeAOT publish. It holds 10,000 calls pending through compacting garbage collections, races cancellation against
+  NativeAOT publish ([Supported platforms](#supported-platforms)). It holds 10,000 calls pending through compacting garbage collections, races cancellation against
   completion, and disposes objects mid-call.
 - The core runs under Miri and AddressSanitizer, and on 32-bit targets ([ASSURANCE.md](docs/ASSURANCE.md)).
 - Known problems are listed in [BUGS.md](docs/BUGS.md).
+
+## Supported platforms
+
+`Taskferry.Runtime` targets `net8.0`, `net9.0` and `net10.0` (.NET 11 uses the `net10.0` build); the crates need Rust
+1.85. By how much this repository's CI tests each platform:
+
+| Tier | Platforms (.NET RID) | What runs |
+|---|---|---|
+| Tested on every pull request and push to `main` | `linux-x64` (glibc), `linux-arm64` (glibc), `osx-arm64`, `osx-x64`, `win-x64` | The Rust and .NET test suites and a NativeAOT publish, on .NET 8, 9, 10 and 11. On `linux-x64`, `osx-arm64` and `win-x64` also the packed NuGet packages and the templates |
+| Tested by the [assurance workflow](.github/workflows/assurance.yml) (pull requests and weekly) | `win-x86` | The Rust and .NET test suites on .NET 8 to 11, and a NativeAOT publish on .NET 9 to 11 |
+| Not tested in CI | `linux-musl-x64`, `linux-musl-arm64` (Alpine), `win-arm64` | Nothing. `TaskferryPackRids` maps these to cargo targets ([PACKAGING.md](docs/PACKAGING.md)) and the library template's workflow builds the two musl ones, but no build for them runs in this repository's CI |
+
+Please report what you find on the last tier. .NET Framework and `netstandard2.0` are not supported.
+
+## Versioning and compatibility
+
+The three crates and the three NuGet packages share one version number. Use the same version of each.
+
+- **Patch releases** (0.2.x) do not change the ABI version (now 3), the bindings manifest version (now 6) or how
+  symbols are named. So `taskferry` 0.2.x and `Taskferry.Runtime` / `Taskferry.Generator` 0.2.y work together, and an
+  update of only one side is safe. This is a promise from 0.2.0 on; CI does not test mixed versions yet
+  ([OPEN_ITEMS.md](docs/OPEN_ITEMS.md)).
+- **Minor releases** (0.x) may change any of them, and the API. Update the crates and the packages together.
+
+A mismatch is reported, never called into:
+
+- Another manifest version is the build error `TFY001` ("manifest version 5 is not supported (expected 6)").
+- Another ABI version throws when the library is first used: a `TypeInitializationException` around "Taskferry ABI
+  mismatch: the native library has ABI version 2, but Taskferry.Runtime expects ABI version 3".
+- A function whose signature differs from the bindings has another symbol name, so the call throws
+  `EntryPointNotFoundException`.
+
+[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) covers each of these.
 
 ## Documentation
 
@@ -189,7 +225,7 @@ Experimental (0.x): minor versions may break the API, and there are few users so
 | [Packaging](docs/PACKAGING.md) | A NuGet package with native libraries for every platform |
 | [Configuration](docs/CONFIGURATION.md) | Tokio runtime, context pool, leak tracking |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Every build error and warning, and load errors |
-| [Changelog](CHANGELOG.md) | Crates and NuGet packages share one version number; use the same version of each |
+| [Changelog](CHANGELOG.md) | Crates and NuGet packages share one version number ([Versioning and compatibility](#versioning-and-compatibility)) |
 
 ## Repository layout
 

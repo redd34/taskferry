@@ -22,6 +22,10 @@ Console.WriteLine(await greeter.GreetAsync());
 | `demo/` | A console app that uses it: `dotnet run --project demo` |
 | `.github/workflows/build.yml` | Builds every platform, packs one package, runs the demo from it on Linux, Alpine, macOS and Windows |
 
+Keep the `taskferry` crate (`native/Cargo.toml`) and the `Taskferry.Runtime` package at the same version. Dependabot
+proposes them in two pull requests; for a new minor version (0.x) merge the two together, since one without the other
+does not build or load.
+
 ### Releasing
 
 Once:

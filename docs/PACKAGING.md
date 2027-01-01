@@ -6,7 +6,9 @@ for every platform you support, under `runtimes/<rid>/native/`. NuGet and the .N
 time (`RustLibrary.Load` calls `NativeLibrary.Load(name, assembly, null)`, which searches those paths), and
 `dotnet publish -r <rid>`, including NativeAOT, copies it next to the app.
 
-The quickest way is the template, which sets up everything on this page:
+The quickest way is the template. It sets up what this page describes; unlike the examples below, its library targets
+one framework (`net10.0`, or the one passed as `--Framework`), its crate is in `native/`
+(`<TaskferryCrate>../../native</TaskferryCrate>`), and it packs all platforms only when `AllPlatforms=true`:
 
 ```sh
 dotnet new install Taskferry.Templates

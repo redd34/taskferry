@@ -296,6 +296,9 @@ tests. The same shape works for any library with a C interface.
 
 ## How it works
 
+Which versions of the crates and the NuGet packages work together, and how a mismatch is reported:
+[Versioning and compatibility](../README.md#versioning-and-compatibility).
+
 ```mermaid
 flowchart LR
     subgraph Rust
