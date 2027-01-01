@@ -138,9 +138,40 @@ The first use of a library checks two things and throws `InvalidOperationExcepti
 ### Stale bindings after removing exports
 
 rust-analyzer, `cargo check`, `clippy` and `cargo test` no longer write the manifest (that was B1, fixed). One
-case remains ([BUGS.md](BUGS.md), B13): if a crate's last `#[dotnet_export]` is removed, its manifest fragment in
-`<target>/<profile>/taskferry-bindings/` stays, and the old bindings fail only when called
-(`EntryPointNotFoundException`). Delete that directory and run `cargo build`.
+case remains ([BUGS.md](BUGS.md), B13): if a crate's last `#[dotnet_export]` is removed, or the crate is renamed or
+removed, its manifest fragment in `<target>/<profile>/taskferry-bindings/` stays, and the old bindings fail only
+when used (`EntryPointNotFoundException` at the call; for a stale record, data struct or enum, a
+`TypeInitializationException` at the first use of the library, see above). To reset:
+
+1. Delete `<target>/<profile>/taskferry-bindings/`.
+2. Make cargo recompile every crate that has exports: `cargo clean -p <crate>` for each, with the flags of your build
+   (`cargo clean --release -p <crate>`; without `--release` only the dev profile is cleaned; add `--target <triple>`
+   for a cross build).
+3. `cargo build` (same flags), then `dotnet build`.
+
+`cargo clean` followed by a build does all of it. Deleting the directory or the manifest alone does **not** work:
+cargo does not know these files, so a crate it has cached is not recompiled, and the manifest comes back without
+that crate's exports or not at all (TASKFERRY001).
+
+### Bindings from another build configuration
+
+The manifest is written while the crates compile. When cargo reuses a cached build (for example switching
+`--features` back and forth, or `RUSTFLAGS`, between configurations it has already built), nothing is compiled and
+the manifest still describes the configuration that was *compiled* last, while the library is the one built last
+([BUGS.md](BUGS.md), B32). Symptoms: generated members that throw `EntryPointNotFoundException`, a
+`TypeInitializationException` ("does not match the Rust type in the loaded library"), or exports missing from the
+bindings. Recompile the exporting crates in the configuration you want (steps 2 and 3 above), and prefer one
+configuration per target directory (`--target-dir`) when you switch often.
+
+### The build waits for the manifest lock, or cannot replace the manifest
+
+- `note: taskferry: waiting for the bindings manifest lock ...`: another compiler is writing the manifest, or an
+  interrupted build left `<target>/<profile>/taskferry-bindings/.lock` behind. A lock whose process is gone is
+  removed after a second on Linux and macOS; elsewhere it is ignored once it is 30 seconds old. Deleting the file is
+  safe when no other build is running.
+- `warning: taskferry: could not replace ...taskferry-bindings.json`: the file could not be overwritten (on Windows,
+  usually a program that holds it open). The build goes on with the old manifest. Close that program and rebuild
+  the crate (`cargo clean -p <crate>`, then build).
 
 ### An async call blocks the caller
 
