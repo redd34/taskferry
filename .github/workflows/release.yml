@@ -257,11 +257,17 @@ jobs:
           done
       - name: Create and run a project from the published template
         run: |
-          dotnet new install "Taskferry.Templates@$VERSION"
+          # Listed is not yet installable everywhere on nuget.org, so a few tries.
+          n=0
+          until dotnet new install "Taskferry.Templates@$VERSION"; do
+            n=$((n + 1))
+            if [ "$n" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
           dotnet new taskferry -n Hello
           cd Hello
           dotnet restore --no-http-cache
-          dotnet run > ../actual
+          dotnet run > ../actual || { cat ../actual; exit 1; }
           cat ../actual
           printf '%s\n' 'Hello from Rust, C#!' 3 2 1 'Rust error 1: the name is empty' > ../expected
           diff -u ../expected ../actual
