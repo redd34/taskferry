@@ -53,7 +53,7 @@ jobs:
             echo "::error::$GITHUB_REF_NAME ($(git rev-parse HEAD)) is not on main; merge to main first, then tag that commit"
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -122,7 +122,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - name: Authenticate (trusted publishing)
@@ -235,7 +235,7 @@ jobs:
       NUGET_PACKAGES: ${{ github.workspace }}/nuget-packages
       NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/nuget-http-cache
     steps:
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       # The templates' default framework.
