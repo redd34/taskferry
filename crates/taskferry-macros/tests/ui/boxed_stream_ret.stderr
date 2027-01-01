@@ -1,0 +1,11 @@
+error: unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`); to export a stream, return `impl Stream<Item = RustResult<T>>`
+ --> tests/ui/boxed_stream_ret.rs:9:20
+  |
+9 | pub fn pinned() -> Pin<Box<dyn Stream<Item = RustResult<u32>> + Send>> {
+  |                    ^^^
+
+error: unsupported return type (expected a primitive, bool, (), String, Vec<T>, Vec<String>, Option<T>, Self, a #[dotnet_export] record / enum, or a #[dotnet_export] struct `T` / `Arc<T>` / `Vec<Arc<T>>`); to export a stream, return `impl Stream<Item = RustResult<T>>`
+  --> tests/ui/boxed_stream_ret.rs:14:19
+   |
+14 | pub fn boxed() -> BoxStream<'static, RustResult<u32>> {
+   |                   ^^^^^^^^^
