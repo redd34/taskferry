@@ -188,9 +188,13 @@
     <Warning Condition="!$(_TaskferryManifestExists)"
              Code="TASKFERRY001"
              Text="taskferry: bindings manifest '$(_TaskferryManifest)' not found, so no bindings will be generated. Run `cargo build --release` (or the cargo build matching TaskferryCargoProfile '$(_TaskferryCargoOutput)', with --target for a &lt;triple&gt;/ profile) on the #[dotnet_export] crate first - cargo check, clippy and cargo test do not write it - or fix TaskferryCargoTargetDir / TaskferryCargoProfile." />
-    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == ''"
+    <!-- No cdylib among the crates with exports: nearly always a Cargo.toml without crate-type = ["cdylib"]. -->
+    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == '' And '$(TaskferryCrate)' != ''"
+             Code="TASKFERRY002" File="$(_TaskferryCrateDir)Cargo.toml"
+             Text="taskferry: the bindings manifest '$(_TaskferryManifest)' names no native library, so none is copied to the output and the app will fail at run time with DllNotFoundException. The crate has to build a cdylib: add a [lib] section with crate-type = [&quot;cdylib&quot;] to '$(_TaskferryCrateDir)Cargo.toml', then build again; if this warning stays, run `cargo clean -p &lt;package name&gt;` in the crate directory and build once more. (If the cdylib is another crate of the workspace, set TaskferryLibrary to its name.)" />
+    <Warning Condition="$(_TaskferryManifestExists) And '@(_TaskferryNativeFile)' == '' And '$(TaskferryCrate)' == ''"
              Code="TASKFERRY002"
-             Text="taskferry: no native library name found in '$(_TaskferryManifest)'. Set TaskferryLibrary to the cdylib name." />
+             Text="taskferry: no native library name found in '$(_TaskferryManifest)', so none is copied to the output. The #[dotnet_export] crate has to build a cdylib ([lib] crate-type = [&quot;cdylib&quot;] in its Cargo.toml; rebuild it after adding that), or set TaskferryLibrary to the cdylib name." />
     <Warning Condition="'@(_TaskferryNativeFile)' != '' And !Exists('%(_TaskferryNativeFile.Identity)')"
              Code="TASKFERRY002"
              Text="taskferry: native library '%(_TaskferryNativeFile.Identity)' not found, so it will not be copied to the output. Run `cargo build --release` (or the cargo profile matching TaskferryCargoProfile) first, or fix TaskferryCargoTargetDir / TaskferryCargoProfile / TaskferryLibrary." />
