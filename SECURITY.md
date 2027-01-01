@@ -21,6 +21,7 @@ The project is pre-1.0; only the latest released version receives fixes.
 
 ## Scope
 
-In scope: `taskferry`, `taskferry-core`, `taskferry-macros`, `Taskferry.Runtime`, `Taskferry.Generator`, and the
+In scope: `taskferry`, `taskferry-core`, `taskferry-macros`, `Taskferry.Runtime`, `Taskferry.Generator`,
+`Taskferry.Templates` (the templates and the workflow they generate), and the
 code they generate. Out of scope: the example crate's dependencies (report those upstream) and bugs in user code
 that the bindings faithfully expose.

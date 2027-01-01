@@ -1,0 +1,39 @@
+# Weekly, with minor and patch updates of one ecosystem in one pull request; major updates come one by one.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The workspace's Cargo.lock. The lock files in tests/edition2024 and samples/HtmlRewriter/native are refreshed by hand.
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Each project with package references, not the templates (their Taskferry.Runtime version is set at release).
+  - package-ecosystem: nuget
+    directories:
+      - /dotnet/Taskferry.Generator
+      - /dotnet/Taskferry.Generator.Tests
+      - /dotnet/Taskferry.Tests
+      - /samples/HtmlRewriter/bench
+      - /samples/TokenizerShowcase
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    groups:
+      nuget:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # The Roslyn version the generator is built against is the oldest compiler (.NET SDK) it loads in.
+      - dependency-name: "Microsoft.CodeAnalysis*"

@@ -1,0 +1,75 @@
+name: Bug report
+description: Something in taskferry does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a memory-safety or other security problem, do not open an issue: see [SECURITY.md](https://github.com/redd34/taskferry/blob/main/SECURITY.md).
+        For build errors (TASKFERRY0xx, TFY0xx) and load errors, check [TROUBLESHOOTING.md](https://github.com/redd34/taskferry/blob/main/docs/TROUBLESHOOTING.md) first.
+  - type: input
+    id: crate-version
+    attributes:
+      label: taskferry crate version
+      description: From `cargo tree -i taskferry-core` or Cargo.lock.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: nuget-versions
+    attributes:
+      label: NuGet package versions
+      description: Taskferry.Runtime and Taskferry.Generator (`dotnet list package --include-transitive`), and Taskferry.Templates if you used a template.
+      placeholder: "Taskferry.Runtime 0.2.0, Taskferry.Generator 0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, architecture and runtime identifier
+      placeholder: "Ubuntu 24.04, x64, linux-x64"
+    validations:
+      required: true
+  - type: input
+    id: dotnet
+    attributes:
+      label: .NET SDK version and target framework
+      description: "`dotnet --version`, and the project's TargetFramework. Say so if it is a NativeAOT publish."
+      placeholder: "10.0.100, net10.0"
+    validations:
+      required: true
+  - type: input
+    id: rustc
+    attributes:
+      label: rustc version
+      description: "`rustc --version`"
+    validations:
+      required: true
+  - type: textarea
+    id: rust
+    attributes:
+      label: Minimal Rust export
+      description: The smallest `#[dotnet_export]` item that shows the problem.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: csharp
+    attributes:
+      label: C# call
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+      description: The full build error, exception (`ToString()`) or crash output.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
