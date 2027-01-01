@@ -196,7 +196,7 @@ The Linux ASan and win-x86 CI jobs in `.github/workflows/assurance.yml` were gre
 
 - [x] 0.1.1 released 2026-12-23 and 0.2.0 released 2027-01-01 (tags `v0.1.1`, `v0.2.0`): crates.io, nuget.org (with
   `Taskferry.Templates` from 0.2.0), GitHub Releases
-- [ ] 0.2.1 prepared (branch `release/0.2.1`, hardening, ABI 3 and manifest 6 unchanged): spanned macro errors for
+- [x] 0.2.1 released 2027-01-01 (tag `v0.2.1`; crates.io, nuget.org, GitHub Release; hardening, ABI 3 and manifest 6 unchanged): spanned macro errors for
   `#[cfg]` inside exported items and `unsafe fn`, path impl targets, `macro_rules!` types; manifest lock / replace /
   renamed-crate fixes and B32; musl builds through `TaskferryCrate`, actionable native-library load errors, CS1591,
   one-line TASKFERRY006, TFY010, Runtime XML docs and hidden plumbing types, package validation against 0.2.0; release
