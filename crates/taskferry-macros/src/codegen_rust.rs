@@ -940,7 +940,8 @@ fn method_shim(this: Option<(&Ident, &Type)>, m: &Method) -> TokenStream {
     let attrs = quote! {
         #[doc(hidden)]
         #[no_mangle]
-        #[allow(non_snake_case, clippy::missing_safety_doc)]
+        // `deprecated`: the shim of a `#[deprecated]` export calls it.
+        #[allow(non_snake_case, clippy::missing_safety_doc, deprecated)]
     };
 
     // Stable, hash-free Rust path to the shim for Rust-side tests and tools
