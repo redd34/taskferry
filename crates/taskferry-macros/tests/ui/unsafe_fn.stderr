@@ -1,0 +1,11 @@
+error: exported functions cannot be `unsafe`: .NET would call them as ordinary safe methods; export a safe function that upholds the contract
+ --> tests/ui/unsafe_fn.rs:8:9
+  |
+8 |     pub unsafe fn read(&self, at: usize) -> u8 {
+  |         ^^^^^^
+
+error: exported functions cannot be `unsafe`: .NET would call them as ordinary safe methods; export a safe function that upholds the contract
+  --> tests/ui/unsafe_fn.rs:15:5
+   |
+15 | pub unsafe fn peek(at: usize) -> u8 {
+   |     ^^^^^^

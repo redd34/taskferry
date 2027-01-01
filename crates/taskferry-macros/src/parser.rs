@@ -652,6 +652,12 @@ fn parse_sig(
     h: Helpers,
     this: Option<SelfTy>,
 ) -> Result<Method> {
+    if let Some(unsafety) = &sig.unsafety {
+        return Err(Error::new_spanned(
+            unsafety,
+            "exported functions cannot be `unsafe`: .NET would call them as ordinary safe methods; export a safe function that upholds the contract",
+        ));
+    }
     let self_name = this.map(|t| t.name);
     if !sig.generics.params.is_empty() {
         return Err(Error::new_spanned(
