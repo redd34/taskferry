@@ -56,6 +56,12 @@ The source generator could not read the manifest; the message says why. Usually 
 newer or older `taskferry-macros` than the `Taskferry.Generator` you reference: keep the crate and package
 versions equal. A half-written file (build interrupted) is fixed by rebuilding the crate.
 
+### CS0246 on the generated namespace although `TaskferryCrate` is set
+
+`Taskferry.Runtime` / `Taskferry.Generator` older than 0.2.0 ignore `TaskferryCrate` (cargo is not run and no
+manifest is found). Update both packages to 0.2.0 or newer. In an IDE on a fresh clone the same error shows until
+the first `dotnet build`, because design-time builds do not run cargo.
+
 ### TFY002–TFY009: generator diagnostics
 
 | Code | Severity | Meaning |
@@ -249,7 +255,8 @@ Raise `RustTaskBridge.MaxPooledContexts` or set `TASKFERRY_MAX_POOLED_CONTEXTS` 
 `Taskferry.Runtime` targets `net8.0`, `net9.0` and `net10.0`; .NET 11 apps use the `net10.0` build. The test suite
 and the NativeAOT smoke test run on .NET 8, 9, 10 and 11. Microsoft's support for .NET 8 and 9 ended on 2026-11-10,
 so prefer .NET 10 or 11 for new apps. Use the .NET 8 SDK or newer; the generated code needs C# 11 or later, which
-these SDKs use by default. NativeAOT needs the prerequisites for your platform (a C toolchain / linker, as for any
+these SDKs use by default. The `dotnet new` templates target `net10.0` unless you pass `--Framework net8.0` or
+`--Framework net9.0`; without it an older SDK stops with NETSDK1045. NativeAOT needs the prerequisites for your platform (a C toolchain / linker, as for any
 NativeAOT app).
 
 ### Rust version

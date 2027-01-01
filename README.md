@@ -41,7 +41,7 @@ For an existing project, two lines in the `.csproj` are enough:
 
 ```xml
 <TaskferryCrate>../my-engine</TaskferryCrate>                           <!-- your cdylib crate -->
-<PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
+<PackageReference Include="Taskferry.Runtime" Version="0.2.1" />
 ```
 
 [Getting started](docs/GETTING_STARTED.md) goes through it step by step.

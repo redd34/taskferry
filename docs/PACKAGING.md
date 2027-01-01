@@ -38,7 +38,7 @@ demo from the package with no cargo available.
     <TaskferryPackRids>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</TaskferryPackRids>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
+    <PackageReference Include="Taskferry.Runtime" Version="0.2.1" />
   </ItemGroup>
 </Project>
 ```

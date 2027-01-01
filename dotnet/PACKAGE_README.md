@@ -16,7 +16,7 @@ Status: experimental (0.x). The API may change between minor versions.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
+  <PackageReference Include="Taskferry.Runtime" Version="0.2.1" />
 </ItemGroup>
 <PropertyGroup>
   <!-- Your #[dotnet_export] cdylib crate: `dotnet build` runs cargo on it. -->

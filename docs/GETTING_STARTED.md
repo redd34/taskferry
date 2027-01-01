@@ -99,7 +99,7 @@ runtime):
   </PropertyGroup>
   <ItemGroup>
     <!-- Brings Taskferry.Generator (the source generator and its MSBuild targets) with it. -->
-    <PackageReference Include="Taskferry.Runtime" Version="0.2.0" />
+    <PackageReference Include="Taskferry.Runtime" Version="0.2.1" />
   </ItemGroup>
 </Project>
 ```
