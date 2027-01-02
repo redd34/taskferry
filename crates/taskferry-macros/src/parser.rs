@@ -12,8 +12,8 @@ use syn::spanned::Spanned;
 use syn::{
     parse_quote_spanned, Attribute, Error, Expr, ExprLit, ExprUnary, Fields, FnArg,
     GenericArgument, Ident, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemStruct, Lit,
-    LitStr, Meta, Pat, PathArguments, PathSegment, Result, ReturnType, Signature, Token, Type,
-    TypeGroup, TypeParamBound, TypeParen, TypeReference, UnOp, Visibility,
+    LitStr, Meta, Pat, PathArguments, PathSegment, ReceiverKind, Result, ReturnType, Safety,
+    Signature, Token, Type, TypeGroup, TypeParamBound, TypeParen, TypeReference, UnOp, Visibility,
 };
 
 const PRIMITIVES: &[&str] = &[
@@ -653,7 +653,7 @@ fn parse_sig(
     h: Helpers,
     this: Option<SelfTy>,
 ) -> Result<Method> {
-    if let Some(unsafety) = &sig.unsafety {
+    if let Safety::Unsafe(unsafety) = &sig.safety {
         return Err(Error::new_spanned(
             unsafety,
             "exported functions cannot be `unsafe`: .NET would call them as ordinary safe methods; export a safe function that upholds the contract",
@@ -678,22 +678,25 @@ fn parse_sig(
                 if self_name.is_none() {
                     return Err(Error::new_spanned(r, "free functions cannot take `self`"));
                 }
-                if r.colon_token.is_some() && r.reference.is_none() && is_arc_self(&r.ty, self_name)
-                {
-                    arc_self = true;
-                } else if r.colon_token.is_some() || r.reference.is_none() {
-                    return Err(Error::new_spanned(
-                        r,
-                        "exported methods must take `&self`, `&mut self` (on a `#[dotnet_export(mutable)]` struct) or `self: Arc<Self>`",
-                    ));
-                } else if r.mutability.is_some() {
-                    mut_self = Some(r.span());
-                }
-                if let Some((_, Some(lt))) = &r.reference {
-                    return Err(Error::new_spanned(
-                        lt,
-                        "`self` must be borrowed with an elided lifetime (`&self`): .NET may release the object right after the call",
-                    ));
+                match &r.kind {
+                    ReceiverKind::Typed(_, ty) if is_arc_self(ty, self_name) => arc_self = true,
+                    ReceiverKind::Reference(_, lifetime, mutability) => {
+                        if mutability.is_some() {
+                            mut_self = Some(r.span());
+                        }
+                        if let Some(lt) = lifetime {
+                            return Err(Error::new_spanned(
+                                lt,
+                                "`self` must be borrowed with an elided lifetime (`&self`): .NET may release the object right after the call",
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(Error::new_spanned(
+                            r,
+                            "exported methods must take `&self`, `&mut self` (on a `#[dotnet_export(mutable)]` struct) or `self: Arc<Self>`",
+                        ));
+                    }
                 }
                 has_self = true;
             }
@@ -1332,7 +1335,11 @@ fn stream_item(ty: &Type) -> Option<&Type> {
 pub fn make_stream_static(sig: &mut Signature) {
     let borrows_self = matches!(
         sig.inputs.first(),
-        Some(FnArg::Receiver(r)) if matches!(*r.ty, Type::Reference(_))
+        Some(FnArg::Receiver(r)) if match &r.kind {
+            ReceiverKind::Reference(..) => true,
+            ReceiverKind::Typed(_, ty) => matches!(**ty, Type::Reference(_)),
+            _ => false,
+        }
     );
     let ReturnType::Type(_, ty) = &mut sig.output else {
         return;
